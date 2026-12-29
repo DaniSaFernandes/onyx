@@ -124,7 +124,7 @@ onyx/
 ├── webui/
 │   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert
 │   ├── server-lib.ps1       # Hardware detection, RBAC, updater, model pull proxy, chat storage
-│   ├── agent-engine.ps1     # Agent Engine v2 (18 tools, fuzzy patch, undo, Plan mode, durable runner)
+│   ├── agent-engine.ps1     # Agent Engine v2 (19 tools, fuzzy patch, undo, Plan mode, durable runner)
 │   ├── skills/              # On-demand Markdown workflow skills loaded via load_skill
 │   ├── updater.ps1          # Detached SHA-256-verified self-updater with backup & auto-rollback
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA

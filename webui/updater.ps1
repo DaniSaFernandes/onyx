@@ -82,8 +82,8 @@ function Copy-OnyxTree([string]$SourceRoot, [string]$DestRoot) {
             if (-not (Test-Path $target)) { New-Item -ItemType Directory -Path $target -Force | Out-Null }
         } else {
             $parent = Split-Path -Parent $target
-            if ($parent -and -not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-            Copy-Item -Path $_.FullName -Destination $target -Force
+            if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+            Copy-Item -LiteralPath $_.FullName -Destination $target -Force
         }
     }
 }
@@ -96,7 +96,7 @@ function Start-OnyxServer {
         "-HttpPort", "$HttpPort",
         "-HttpsPort", "$HttpsPort"
     )
-    Start-Process -FilePath "powershell.exe" -ArgumentList $args -WindowStyle Hidden | Out-Null
+    return (Start-Process -FilePath "powershell.exe" -ArgumentList $args -WindowStyle Hidden -PassThru)
 }
 
 function Wait-ForHealth([int]$TimeoutSec = 18) {
@@ -112,6 +112,7 @@ function Wait-ForHealth([int]$TimeoutSec = 18) {
 }
 
 $backupCreated = $false
+$launchedProc = $null
 try {
     Write-UpdateLog "Updater started: $OldVersion -> $TargetVersion (old PID=$OldPid)"
 
@@ -121,6 +122,11 @@ try {
         $alive = Get-Process -Id $OldPid -ErrorAction SilentlyContinue
         if (-not $alive) { break }
         Start-Sleep -Milliseconds 250
+    }
+    if (Get-Process -Id $OldPid -ErrorAction SilentlyContinue) {
+        Write-UpdateLog "Old PID $OldPid did not exit within 15s; forcing termination."
+        try { Stop-Process -Id $OldPid -Force -ErrorAction SilentlyContinue } catch {}
+        Start-Sleep -Milliseconds 450
     }
     Start-Sleep -Milliseconds 350
 
@@ -162,7 +168,7 @@ try {
     if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer) {
         $pkgRoot = $topItems[0].FullName
     }
-    foreach ($reqFile in @("webui\serve-ui.ps1", "webui\server-lib.ps1", "webui\index.html")) {
+    foreach ($reqFile in @("webui\serve-ui.ps1", "webui\server-lib.ps1", "webui\agent-engine.ps1", "webui\index.html", "webui\i18n.js")) {
         if (-not (Test-Path (Join-Path $pkgRoot $reqFile))) {
             throw "Package missing required file: $reqFile"
         }
@@ -182,10 +188,11 @@ try {
 
     # 6. Relaunch and verify health check (automatic rollback on failure)
     if (-not $NoRestart) {
-        Start-OnyxServer
+        $launchedProc = Start-OnyxServer
         $health = Wait-ForHealth -TimeoutSec 20
-        if (-not $health) {
-            throw "Updated server failed health check on port $HttpPort"
+        if (-not $health -or ([string]$health.version -ne $TargetVersion)) {
+            $gotVer = if ($health) { [string]$health.version } else { "none" }
+            throw "Updated server failed health check on port $HttpPort (expected v$TargetVersion, got $gotVer)"
         }
         Write-UpdateLog "Health check passed: version=$($health.version)"
     }
@@ -195,12 +202,21 @@ try {
 } catch {
     $errMsg = $_.Exception.Message
     Write-UpdateLog "ERROR: $errMsg"
+    # Kill the newly spawned unhealthy server so it releases the single-instance mutex before rollback!
+    if ($launchedProc) {
+        try {
+            if (-not $launchedProc.HasExited) {
+                Stop-Process -Id $launchedProc.Id -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 450
+            }
+        } catch {}
+    }
     if ($backupCreated -and (Test-Path $backupDir)) {
         try {
             Write-UpdateLog "Rolling back to $OldVersion..."
             Copy-OnyxTree -SourceRoot $backupDir -DestRoot $RootDir
             if (-not $NoRestart) {
-                Start-OnyxServer
+                [void](Start-OnyxServer)
                 [void](Wait-ForHealth -TimeoutSec 15)
             }
             Set-UpdateResult -ResultText "rolled_back:$errMsg" -RecordApplied $false -SkipOnFailure $true

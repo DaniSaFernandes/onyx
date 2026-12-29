@@ -6,6 +6,9 @@ param(
 )
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+# Raise .NET ServicePoint limit from default 2 so concurrent streams + telemetry never deadlock Ollama
+[Net.ServicePointManager]::DefaultConnectionLimit = 64
+[Net.ServicePointManager]::Expect100Continue = $false
 
 $baseDir = $PSScriptRoot
 $rootDir = Split-Path -Parent $baseDir
@@ -30,27 +33,40 @@ foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
-# Startup sweep for stale Onyx-owned temp artifacts (PDF profiles >10m, command output captures >24h)
+# Startup sweep for stale Onyx-owned processes & temp artifacts (jan orphans.rs pattern)
 try {
+    Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and ($_.CommandLine -match '--user-data-dir=.*onyx_pdf_') } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     $nowUtc = [DateTime]::UtcNow
     Get-ChildItem -Path $env:TEMP -Directory -Filter "onyx_pdf_*" -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalMinutes -gt 10) {
-            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
     Get-ChildItem -Path $env:TEMP -File -Filter "onyx_cmd_*.txt" -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalHours -gt 24) {
-            Remove-Item -Path $_.FullName -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
         }
     }
     Get-ChildItem -Path $updatesDir -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalHours -gt 24) {
-            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
     Get-ChildItem -Path $snapshotsDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 7) {
-            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $shellSessionsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 3) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $blobsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 30) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
         }
     }
 } catch {}
@@ -123,6 +139,23 @@ if (-not (Test-Path $pinFile)) {
         $cleanPin = New-RandomDigits -Length 6
         [System.IO.File]::WriteAllText($pinFile, $cleanPin, $utf8NoBom)
     }
+}
+
+# Restrict NTFS permissions on sensitive local secret files to current user + SYSTEM (best-effort)
+function Protect-PrivateFileAcl([string]$FilePath) {
+    try {
+        if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath)) { return }
+        $acl = New-Object System.Security.AccessControl.FileSecurity
+        $acl.SetAccessRuleProtection($true, $false)
+        $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+        $sysSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($me, "FullControl", "Allow")))
+        $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sysSid, "FullControl", "Allow")))
+        [System.IO.File]::SetAccessControl($FilePath, $acl)
+    } catch {}
+}
+foreach ($secFile in @($pinFile, $guestConfigFile, $sessionsFile, $pfxPassFile, $pfxPath)) {
+    Protect-PrivateFileAcl $secFile
 }
 
 function Find-TailscaleExe {
@@ -198,6 +231,8 @@ try {
     }
 
     if (Test-Path $pfxPath) {
+        Protect-PrivateFileAcl $pfxPath
+        Protect-PrivateFileAcl $pfxPassFile
         $serverCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2(
             $pfxPath,
             $pfxPass,
@@ -234,7 +269,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.4.0"
+    AppVersion = "1.5.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -252,6 +287,8 @@ $SharedState = [hashtable]::Synchronized(@{
     UpdateLock = [object]::new()
     AgentRunsLock = [object]::new()
     SnapshotsLock = [object]::new()
+    ShellSessionLock = [object]::new()
+    BlobLock = [object]::new()
 
     Sessions = @{}
     AuthFailures = @{}
@@ -262,6 +299,10 @@ $SharedState = [hashtable]::Synchronized(@{
     ModelLoadOutcomes = @{}
     AssetCache = @{}
     AgentRuns = @{}
+    ActiveAgentWorkers = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
+    AgentPool = $null
+    CachedAdminPin = ""
+    CachedGuestPin = ""
     UpdateCache = $null
     LastUpdateCheck = [DateTime]::MinValue
     UpdateState = "idle"
@@ -309,6 +350,11 @@ try {
 
 $pool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(2, 16)
 $pool.Open()
+
+# Dedicated bounded RunspacePool for durable server-side Agent Runs (prevents handle leaks & concurrency floods)
+$agentPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 4)
+$agentPool.Open()
+$SharedState.AgentPool = $agentPool
 
 $workerScript = [scriptblock]::Create({
     param($State, $Client, [bool]$UseTls)
@@ -359,12 +405,12 @@ while ($true) {
     try {
         $acceptedAny = $false
         if (-not $SharedState.ShutdownRequested) {
-            while ($httpListener.Pending()) {
+            while ($httpListener.Pending() -and $activeWorkers.Count -lt 64) {
                 $c = $httpListener.AcceptTcpClient()
                 Dispatch-TcpClient -TcpClient $c -UseTls $false
                 $acceptedAny = $true
             }
-            while ($httpsListener -and $httpsListener.Pending()) {
+            while ($httpsListener -and $httpsListener.Pending() -and $activeWorkers.Count -lt 64) {
                 $cSsl = $httpsListener.AcceptTcpClient()
                 Dispatch-TcpClient -TcpClient $cSsl -UseTls $true
                 $acceptedAny = $true
@@ -378,6 +424,21 @@ while ($true) {
                 try { $w.PS.Dispose() } catch {}
                 $activeWorkers.RemoveAt($i)
             }
+        }
+
+        # Reap completed durable agent run pipelines cleanly so zero PowerShell handles ever leak
+        if ($SharedState.ActiveAgentWorkers.Count -gt 0) {
+            [System.Threading.Monitor]::Enter($SharedState.AgentRunsLock)
+            try {
+                for ($ai = $SharedState.ActiveAgentWorkers.Count - 1; $ai -ge 0; $ai--) {
+                    $aw = $SharedState.ActiveAgentWorkers[$ai]
+                    if ($aw.Handle.IsCompleted) {
+                        try { $aw.PS.EndInvoke($aw.Handle) } catch {}
+                        try { $aw.PS.Dispose() } catch {}
+                        $SharedState.ActiveAgentWorkers.RemoveAt($ai)
+                    }
+                }
+            } finally { [System.Threading.Monitor]::Exit($SharedState.AgentRunsLock) }
         }
 
         if ($SharedState.ShutdownRequested) {
@@ -394,9 +455,29 @@ while ($true) {
     }
 }
 
-# Graceful shutdown: stop listeners; only stop Ollama & Funnel on full shutdown (NOT update restarts)
+# Graceful shutdown: stop listeners, abort active streams/runs, release mutex early so restarts/updates never deadlock
 try { if ($httpListener) { $httpListener.Stop() } } catch {}
 try { if ($httpsListener) { $httpsListener.Stop() } } catch {}
+
+try {
+    [System.Threading.Monitor]::Enter($SharedState.StreamLock)
+    try {
+        foreach ($sk in @($SharedState.ActiveStreams.Keys)) {
+            $sReq = $SharedState.ActiveStreams[$sk]
+            if ($sReq) { try { $sReq.Abort() } catch {} }
+        }
+        $SharedState.ActiveStreams.Clear()
+    } finally { [System.Threading.Monitor]::Exit($SharedState.StreamLock) }
+} catch {}
+
+try {
+    [System.Threading.Monitor]::Enter($SharedState.AgentRunsLock)
+    try {
+        foreach ($rk in @($SharedState.AgentRuns.Keys)) {
+            $SharedState.AgentRuns[$rk].CancelRequested = $true
+        }
+    } finally { [System.Threading.Monitor]::Exit($SharedState.AgentRunsLock) }
+} catch {}
 
 if (-not $SharedState.RestartForUpdate) {
     try {
@@ -412,19 +493,31 @@ if (-not $SharedState.RestartForUpdate) {
         $tsExe = Find-TailscaleExe
         if ($tsExe) {
             $fStatus = (& $tsExe funnel status 2>$null) -join "`n"
-            if ($fStatus -and ($fStatus -match "$HttpPort|$HttpsPort")) {
+            if ($fStatus -and ($fStatus -match "(?:^|[^\d])(?:$HttpPort|$HttpsPort)(?:[^\d]|$)")) {
                 & $tsExe funnel off 2>$null | Out-Null
             }
         }
     } catch {}
 }
 
-try {
-    $pool.Close()
-    $pool.Dispose()
-} catch {}
-
+# Release mutex BEFORE bounded worker drain so self-updater can relaunch immediately without deadlock
 try { if ($serverMutex) { $serverMutex.ReleaseMutex() } } catch {}
 try { if ($serverMutex) { $serverMutex.Dispose() } } catch {}
+
+# Bounded 2.5s worker drain (never hang 5 minutes waiting on a stalled client)
+$drainDeadline = [DateTime]::UtcNow.AddMilliseconds(2500)
+while ([DateTime]::UtcNow -lt $drainDeadline -and ($activeWorkers.Count -gt 0 -or $SharedState.ActiveAgentWorkers.Count -gt 0)) {
+    for ($i = $activeWorkers.Count - 1; $i -ge 0; $i--) {
+        if ($activeWorkers[$i].Handle.IsCompleted) {
+            try { $activeWorkers[$i].PS.EndInvoke($activeWorkers[$i].Handle) } catch {}
+            try { $activeWorkers[$i].PS.Dispose() } catch {}
+            $activeWorkers.RemoveAt($i)
+        }
+    }
+    Start-Sleep -Milliseconds 50
+}
+
+try { $agentPool.BeginClose($null, $null) | Out-Null } catch {}
+try { $pool.BeginClose($null, $null) | Out-Null } catch {}
 
 [Environment]::Exit(0)

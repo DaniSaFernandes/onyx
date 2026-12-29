@@ -11,13 +11,41 @@ function global:ConvertFrom-JsonLarge {
     return ,$ser.DeserializeObject($JsonText)
 }
 
+function global:ConvertTo-PlainGraph {
+    param($Obj, [int]$Depth = 0)
+    if ($null -eq $Obj -or $Depth -gt 24) { return $Obj }
+    if ($Obj -is [string] -or $Obj -is [ValueType]) { return $Obj }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        $ht = @{}
+        foreach ($k in $Obj.Keys) { $ht[[string]$k] = ConvertTo-PlainGraph -Obj $Obj[$k] -Depth ($Depth + 1) }
+        return $ht
+    }
+    if ($Obj -is [System.Collections.IEnumerable]) {
+        $arr = New-Object System.Collections.ArrayList
+        foreach ($el in $Obj) { [void]$arr.Add((ConvertTo-PlainGraph -Obj $el -Depth ($Depth + 1))) }
+        return ,($arr.ToArray())
+    }
+    # Convert PSCustomObject / PSObject cleanly to Hashtable so JavaScriptSerializer never hits circular PSMethod refs!
+    if ($Obj.PSObject -and $Obj.PSObject.Properties) {
+        $ht = @{}
+        foreach ($p in $Obj.PSObject.Properties) {
+            if ($p.MemberType -in @("NoteProperty","Property")) {
+                $ht[$p.Name] = ConvertTo-PlainGraph -Obj $p.Value -Depth ($Depth + 1)
+            }
+        }
+        return $ht
+    }
+    return $Obj
+}
+
 function global:ConvertTo-JsonLarge {
     param($InputObject)
     Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
     $ser = New-Object System.Web.Script.Serialization.JavaScriptSerializer
     $ser.MaxJsonLength = 67108864
     $ser.RecursionLimit = 100
-    return $ser.Serialize($InputObject)
+    $plain = ConvertTo-PlainGraph -Obj $InputObject
+    return $ser.Serialize($plain)
 }
 
 function global:Get-FlatChatsList {
@@ -75,15 +103,20 @@ function global:Get-WebExceptionDetails {
                     $statusCode = [int]$webEx.Response.StatusCode
                 }
                 $errSr = New-Object System.IO.StreamReader($webEx.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
-                $errBody = $errSr.ReadToEnd()
-                $errSr.Close()
+                try {
+                    $errBody = $errSr.ReadToEnd()
+                } finally {
+                    $errSr.Close()
+                }
                 if ($errBody) {
                     try {
                         $ej = $errBody | ConvertFrom-Json
                         if ($ej.error) { $msg = [string]$ej.error } else { $msg = $errBody }
                     } catch { $msg = $errBody }
                 }
-            } catch {}
+            } catch {} finally {
+                try { $webEx.Response.Close() } catch {}
+            }
         }
     }
     return @{ Message = $msg; StatusCode = $statusCode; IsWebException = ($null -ne $webEx) }
@@ -132,25 +165,36 @@ function global:Test-SecretEqual {
 }
 
 function global:Redact-SensitiveText {
-    param($State, [string]$Text = "")
+    param($State, [string]$Text = "", [bool]$IsAuditLog = $true)
     if ([string]::IsNullOrEmpty($Text)) { return "" }
     $out = $Text
     # Scrub URL userinfo (http://user:pass@host)
     $out = [regex]::Replace($out, '(?i)(https?://)[^/@\s]+:[^/@\s]+@', '$1[REDACTED]@')
-    # Scrub Bearer tokens
+    # Scrub Bearer tokens & well-known API key prefixes / session cookies / PEM private keys
     $out = [regex]::Replace($out, '(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}', '$1[REDACTED]')
+    $out = [regex]::Replace($out, '(?i)(onyx_session\s*=\s*)[a-f0-9]{16,}', '$1[REDACTED]')
+    $out = [regex]::Replace($out, '(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----', '[REDACTED_PRIVATE_KEY]')
+    $out = [regex]::Replace($out, '\b(?:sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16})\b', '[REDACTED_KEY]')
     # Scrub common key=value / key:value secrets
     $out = [regex]::Replace($out, '(?i)((?:api[_-]?key|access[_-]?token|auth[_-]?token|token|password|passwd|secret|x-studio-pin)\s*[:=]\s*["'']?)[^\s"'',;&|]+', '$1[REDACTED]')
-    # Scrub known Admin / Guest PINs (when length >= 4)
+    # Scrub known Admin / Guest PINs safely using cached values under lock (without corrupting normal ports/paths like rtx3080!)
     try {
-        if ($State -and $State.PinFile -and (Test-Path $State.PinFile)) {
-            $adminPin = ([System.IO.File]::ReadAllText($State.PinFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
-            if ($adminPin.Length -ge 4) { $out = $out.Replace($adminPin, "[REDACTED_PIN]") }
+        $pinsToScrub = @()
+        if ($State) {
+            if ($State.CachedAdminPin) { $pinsToScrub += [string]$State.CachedAdminPin }
+            elseif ($State.PinFile) { $pinsToScrub += (Get-StudioPin -State $State) }
+            if ($State.CachedGuestPin) { $pinsToScrub += [string]$State.CachedGuestPin }
+            elseif ($State.GuestConfigFile) { $gc = Get-GuestConfig -State $State; if ($gc.pin) { $pinsToScrub += [string]$gc.pin } }
         }
-        if ($State -and $State.GuestConfigFile -and (Test-Path $State.GuestConfigFile)) {
-            $gp = ([System.IO.File]::ReadAllText($State.GuestConfigFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim() | ConvertFrom-Json
-            if ($gp -and $gp.pin -and ([string]$gp.pin).Trim().Length -ge 4) {
-                $out = $out.Replace(([string]$gp.pin).Trim(), "[REDACTED_PIN]")
+        foreach ($pn in ($pinsToScrub | Where-Object { $_ -and $_.Length -ge 4 } | Select-Object -Unique)) {
+            $escPin = [regex]::Escape($pn)
+            if ($IsAuditLog) {
+                $out = [regex]::Replace($out, "(?<![A-Za-z0-9_\\/-])$escPin(?![A-Za-z0-9_\\/-])", "[REDACTED_PIN]")
+            } elseif ($pn.Length -ge 6) {
+                $out = [regex]::Replace($out, "(?<![A-Za-z0-9_\\/-])$escPin(?![A-Za-z0-9_\\/-])", "[REDACTED_PIN]")
+            } else {
+                # For short 4-5 char PINs inside tool output, only redact in auth/pin contexts so paths & years stay intact
+                $out = [regex]::Replace($out, "(?i)((?:pin|pass(?:word)?|secret|bearer|token|auth)[\s:=`"']{1,6})$escPin\b", '${1}[REDACTED_PIN]')
             }
         }
     } catch {}
@@ -204,8 +248,15 @@ function global:Stop-ProcessTree {
             $psi.UseShellExecute = $false
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
-            $tk = [System.Diagnostics.Process]::Start($psi)
-            [void]$tk.WaitForExit(4000)
+            $tk = $null
+            try {
+                $tk = [System.Diagnostics.Process]::Start($psi)
+                [void]$tk.StandardOutput.ReadToEndAsync()
+                [void]$tk.StandardError.ReadToEndAsync()
+                [void]$tk.WaitForExit(4000)
+            } finally {
+                if ($tk) { try { $tk.Dispose() } catch {} }
+            }
         }
     } catch {}
     try { if (-not $Process.HasExited) { $Process.Kill() } } catch {}
@@ -232,28 +283,25 @@ function global:Get-FreeDiskGbForPath {
 }
 
 function global:Register-ActiveChatStream {
-    param($State, [string]$RequestId, $HttpRequest)
+    param($State, [string]$RequestId, $HttpRequest, [string]$OwnerScope = "admin")
     if ([string]::IsNullOrWhiteSpace($RequestId) -or -not $State.StreamLock) { return $true }
     $cleanId = $RequestId.Trim()
     [System.Threading.Monitor]::Enter($State.StreamLock)
     try {
         $now = [DateTime]::UtcNow
-        # Sweep expired tombstones (>30s)
         $expired = @()
         foreach ($tk in $State.CancelTombstones.Keys) {
             if (($now - $State.CancelTombstones[$tk]).TotalSeconds -gt 30) { $expired += $tk }
         }
         foreach ($ek in $expired) { $State.CancelTombstones.Remove($ek) | Out-Null }
-        # Hard cap against adversarial floods
         if ($State.CancelTombstones.Count -gt 512) { $State.CancelTombstones.Clear() }
 
-        # If Stop arrived before registration completed, honor tombstone immediately
         if ($State.CancelTombstones.ContainsKey($cleanId)) {
             $State.CancelTombstones.Remove($cleanId) | Out-Null
             try { if ($HttpRequest) { $HttpRequest.Abort() } } catch {}
             return $false
         }
-        $State.ActiveStreams[$cleanId] = $HttpRequest
+        $State.ActiveStreams[$cleanId] = @{ Request = $HttpRequest; Owner = $OwnerScope }
         return $true
     } finally {
         [System.Threading.Monitor]::Exit($State.StreamLock)
@@ -274,7 +322,7 @@ function global:Unregister-ActiveChatStream {
 }
 
 function global:Request-CancelChatStream {
-    param($State, [string]$RequestId)
+    param($State, [string]$RequestId, [string]$CallerScope = "admin")
     if ([string]::IsNullOrWhiteSpace($RequestId) -or -not $State.StreamLock) { return $false }
     $cleanId = $RequestId.Trim()
     $reqToAbort = $null
@@ -282,8 +330,14 @@ function global:Request-CancelChatStream {
     [System.Threading.Monitor]::Enter($State.StreamLock)
     try {
         if ($State.ActiveStreams.ContainsKey($cleanId)) {
-            $reqToAbort = $State.ActiveStreams[$cleanId]
-            $State.ActiveStreams.Remove($cleanId) | Out-Null
+            $entry = $State.ActiveStreams[$cleanId]
+            $owner = if ($entry -is [System.Collections.IDictionary]) { [string]$entry.Owner } else { "admin" }
+            if ($CallerScope -eq "admin" -or $owner -eq $CallerScope) {
+                $reqToAbort = if ($entry -is [System.Collections.IDictionary]) { $entry.Request } else { $entry }
+                $State.ActiveStreams.Remove($cleanId) | Out-Null
+            } else {
+                return $false
+            }
         } else {
             if ($State.CancelTombstones.Count -lt 512) {
                 $State.CancelTombstones[$cleanId] = [DateTime]::UtcNow
@@ -347,6 +401,7 @@ function global:Get-StudioPin {
         }
         $raw = [System.IO.File]::ReadAllText($State.PinFile, [System.Text.Encoding]::UTF8)
         $clean = ($raw -replace "^\uFEFF", "").Trim()
+        $State.CachedAdminPin = $clean
         return $clean
     } finally {
         [System.Threading.Monitor]::Exit($State.PinLock)
@@ -359,6 +414,7 @@ function global:Set-StudioPin {
     [System.Threading.Monitor]::Enter($State.PinLock)
     try {
         [System.IO.File]::WriteAllText($State.PinFile, $clean, (New-Object System.Text.UTF8Encoding($false)))
+        $State.CachedAdminPin = $clean
     } finally {
         [System.Threading.Monitor]::Exit($State.PinLock)
     }
@@ -372,9 +428,10 @@ function global:Get-GuestConfig {
     try {
         $raw = [System.IO.File]::ReadAllText($State.GuestConfigFile, [System.Text.Encoding]::UTF8)
         $clean = ($raw -replace "^\uFEFF", "").Trim()
-        if ([string]::IsNullOrWhiteSpace($clean)) { return $def }
+        if ([string]::IsNullOrWhiteSpace($clean)) { $State.CachedGuestPin = ""; return $def }
         $p = $clean | ConvertFrom-Json
         $pinStr = if ($p.pin) { ([string]$p.pin).Trim() } else { "" }
+        $State.CachedGuestPin = $pinStr
         $isEnabled = [bool]$p.enabled -and ($pinStr.Length -ge 4)
         return @{
             enabled = $isEnabled
@@ -403,6 +460,7 @@ function global:Set-GuestConfig {
     [System.Threading.Monitor]::Enter($State.GuestLock)
     try {
         [System.IO.File]::WriteAllText($State.GuestConfigFile, $json, $utf8NoBom)
+        $State.CachedGuestPin = $cleanPin
     } finally {
         [System.Threading.Monitor]::Exit($State.GuestLock)
     }
@@ -696,7 +754,11 @@ function global:Get-SystemHardwareProfile {
     param($State)
     [System.Threading.Monitor]::Enter($State.SysLock)
     try {
-        if ($State.SystemProfileCache) { return $State.SystemProfileCache.Clone() }
+        if ($State.SystemProfileCache) {
+            $liveClone = $State.SystemProfileCache.Clone()
+            $liveClone.freeDiskGb = Get-FreeDiskGbForPath -TargetPath ([string]$liveClone.modelsDir)
+            return $liveClone
+        }
 
         $osName = "Windows"
         $ramGb = 8
@@ -1228,6 +1290,15 @@ function global:Test-BlockedIpAddress {
         if ($Ip.IsIPv6LinkLocal -or $Ip.IsIPv6SiteLocal -or $Ip.IsIPv6Multicast) { return $true }
         if (($b0 -band 0xFE) -eq 0xFC) { return $true }                       # fc00::/7 ULA
         if ($b0 -eq 0x20 -and $b1 -eq 0x02) { return $true }                  # 6to4
+        if ($b0 -eq 0x20 -and $b1 -eq 0x01 -and $bytes[2] -eq 0 -and $bytes[3] -eq 0) { return $true } # Teredo 2001::/32
+        if ($b0 -eq 0x00 -and $b1 -eq 0x64 -and $bytes[2] -eq 0xFF -and $bytes[3] -eq 0x9B) { return $true } # NAT64 64:ff9b::/96
+        # IPv4-compatible IPv6 ::a.b.c.d (first 12 bytes zero) -> map last 4 bytes and test as IPv4!
+        $allZero12 = $true
+        for ($zi = 0; $zi -lt 12; $zi++) { if ($bytes[$zi] -ne 0) { $allZero12 = $false; break } }
+        if ($allZero12) {
+            $v4 = New-Object System.Net.IPAddress(,([byte[]]@($bytes[12],$bytes[13],$bytes[14],$bytes[15])))
+            return (Test-BlockedIpAddress -Ip $v4)
+        }
         return $false
     }
     return $true
@@ -1299,6 +1370,11 @@ function global:Invoke-FetchWebpage {
                 $resp.Close()
                 continue
             }
+            $ctype = [string]$resp.ContentType
+            if ($ctype -and ($ctype -match '(?i)^(?:image|audio|video|application/octet-stream|application/pdf|application/zip|font)/')) {
+                $resp.Close()
+                return @{ ok = $false; text = "Skipped non-text resource (Content-Type: $ctype)." }
+            }
             $rs = $resp.GetResponseStream()
             $ms = New-Object System.IO.MemoryStream
             $buf = New-Object byte[] 16384
@@ -1312,7 +1388,7 @@ function global:Invoke-FetchWebpage {
             $ms.Dispose()
             $resp.Close()
             $clean = Clean-WebText $rawHtml
-            if ($clean.Length -gt 5000) { $clean = $clean.Substring(0, 5000) + "`n...[Truncated at 5000 chars]..." }
+            if ($clean.Length -gt 28000) { $clean = $clean.Substring(0, 28000) + "`n...[Truncated at 28000 chars]..." }
             if ([string]::IsNullOrWhiteSpace($clean)) { return @{ ok = $false; text = "Page returned no readable text." } }
             return @{ ok = $true; text = $clean }
         } catch [System.Net.WebException] {
@@ -1326,7 +1402,6 @@ function global:Invoke-FetchWebpage {
                     $currentUrl = (New-Object System.Uri($check.Uri, $loc)).AbsoluteUri
                     continue
                 }
-                $rErr.Close()
             }
             $ei = Get-WebExceptionDetails -Exception $_.Exception
             return @{ ok = $false; text = "Failed to fetch URL: $($ei.Message)" }
@@ -1673,6 +1748,13 @@ function global:Invoke-PullOllamaModelStream {
             } catch {}
         }
     } finally {
+        if ($State.ShowCacheLock) {
+            [System.Threading.Monitor]::Enter($State.ShowCacheLock)
+            try {
+                $invKeys = @($State.ModelShowCache.Keys | Where-Object { $_ -like "$ModelName|*" })
+                foreach ($ik in $invKeys) { $State.ModelShowCache.Remove($ik) | Out-Null }
+            } finally { [System.Threading.Monitor]::Exit($State.ShowCacheLock) }
+        }
         if ($httpReq) { try { $httpReq.Abort() } catch {} }
         if ($reader) { try { $reader.Close() } catch {} }
         if ($resp) { try { $resp.Close() } catch {} }
@@ -1951,7 +2033,7 @@ function global:Invoke-AgentTool {
         if ($lockSecs -gt 0) {
             return @{ ok = $false; authError = $true; lockedOutSeconds = $lockSecs; output = "Too many failed PIN attempts. Wait $lockSecs seconds." }
         }
-        if ([string]$Payload.pin -ne $savedPin) {
+        if (-not (Test-SecretEqual -A ([string]$Payload.pin) -B $savedPin)) {
             $cnt = Register-AuthAttempt -State $State -RemoteIp $RemoteIp -Success $false
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action "AUTH_DENIED" -Target ([string]$Payload.action) -Ok $false
             return @{ ok = $false; authError = $true; output = "Invalid PIN ($cnt/5). Unlock the remote session first." }
@@ -2021,10 +2103,10 @@ function global:Invoke-AgentTool {
         }
         elseif ($action -eq "list_dir") {
             $dir = if ([string]::IsNullOrWhiteSpace([string]$Payload.path)) { [Environment]::GetFolderPath("Desktop") } else { [string]$Payload.path }
-            if (-not (Test-Path $dir)) { return @{ ok = $false; output = "Directory not found: $dir" } }
+            if (-not (Test-Path -LiteralPath $dir)) { return @{ ok = $false; output = "Directory not found: $dir" } }
             $rec = [bool]$Payload.recursive
             $flt = if ($Payload.filter) { [string]$Payload.filter } else { "*" }
-            $items = Get-ChildItem -Path $dir -Filter $flt -Recurse:$rec -ErrorAction SilentlyContinue | Select-Object -First 150
+            $items = Get-ChildItem -LiteralPath $dir -Filter $flt -Recurse:$rec -ErrorAction SilentlyContinue | Select-Object -First 150
             $lines = @("Directory: $dir ($($items.Count) items shown)")
             foreach ($it in $items) {
                 $kind = if ($it.PSIsContainer) { "[DIR] " } else { "[FILE]" }
@@ -2036,27 +2118,59 @@ function global:Invoke-AgentTool {
         }
         elseif ($action -eq "read_file") {
             $p = [string]$Payload.path
-            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path $p)) {
+            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) {
                 Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $false
                 return @{ ok = $false; output = "File not found: $p" }
             }
-            $allLines = [System.IO.File]::ReadAllLines($p, [System.Text.Encoding]::UTF8)
-            $totalLines = $allLines.Count
+            $fi = Get-Item -LiteralPath $p
+            # Reject binary files (NUL byte sniff on first 1024 bytes) & cap unsliced file reads at 10 MB (chatbox bounded-file-read pattern)
+            $fsCheck = [System.IO.File]::OpenRead($p)
+            $isBin = $false
+            try {
+                $sniff = New-Object byte[] ([Math]::Min(1024, [int][Math]::Min([int64]1024, $fsCheck.Length)))
+                if ($sniff.Length -gt 0) {
+                    $nr = $fsCheck.Read($sniff, 0, $sniff.Length)
+                    for ($bi = 0; $bi -lt $nr; $bi++) { if ($sniff[$bi] -eq 0) { $isBin = $true; break } }
+                }
+            } finally { $fsCheck.Close(); $fsCheck.Dispose() }
+            if ($isBin) { return @{ ok = $false; output = "Cannot read binary file as UTF-8 text: $p ($($fi.Length) bytes)." } }
+
             $hasSlice = ($null -ne $Payload.start_line -or $null -ne $Payload.end_line)
-            if ($totalLines -eq 0) {
+            if ((-not $hasSlice) -and $fi.Length -gt 10485760) {
+                return @{ ok = $false; output = "File is too large for full read ($($fi.Length) bytes > 10 MB). Specify start_line and end_line." }
+            }
+            $sLine = if ($hasSlice -and $null -ne $Payload.start_line -and [int]$Payload.start_line -gt 0) { [int]$Payload.start_line } else { 1 }
+            $eLine = if ($hasSlice -and $null -ne $Payload.end_line -and [int]$Payload.end_line -gt 0) { [int]$Payload.end_line } else { 0 }
+            $sbOut = New-Object System.Text.StringBuilder
+            $lineNo = 0; $collected = 0; $charBudget = 28000; $hitCap = $false
+            $sr = New-Object System.IO.StreamReader($p, [System.Text.Encoding]::UTF8, $true)
+            try {
+                while ($null -ne ($ln = $sr.ReadLine())) {
+                    $lineNo++
+                    if ($hasSlice) {
+                        if ($lineNo -lt $sLine) { continue }
+                        if ($eLine -gt 0 -and $lineNo -gt $eLine) { break }
+                    }
+                    if ($sbOut.Length -lt $charBudget) {
+                        if ($collected -gt 0) { [void]$sbOut.Append("`n") }
+                        if ($hasSlice) { [void]$sbOut.Append("$lineNo`: $ln") } else { [void]$sbOut.Append($ln) }
+                        $collected++
+                    } else {
+                        $hitCap = $true
+                        if ($fi.Length -gt 2097152) { break }
+                    }
+                }
+            } finally { $sr.Close(); $sr.Dispose() }
+            if ($lineNo -eq 0) {
                 $content = "File: $p (empty file)"
             } elseif ($hasSlice) {
-                $sLine = if ($null -ne $Payload.start_line -and [int]$Payload.start_line -gt 0) { [int]$Payload.start_line } else { 1 }
-                if ($sLine -gt $totalLines) { return @{ ok = $true; output = "File $p has only $totalLines lines." } }
-                $eLine = if ($null -ne $Payload.end_line -and [int]$Payload.end_line -gt 0) { [Math]::Min($totalLines, [int]$Payload.end_line) } else { $totalLines }
-                if ($eLine -lt $sLine) { $eLine = $totalLines }
-                $slice = for ($idx = $sLine - 1; $idx -le ($eLine - 1); $idx++) { "$($idx + 1): $($allLines[$idx])" }
-                $content = "File: $p (Lines $sLine-$eLine of $totalLines)`n" + ($slice -join "`n")
+                if ($sLine -gt $lineNo) { return @{ ok = $true; output = "File $p has only $lineNo lines." } }
+                $endShown = if ($eLine -gt 0) { [Math]::Min($lineNo, $eLine) } else { $lineNo }
+                $content = "File: $p (Lines $sLine-$endShown of $lineNo)`n" + $sbOut.ToString()
             } else {
-                $rawC = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
-                $content = "File: $p ($totalLines lines, $($rawC.Length) chars)`n`n$rawC"
+                $content = "File: $p ($lineNo lines, $($fi.Length) bytes)`n`n" + $sbOut.ToString()
             }
-            if ($content.Length -gt 8000) { $content = $content.Substring(0, 8000) + "`n...[Truncated at 8000 chars; use start_line/end_line]..." }
+            if ($hitCap) { $content += "`n...[Truncated; use start_line/end_line to inspect further]..." }
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $true
             return @{ ok = $true; output = $content }
         }
@@ -2121,14 +2235,15 @@ function global:Invoke-AgentTool {
                 "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe"
             ) | Where-Object { Test-Path $_ } | Select-Object -First 1
             if (-not $browserExe) { return @{ ok = $false; output = "Microsoft Edge or Google Chrome is required for PDF export." } }
-            $fileUri = ([uri](Resolve-Path $htmlP).Path).AbsoluteUri
+            $fileUri = ([uri](Resolve-Path -LiteralPath $htmlP).Path).AbsoluteUri
             $tmpProf = Join-Path $env:TEMP ("onyx_pdf_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-            $timedOut = $false; $exitCode = -1
+            $timedOut = $false; $exitCode = -1; $p = $null
             try {
                 $p = Start-Process -FilePath $browserExe -ArgumentList "--headless=new","--disable-gpu","--no-pdf-header-footer","--user-data-dir=`"$tmpProf`"","--print-to-pdf=`"$pdfP`"","`"$fileUri`"" -PassThru -WindowStyle Hidden
-                if (-not $p.WaitForExit(45000)) { $timedOut = $true; try { $p.Kill() } catch {} } else { $exitCode = $p.ExitCode }
+                if (-not $p.WaitForExit(45000)) { $timedOut = $true; Stop-ProcessTree -Process $p } else { $exitCode = $p.ExitCode }
             } finally {
-                if (Test-Path $tmpProf) { Remove-Item -Path $tmpProf -Recurse -Force -ErrorAction SilentlyContinue }
+                if ($p) { try { $p.Dispose() } catch {} }
+                if (Test-Path -LiteralPath $tmpProf) { Remove-Item -LiteralPath $tmpProf -Recurse -Force -ErrorAction SilentlyContinue }
             }
             if ($timedOut) { return @{ ok = $false; output = "PDF export timed out after 45s." } }
             if ((Test-Path $pdfP) -and ((Get-Item $pdfP).Length -gt 0)) {
@@ -2154,7 +2269,7 @@ function global:Invoke-AgentTool {
         }
         elseif ($action -eq "open_path") {
             $p = [string]$Payload.path
-            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path $p)) { return @{ ok = $false; output = "Path not found: $p" } }
+            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p)) { return @{ ok = $false; output = "Path not found: $p" } }
             Start-Process -FilePath $p
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $true
             return @{ ok = $true; output = "Opened: $p" }
@@ -2232,40 +2347,50 @@ function global:Test-ThinkingRepetitionLoop {
 
 function global:Repair-ConversationToolSequence {
     param([array]$Messages)
-    # Remove orphan role='tool' messages and close dangling assistant.tool_calls so Ollama never returns HTTP 500
+    # Remove orphan role='tool' messages and close dangling assistant.tool_calls preserving tool_call_id/tool_name
     $list = @($Messages)
     if ($list.Count -eq 0) { return @() }
     $out = New-Object System.Collections.ArrayList
-    $pendingTools = 0
+    $pendingMeta = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt $list.Count; $i++) {
         $m = $list[$i]
         if ($null -eq $m) { continue }
         $role = [string]$m.role
-        $tcCount = if ($m.tool_calls) { @($m.tool_calls).Count } else { 0 }
+        $tcs = if ($m.tool_calls) { @($m.tool_calls) } else { @() }
 
         if ($role -eq "tool") {
-            if ($pendingTools -le 0) { continue } # drop orphan tool result
+            if ($pendingMeta.Count -le 0) { continue } # drop orphan tool result
             [void]$out.Add($m)
-            $pendingTools--
+            $pendingMeta.RemoveAt(0)
             continue
         }
 
-        if ($pendingTools -gt 0) {
-            # Close any dangling tool calls before the next non-tool turn
-            for ($p = 0; $p -lt $pendingTools; $p++) {
-                [void]$out.Add(@{ role = "tool"; content = "[Tool execution was interrupted before completion.]" })
+        if ($pendingMeta.Count -gt 0) {
+            foreach ($pm in $pendingMeta) {
+                $syn = @{ role = "tool"; content = "[Tool execution was interrupted before completion.]" }
+                if ($pm.id) { $syn.tool_call_id = [string]$pm.id }
+                if ($pm.name) { $syn.tool_name = [string]$pm.name }
+                [void]$out.Add($syn)
             }
-            $pendingTools = 0
+            $pendingMeta.Clear()
         }
 
         [void]$out.Add($m)
-        if ($role -eq "assistant" -and $tcCount -gt 0) {
-            $pendingTools = $tcCount
+        if ($role -eq "assistant" -and $tcs.Count -gt 0) {
+            foreach ($tc in $tcs) {
+                $tcId = if ($tc -is [System.Collections.IDictionary] -and $tc["id"]) { [string]$tc["id"] } elseif ($tc.id) { [string]$tc.id } else { "" }
+                $fnObj = if ($tc -is [System.Collections.IDictionary]) { $tc["function"] } else { $tc.function }
+                $fnNm = if ($fnObj -is [System.Collections.IDictionary] -and $fnObj["name"]) { [string]$fnObj["name"] } elseif ($fnObj -and $fnObj.name) { [string]$fnObj.name } else { "" }
+                [void]$pendingMeta.Add(@{ id = $tcId; name = $fnNm })
+            }
         }
     }
-    if ($pendingTools -gt 0) {
-        for ($p = 0; $p -lt $pendingTools; $p++) {
-            [void]$out.Add(@{ role = "tool"; content = "[Tool execution was interrupted before completion.]" })
+    if ($pendingMeta.Count -gt 0) {
+        foreach ($pm in $pendingMeta) {
+            $syn = @{ role = "tool"; content = "[Tool execution was interrupted before completion.]" }
+            if ($pm.id) { $syn.tool_call_id = [string]$pm.id }
+            if ($pm.name) { $syn.tool_name = [string]$pm.name }
+            [void]$out.Add($syn)
         }
     }
     return @($out.ToArray())
@@ -2277,12 +2402,13 @@ function global:Invoke-CompactMessagesForContext {
     if ($list.Count -le 8) { return $list }
     $budgetChars = [int][Math]::Max(4000, (($ContextLimit - $ReserveTokens) * 3.1))
 
-    # Strip old image payloads beyond the last 2 turns
+    # Strip old image payloads beyond the last 2 turns (preserving tool_call_id!)
     $cloned = New-Object System.Collections.ArrayList
     for ($i = 0; $i -lt $list.Count; $i++) {
         $m = $list[$i]
         $item = @{ role = [string]$m.role; content = [string]$m.content }
         if ($m.tool_name) { $item.tool_name = [string]$m.tool_name }
+        if ($m.tool_call_id) { $item.tool_call_id = [string]$m.tool_call_id }
         if ($m.tool_calls) { $item.tool_calls = @($m.tool_calls) }
         if ($m.images -and @($m.images).Count -gt 0 -and $i -ge ($list.Count - 2)) {
             $item.images = @($m.images)
@@ -2292,13 +2418,18 @@ function global:Invoke-CompactMessagesForContext {
 
     function Get-TotalMsgChars($arr) {
         $sum = 0
-        foreach ($x in $arr) { $sum += ([string]$x.content).Length }
+        foreach ($x in $arr) {
+            $sum += ([string]$x.content).Length
+            if ($x.tool_calls -and @($x.tool_calls).Count -gt 0) {
+                try { $sum += (ConvertTo-JsonLarge -InputObject $x.tool_calls).Length } catch { $sum += 256 }
+            }
+        }
         return $sum
     }
 
     if ((Get-TotalMsgChars $cloned) -le $budgetChars) { return @($cloned.ToArray()) }
 
-    # Keep system messages at head + last 6 messages verbatim; compact older turns
+    # Keep system messages at head + last ~6 messages aligned strictly on a non-tool boundary
     $head = New-Object System.Collections.ArrayList
     $bodyStart = 0
     while ($bodyStart -lt $cloned.Count -and $cloned[$bodyStart].role -eq "system") {
@@ -2307,9 +2438,10 @@ function global:Invoke-CompactMessagesForContext {
     }
     $tailCount = [Math]::Min(6, $cloned.Count - $bodyStart)
     $tailStart = $cloned.Count - $tailCount
+    while ($tailStart -gt $bodyStart -and $cloned[$tailStart].role -eq "tool") { $tailStart-- }
     if ($tailStart -le $bodyStart) { return @($cloned.ToArray()) }
 
-    # Build a compact summary note of dropped/trimmed older messages (never mutating saved history!)
+    # Build a compact summary note merged into index-0 system prompt (never mid-conversation role='system')
     $summaryLines = New-Object System.Collections.ArrayList
     $maxOldSummaryChars = [int][Math]::Max(1200, ($budgetChars * 0.25))
     $usedSummary = 0
@@ -2328,17 +2460,17 @@ function global:Invoke-CompactMessagesForContext {
     }
 
     $result = New-Object System.Collections.ArrayList
-    foreach ($h in $head) { [void]$result.Add($h) }
-    if ($summaryLines.Count -gt 0) {
-        [void]$result.Add(@{
-            role = "system"
-            content = "[COMPACTED EARLIER CONVERSATION]:`n" + ($summaryLines -join "`n")
-        })
+    $sumText = if ($summaryLines.Count -gt 0) { "[COMPACTED EARLIER CONVERSATION]:`n" + ($summaryLines -join "`n") } else { "" }
+    if ($head.Count -gt 0 -and $sumText) {
+        $firstSys = @{ role = "system"; content = (([string]$head[0].content) + "`n`n" + $sumText).Trim() }
+        [void]$result.Add($firstSys)
+        for ($hi = 1; $hi -lt $head.Count; $hi++) { [void]$result.Add($head[$hi]) }
+    } else {
+        foreach ($h in $head) { [void]$result.Add($h) }
+        if ($sumText) { [void]$result.Add(@{ role = "system"; content = $sumText }) }
     }
-    for ($i = $tailStart; $i -lt $cloned.Count; $i++) {
-        [void]$result.Add($cloned[$i])
-    }
-    return @($result.ToArray())
+    for ($i = $tailStart; $i -lt $cloned.Count; $i++) { [void]$result.Add($cloned[$i]) }
+    return @(Repair-ConversationToolSequence -Messages @($result.ToArray()))
 }
 
 function global:Invoke-OllamaChatStreamWithLoopBreaker {
@@ -2407,8 +2539,14 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
     }
 
     $supportsThinking = if ($activeMeta) { [bool]$activeMeta.supportsThink } else { ($targetModel -match 'qwen3|deepseek-r1|gpt-oss|gemma4|think|qwq|magistral') -and ($targetModel -notmatch 'qwen2\.5-coder|qwen25-coder|ministral') }
+    $supportsNativeTools = if ($activeMeta -and $null -ne $activeMeta.supportsTools) { [bool]$activeMeta.supportsTools } else { $true }
     $isGptOss = ($targetModel -match 'gpt-oss')
     $modelCtxLimit = if ($activeMeta -and $activeMeta.ctx -gt 0) { [int]$activeMeta.ctx } else { [int]$sys.defaultCtx }
+    # Clamp client num_ctx strictly to [2048, $modelCtxLimit] and ignore Guest overrides (prevents GPU OOM DoS!)
+    if ($AllowAgent -and $reqObj.options -and $null -ne $reqObj.options.num_ctx) {
+        $reqCtxVal = [int]$reqObj.options.num_ctx
+        if ($reqCtxVal -gt 0) { $modelCtxLimit = [Math]::Max(2048, [Math]::Min($modelCtxLimit, $reqCtxVal)) }
+    }
 
     $thinkModeStr = if ($reqObj.thinkMode) { ([string]$reqObj.thinkMode).ToLowerInvariant() }
         elseif ($null -ne $reqObj.thinkEnabled -and [bool]$reqObj.thinkEnabled) { "on" }
@@ -2433,8 +2571,12 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
     Set-JsonProp -Obj $reqObj -Key "messages" -Value $compactedSeq
 
     if ($isAgentActive) {
-        $modeStr = if ($reqObj.agentMode -eq "turbo") { "turbo" } else { "confirm" }
-        $injectedPrompt = Get-DynamicAgentSystemPrompt -State $State -AgentMode $modeStr -UseNativeTools $true
+        $modeStr = if ($reqObj.agentMode -in @("plan","turbo","confirm")) { [string]$reqObj.agentMode } else { "confirm" }
+        $injectedPrompt = if (Get-Command Get-DynamicAgentSystemPromptV2 -ErrorAction SilentlyContinue) {
+            Get-DynamicAgentSystemPromptV2 -State $State -AgentMode $modeStr -UseNativeTools $supportsNativeTools
+        } else {
+            Get-DynamicAgentSystemPrompt -State $State -AgentMode $modeStr -UseNativeTools $supportsNativeTools
+        }
         $hasSys = $false
         foreach ($m in @($reqObj.messages)) {
             if ($m.role -eq "system") {
@@ -2453,11 +2595,15 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
     function Start-UpstreamOllamaStream($BodyObj, [bool]$ThinkingActive = $false, [bool]$IncludeTools = $true) {
         $mName = [string]$BodyObj.model
         $mSupportsThink = if ($activeMeta -and $mName -eq $activeMeta.id) { [bool]$activeMeta.supportsThink } else { ($mName -match 'qwen3|deepseek-r1|gpt-oss|gemma4|think|qwq|magistral') -and ($mName -notmatch 'qwen2\.5-coder|qwen25-coder|ministral') }
+        $mSupportsTools = if ($activeMeta -and $mName -eq $activeMeta.id -and $null -ne $activeMeta.supportsTools) { [bool]$activeMeta.supportsTools } else { $supportsNativeTools }
         $mIsGptOss = ($mName -match 'gpt-oss')
 
         $promptChars = 0
-        foreach ($pm in @($BodyObj.messages)) { $promptChars += ([string]$pm.content).Length }
-        $schemaOverhead = if ($isAgentActive -and $IncludeTools) { 1500 } else { 350 }
+        foreach ($pm in @($BodyObj.messages)) {
+            $promptChars += ([string]$pm.content).Length
+            if ($pm.tool_calls) { try { $promptChars += (ConvertTo-JsonLarge -InputObject $pm.tool_calls).Length } catch { $promptChars += 256 } }
+        }
+        $schemaOverhead = if ($isAgentActive -and $IncludeTools -and $mSupportsTools) { 1800 } else { 350 }
         $estPromptTok = [int][math]::Ceiling($promptChars / 3.4) + $schemaOverhead
         $baseMaxPred = if ($modelCtxLimit -le 8192) { 2048 } elseif ($modelCtxLimit -le 12288) { 4096 } else { 6144 }
         $safeNumPredict = [Math]::Max(512, [Math]::Min($baseMaxPred, $modelCtxLimit - $estPromptTok - 256))
@@ -2467,25 +2613,25 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
             $opts.temperature = 0.70; $opts.top_p = 0.80; $opts.top_k = 20; $opts.repeat_penalty = 1.0
         }
         if ($BodyObj.options -and $null -ne $BodyObj.options.temperature) { $opts.temperature = [double]$BodyObj.options.temperature }
-        if ($BodyObj.options -and $null -ne $BodyObj.options.num_ctx) { $opts.num_ctx = [int]$BodyObj.options.num_ctx }
 
         $ollamaPayload = @{ model = [string]$BodyObj.model; messages = @($BodyObj.messages); options = $opts; stream = $true }
         if ($mSupportsThink) {
             $ollamaPayload.think = if ($mIsGptOss) { if ($ThinkingActive) { $true } else { "low" } } else { $ThinkingActive }
         }
-        if ($isAgentActive -and $IncludeTools) { $ollamaPayload.tools = $global:AgentToolsSchema }
+        if ($isAgentActive -and $IncludeTools -and $mSupportsTools) {
+            $ollamaPayload.tools = if ($global:AgentToolsSchemaV2) { $global:AgentToolsSchemaV2 } else { $global:AgentToolsSchema }
+        }
 
-        $pb = [System.Text.Encoding]::UTF8.GetBytes(($ollamaPayload | ConvertTo-Json -Depth 16 -Compress))
+        $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $ollamaPayload))
         $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
         $httpReq.Method = "POST"
         $httpReq.ContentType = "application/json; charset=utf-8"
-        # Idle-chunk watchdog (60s) frees stuck workers instead of hanging 5 minutes
         $httpReq.Timeout = 180000
         $httpReq.ReadWriteTimeout = 60000
 
-        # Register in CancelRegistry (honors tombstone if Stop arrived during startup/prefill)
         if ($requestId) {
-            $allowed = Register-ActiveChatStream -State $State -RequestId $requestId -HttpRequest $httpReq
+            $ownerTag = if ($AllowAgent) { "admin" } else { "guest" }
+            $allowed = Register-ActiveChatStream -State $State -RequestId $requestId -HttpRequest $httpReq -OwnerScope $ownerTag
             if (-not $allowed) { throw [System.OperationCanceledException]::new("Stream cancelled before upstream start.") }
         }
         $rs = $httpReq.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
@@ -2655,7 +2801,7 @@ function global:Test-AllowedUpdateUrl {
         $expectedPrefix = "/" + $RepoSlug.Trim('/').ToLowerInvariant() + "/releases/"
         return $uri.AbsolutePath.ToLowerInvariant().StartsWith($expectedPrefix)
     }
-    if ($h -eq "objects.githubusercontent.com" -or $h -eq "release-assets.githubusercontent.com" -or $h.EndsWith(".githubusercontent.com")) {
+    if ($h -eq "objects.githubusercontent.com" -or $h -eq "release-assets.githubusercontent.com") {
         return $true
     }
     return $false
@@ -2710,7 +2856,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.3.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.5.0" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -2838,7 +2984,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.3.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.5.0" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
@@ -2961,6 +3107,14 @@ function global:Invoke-StartOnyxUpdate {
             }
         }
 
+        # Validate TargetVersion & SHA-256 strictly before passing on command line (prevents argv injection)
+        if ($targetVer -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?(?:-[a-zA-Z0-9._-]+)?$') {
+            throw "Invalid target version format."
+        }
+        if ($assetSha -and ($assetSha -notmatch '^(?:sha256:)?[a-fA-F0-9]{64}$')) {
+            throw "Invalid SHA-256 digest format in release metadata."
+        }
+
         # Copy updater.ps1 to %TEMP% so the live updater.ps1 inside RootDir can also be replaced safely
         $tempUpdater = Join-Path $env:TEMP ("onyx_apply_update_" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".ps1")
         Copy-Item -Path $State.UpdaterScriptPath -Destination $tempUpdater -Force
@@ -3010,6 +3164,32 @@ function global:Invoke-StartOnyxUpdate {
 # ==============================================================================
 # HTTP RESPONSE & CLIENT REQUEST ROUTER
 # ==============================================================================
+function global:Get-CachedAssetBytes {
+    param($State, [string]$FilePath)
+    if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return $null }
+    try {
+        $fi = Get-Item -LiteralPath $FilePath
+        $verKey = "$($fi.LastWriteTimeUtc.Ticks)|$($fi.Length)"
+        if ($State -and $State.AssetCacheLock -and $State.AssetCache) {
+            [System.Threading.Monitor]::Enter($State.AssetCacheLock)
+            try {
+                if ($State.AssetCache.ContainsKey($FilePath)) {
+                    $ent = $State.AssetCache[$FilePath]
+                    if ($ent.Key -eq $verKey) { return $ent.Bytes }
+                }
+            } finally { [System.Threading.Monitor]::Exit($State.AssetCacheLock) }
+            $bytes = [System.IO.File]::ReadAllBytes($FilePath)
+            [System.Threading.Monitor]::Enter($State.AssetCacheLock)
+            try {
+                if ($State.AssetCache.Count -gt 48) { $State.AssetCache.Clear() }
+                $State.AssetCache[$FilePath] = @{ Key = $verKey; Bytes = $bytes }
+            } finally { [System.Threading.Monitor]::Exit($State.AssetCacheLock) }
+            return $bytes
+        }
+        return [System.IO.File]::ReadAllBytes($FilePath)
+    } catch { return $null }
+}
+
 function global:Send-HttpResponse {
     param(
         $Stream,
@@ -3038,20 +3218,34 @@ function global:Send-HttpResponse {
         default { "Internal Server Error" }
     }
 
+    $useKeepAlive = [bool]$global:_connKeepAlive -and ($StatusCode -lt 400)
+    if (-not $useKeepAlive) { $global:_connKeepAlive = $false }
+    $headOnly = [bool]$global:_connHeadOnly
+    $connHdr = if ($useKeepAlive) { "Connection: keep-alive`r`nKeep-Alive: timeout=8, max=32`r`n" } else { "Connection: close`r`n" }
+    $hstsHdr = if ($IsHttps) { "Strict-Transport-Security: max-age=31536000`r`n" } else { "" }
+    $cspHdr = if ($ContentType -like "text/html*") {
+        "Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'`r`n"
+    } else { "" }
+
     $etagHdr = ""
     if ($StatusCode -eq 200 -and $CacheControl -like "public*" -and $BodyBytes.Length -gt 0) {
         $sha1 = [System.Security.Cryptography.SHA1]::Create()
         try {
             $tag = ([System.BitConverter]::ToString($sha1.ComputeHash($BodyBytes))).Replace("-", "").Substring(0, 16).ToLowerInvariant()
         } finally { $sha1.Dispose() }
-        $etagVal = "`"$tag`""
+        # Weak ETag is RFC 9110 compliant with Content-Encoding: gzip!
+        $etagVal = "W/`"$tag`""
         $etagHdr = "ETag: $etagVal`r`n"
-        if ($IfNoneMatch -and ($IfNoneMatch -eq "*" -or $IfNoneMatch.Contains($etagVal))) {
+        if ($IfNoneMatch -and ($IfNoneMatch -eq "*" -or $IfNoneMatch.Contains("`"$tag`""))) {
             $hdr304 = "HTTP/1.1 304 Not Modified`r`n" +
                       "Cache-Control: $CacheControl`r`n" +
                       $etagHdr +
+                      "Vary: Accept-Encoding`r`n" +
                       "X-Content-Type-Options: nosniff`r`n" +
-                      "Connection: close`r`n`r`n"
+                      "X-Frame-Options: SAMEORIGIN`r`n" +
+                      "Referrer-Policy: no-referrer`r`n" +
+                      $hstsHdr +
+                      $connHdr + "`r`n"
             $hb304 = [System.Text.Encoding]::ASCII.GetBytes($hdr304)
             $Stream.Write($hb304, 0, $hb304.Length)
             $Stream.Flush()
@@ -3078,34 +3272,36 @@ function global:Send-HttpResponse {
         } catch {}
     }
 
-    $hstsHdr = if ($IsHttps) { "Strict-Transport-Security: max-age=31536000`r`n" } else { "" }
     $header = "HTTP/1.1 $StatusCode $statusText`r`n" +
               "Content-Type: $ContentType`r`n" +
               "Content-Length: $($sendBytes.Length)`r`n" +
               "Cache-Control: $CacheControl`r`n" +
               $etagHdr +
               $encHdr +
+              $cspHdr +
               "X-Content-Type-Options: nosniff`r`n" +
               "X-Frame-Options: SAMEORIGIN`r`n" +
               "Referrer-Policy: no-referrer`r`n" +
               "Permissions-Policy: camera=(), microphone=(), geolocation=()`r`n" +
               $hstsHdr +
               $ExtraHeaders +
-              "Connection: close`r`n`r`n"
+              $connHdr + "`r`n"
     $hb = [System.Text.Encoding]::ASCII.GetBytes($header)
     $Stream.Write($hb, 0, $hb.Length)
-    if ($sendBytes.Length -gt 0) { $Stream.Write($sendBytes, 0, $sendBytes.Length) }
+    if ((-not $headOnly) -and $sendBytes.Length -gt 0) { $Stream.Write($sendBytes, 0, $sendBytes.Length) }
     $Stream.Flush()
 }
 
 function global:Invoke-HandleClientConnection {
     param($State, $Client, [bool]$UseTls = $false)
+    $sslStream = $null
+    $global:_connKeepAlive = $false
+    $global:_connHeadOnly = $false
     try {
         $Client.ReceiveTimeout = 5000
         $Client.SendTimeout = 300000
         $remoteIp = $Client.Client.RemoteEndPoint.Address.ToString()
         $socketIsLoopback = ($remoteIp -eq "127.0.0.1" -or $remoteIp -eq "::1" -or $remoteIp -eq "::ffff:127.0.0.1")
-        $isLocal = $socketIsLoopback
 
         $rawStream = $Client.GetStream()
         $stream = $rawStream
@@ -3116,20 +3312,27 @@ function global:Invoke-HandleClientConnection {
         }
 
         $buffer = New-Object byte[] 65536
+        for ($reqNum = 0; $reqNum -lt 32; $reqNum++) {
+        if ($State.ShutdownRequested) { break }
+        $Client.ReceiveTimeout = if ($reqNum -eq 0) { 5000 } else { 8000 }
         $msHeader = New-Object System.IO.MemoryStream
         $headerEndIndex = -1
-        while ($true) {
-            $read = $stream.Read($buffer, 0, $buffer.Length)
-            if ($read -le 0) { break }
-            $msHeader.Write($buffer, 0, $read)
-            $allBytes = $msHeader.ToArray()
-            $checkLen = [Math]::Min($allBytes.Length, 32768)
-            $strSoFar = [System.Text.Encoding]::ASCII.GetString($allBytes, 0, $checkLen)
-            $idx = $strSoFar.IndexOf("`r`n`r`n")
-            if ($idx -ge 0) { $headerEndIndex = $idx + 4; break }
-            if ($allBytes.Length -gt 32768) { break }
+        try {
+            while ($true) {
+                $read = $stream.Read($buffer, 0, $buffer.Length)
+                if ($read -le 0) { break }
+                $msHeader.Write($buffer, 0, $read)
+                $allBytes = $msHeader.ToArray()
+                $checkLen = [Math]::Min($allBytes.Length, 32768)
+                $strSoFar = [System.Text.Encoding]::ASCII.GetString($allBytes, 0, $checkLen)
+                $idx = $strSoFar.IndexOf("`r`n`r`n")
+                if ($idx -ge 0) { $headerEndIndex = $idx + 4; break }
+                if ($allBytes.Length -gt 32768) { break }
+            }
+        } catch {
+            $msHeader.Dispose(); break
         }
-        if ($headerEndIndex -lt 0) { $msHeader.Dispose(); $Client.Close(); return }
+        if ($headerEndIndex -lt 0) { $msHeader.Dispose(); break }
         $Client.ReceiveTimeout = 300000
 
         $allBytes = $msHeader.ToArray()
@@ -3139,16 +3342,29 @@ function global:Invoke-HandleClientConnection {
         $reqLine = $lines[0] -split " "
         $method = $reqLine[0].ToUpper()
         $rawUrl = if ($reqLine.Length -ge 2) { $reqLine[1] } else { "/" }
+        $httpVer = if ($reqLine.Length -ge 3) { $reqLine[2].ToUpperInvariant() } else { "HTTP/1.0" }
 
-        $contentLength = 0; $isChunked = $false; $expectContinue = $false
-        $reqHost = ""; $reqForwardedHost = ""; $reqForwardedProto = ""; $reqOrigin = ""
-        $cookieHeader = ""; $pinHeader = ""; $authHeader = ""; $cfIp = ""; $xffIp = ""
+        [int64]$contentLength = 0; $hasContentLength = $false; $badFraming = $false
+        $isChunked = $false; $expectContinue = $false
+        $reqHost = ""; $reqForwardedHost = ""; $reqForwardedProto = ""; $reqOrigin = ""; $reqConnHdr = ""
+        $cookieHeader = ""; $pinHeader = ""; $authHeader = ""; $cfIp = ""; $cfRay = ""; $xffRaw = ""
         $acceptEncoding = ""; $ifNoneMatch = ""
-        $hasProxyForwardHeader = $false
-        foreach ($l in $lines) {
-            if ($l -match "(?i)^Content-Length:\s*(\d+)") { $contentLength = [int]$Matches[1] }
+        $hasProxyForwardHeader = $false; $hasTailscaleUser = $false
+        foreach ($l in ($lines | Select-Object -Skip 1)) {
+            if ($l -match "(?i)^Content-Length:\s*(.+)$") {
+                $clStr = $Matches[1].Trim()
+                [int64]$parsedCl = 0
+                if (-not [int64]::TryParse($clStr, [System.Globalization.NumberStyles]::None, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$parsedCl)) {
+                    $badFraming = $true
+                } elseif ($hasContentLength -and $parsedCl -ne $contentLength) {
+                    $badFraming = $true
+                } else {
+                    $contentLength = $parsedCl; $hasContentLength = $true
+                }
+            }
             elseif ($l -match "(?i)^Transfer-Encoding:\s*.*chunked") { $isChunked = $true }
             elseif ($l -match "(?i)^Expect:\s*100-continue") { $expectContinue = $true }
+            elseif ($l -match "(?i)^Connection:\s*(.+)$") { $reqConnHdr = $Matches[1].Trim() }
             elseif ($l -match "(?i)^Host:\s*(.+)$") { $reqHost = $Matches[1].Trim() }
             elseif ($l -match "(?i)^X-Forwarded-Host:\s*(.+)$") { $reqForwardedHost = ($Matches[1] -split ",")[0].Trim(); $hasProxyForwardHeader = $true }
             elseif ($l -match "(?i)^X-Forwarded-Proto:\s*(.+)$") { $reqForwardedProto = ($Matches[1] -split ",")[0].Trim().ToLowerInvariant(); $hasProxyForwardHeader = $true }
@@ -3159,39 +3375,67 @@ function global:Invoke-HandleClientConnection {
             elseif ($l -match "(?i)^Accept-Encoding:\s*(.+)$") { $acceptEncoding = $Matches[1].Trim() }
             elseif ($l -match "(?i)^If-None-Match:\s*(.+)$") { $ifNoneMatch = $Matches[1].Trim() }
             elseif ($l -match "(?i)^CF-Connecting-IP:\s*(.+)$") { $cfIp = $Matches[1].Trim(); $hasProxyForwardHeader = $true }
-            elseif ($l -match "(?i)^X-Forwarded-For:\s*(.+)$") { $xffIp = ($Matches[1] -split ",")[0].Trim(); $hasProxyForwardHeader = $true }
-            elseif ($l -match "(?i)^(Tailscale-User-Login|Forwarded|Via):\s*(.+)$") { $hasProxyForwardHeader = $true }
+            elseif ($l -match "(?i)^CF-Ray:\s*(.+)$") { $cfRay = $Matches[1].Trim(); $hasProxyForwardHeader = $true }
+            elseif ($l -match "(?i)^X-Forwarded-For:\s*(.+)$") { $xffRaw = $Matches[1].Trim(); $hasProxyForwardHeader = $true }
+            elseif ($l -match "(?i)^Tailscale-User-Login:\s*(.+)$") { $hasTailscaleUser = $true; $hasProxyForwardHeader = $true }
+            elseif ($l -match "(?i)^(Forwarded|Via):\s*(.+)$") { $hasProxyForwardHeader = $true }
         }
         $acceptGzip = ($acceptEncoding -match '(?i)\bgzip\b')
         if (-not $pinHeader -and $authHeader -match '(?i)^Bearer\s+(.+)$') {
             $pinHeader = $Matches[1].Trim()
         }
-        if ($hasProxyForwardHeader) { $isLocal = $false }
-        $isHttpsOrigin = $UseTls -or ($socketIsLoopback -and $reqForwardedProto -eq "https")
-        $rateLimitIp = if ($socketIsLoopback -and $cfIp) { $cfIp } elseif ($socketIsLoopback -and $xffIp) { $xffIp } else { $remoteIp }
 
+        # DNS Rebinding guard (C2): only grant passwordless local Admin if Host is strictly loopback!
+        $hostNoPort = ($reqHost.Trim().ToLowerInvariant() -replace ':\d+$', '')
+        $hostIsLoopback = ([string]::IsNullOrEmpty($hostNoPort) -or $hostNoPort -in @("localhost", "127.0.0.1", "[::1]", "::1"))
+        $isLocal = ($socketIsLoopback -and (-not $hasProxyForwardHeader) -and $hostIsLoopback)
+        $isHttpsOrigin = $UseTls -or ($socketIsLoopback -and $reqForwardedProto -eq "https")
+
+        # Anti-spoofing client IP extraction (C4): take RIGHTMOST XFF entry (appended by local proxy); trust CF-Connecting-IP only with CF-Ray & no Tailscale
+        $xffRight = ""
+        if ($xffRaw) {
+            $xffParts = @($xffRaw -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            if ($xffParts.Count -gt 0) { $xffRight = $xffParts[$xffParts.Count - 1] }
+        }
+        $rateLimitIp = if ($socketIsLoopback -and $cfIp -and $cfRay -and (-not $hasTailscaleUser)) { $cfIp }
+                       elseif ($socketIsLoopback -and $xffRight) { $xffRight }
+                       else { $remoteIp }
+
+        $path = ($rawUrl -split "\?")[0]
+        $queryStr = if ($rawUrl.Contains("?")) { ($rawUrl -split "\?", 2)[1] } else { "" }
+
+        $isStreamOrExit = ($path -in @("/api/chat-stream","/api/models/pull","/v1/chat/completions","/api/shutdown","/api/update/apply"))
+        $global:_connKeepAlive = ($httpVer -eq "HTTP/1.1" -and ($reqConnHdr -notmatch '(?i)\bclose\b') -and (-not $isStreamOrExit) -and ($reqNum -lt 31))
+        $global:_connHeadOnly = ($method -eq "HEAD")
+
+        if ($badFraming -or ($hasContentLength -and $isChunked)) {
+            $global:_connKeepAlive = $false
+            Send-HttpResponse -Stream $stream -StatusCode 400 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Malformed framing")) -IsHttps $isHttpsOrigin
+            break
+        }
         if ($expectContinue) {
             $cont = [System.Text.Encoding]::ASCII.GetBytes("HTTP/1.1 100 Continue`r`n`r`n")
             $stream.Write($cont, 0, $cont.Length); $stream.Flush()
         }
         if ($contentLength -lt 0 -or $contentLength -gt 52428800) {
+            $global:_connKeepAlive = $false
             Send-HttpResponse -Stream $stream -StatusCode 400 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Payload too large")) -IsHttps $isHttpsOrigin
-            $Client.Close(); return
+            break
         }
 
         $bodyBytesReceived = $allBytes.Length - $headerEndIndex
         $msBody = New-Object System.IO.MemoryStream
+        $bodyIncomplete = $false
         if ($isChunked) {
+            $global:_connKeepAlive = $false
             $rawChunkBuf = New-Object System.Collections.Generic.List[byte]
             if ($bodyBytesReceived -gt 0) {
                 $initSlice = New-Object byte[] $bodyBytesReceived
                 [System.Buffer]::BlockCopy($allBytes, $headerEndIndex, $initSlice, 0, $bodyBytesReceived)
                 $rawChunkBuf.AddRange($initSlice)
             }
-            $pos = 0
-            $doneChunked = $false
+            $pos = 0; $doneChunked = $false; $chunkBad = $false
             while (-not $doneChunked) {
-                # Find CRLF for chunk size line
                 $crlfIdx = -1
                 while ($true) {
                     for ($k = $pos; $k -lt ($rawChunkBuf.Count - 1); $k++) {
@@ -3199,34 +3443,31 @@ function global:Invoke-HandleClientConnection {
                     }
                     if ($crlfIdx -ge 0) { break }
                     $rd = $stream.Read($buffer, 0, $buffer.Length)
-                    if ($rd -le 0) { $doneChunked = $true; break }
-                    if (($rawChunkBuf.Count + $rd) -gt 53000000) { $doneChunked = $true; break }
+                    if ($rd -le 0) { $chunkBad = $true; $doneChunked = $true; break }
+                    if (($rawChunkBuf.Count + $rd) -gt 53000000) { $chunkBad = $true; $doneChunked = $true; break }
                     $slice = New-Object byte[] $rd
                     [System.Buffer]::BlockCopy($buffer, 0, $slice, 0, $rd)
                     $rawChunkBuf.AddRange($slice)
                 }
-                if ($crlfIdx -lt 0) { break }
+                if ($crlfIdx -lt 0) { $chunkBad = $true; break }
                 $sizeLineLen = $crlfIdx - $pos
                 $sizeBytes = New-Object byte[] $sizeLineLen
                 $rawChunkBuf.CopyTo($pos, $sizeBytes, 0, $sizeLineLen)
                 $sizeToken = (([System.Text.Encoding]::ASCII.GetString($sizeBytes)) -split ';')[0].Trim()
                 $chunkLen = 0
-                if (-not [int]::TryParse($sizeToken, [System.Globalization.NumberStyles]::HexNumber, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$chunkLen) -or $chunkLen -lt 0) { break }
+                if (-not [int]::TryParse($sizeToken, [System.Globalization.NumberStyles]::HexNumber, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$chunkLen) -or $chunkLen -lt 0) { $chunkBad = $true; break }
                 $pos = $crlfIdx + 2
                 if ($chunkLen -eq 0) { $doneChunked = $true; break }
-                if (($msBody.Length + $chunkLen) -gt 52428800) {
-                    $msBody.Dispose()
-                    Send-HttpResponse -Stream $stream -StatusCode 400 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Payload too large")) -IsHttps $isHttpsOrigin
-                    $Client.Close(); return
-                }
+                if (($msBody.Length + $chunkLen) -gt 52428800) { $chunkBad = $true; break }
                 while (($rawChunkBuf.Count - $pos) -lt ($chunkLen + 2)) {
                     $rd = $stream.Read($buffer, 0, $buffer.Length)
-                    if ($rd -le 0) { $doneChunked = $true; break }
+                    if ($rd -le 0) { $chunkBad = $true; $doneChunked = $true; break }
+                    if (($rawChunkBuf.Count + $rd) -gt 53000000) { $chunkBad = $true; $doneChunked = $true; break }
                     $slice = New-Object byte[] $rd
                     [System.Buffer]::BlockCopy($buffer, 0, $slice, 0, $rd)
                     $rawChunkBuf.AddRange($slice)
                 }
-                if (($rawChunkBuf.Count - $pos) -lt $chunkLen) { break }
+                if ($chunkBad -or ($rawChunkBuf.Count - $pos) -lt $chunkLen) { $chunkBad = $true; break }
                 $chunkArr = New-Object byte[] $chunkLen
                 $rawChunkBuf.CopyTo($pos, $chunkArr, 0, $chunkLen)
                 $msBody.Write($chunkArr, 0, $chunkLen)
@@ -3236,19 +3477,29 @@ function global:Invoke-HandleClientConnection {
                     $pos = 0
                 }
             }
+            if ($chunkBad) { $bodyIncomplete = $true }
         } else {
-            if ($bodyBytesReceived -gt 0) { $msBody.Write($allBytes, $headerEndIndex, $bodyBytesReceived) }
-            while ($msBody.Length -lt $contentLength) {
-                $read = $stream.Read($buffer, 0, $buffer.Length)
-                if ($read -le 0) { break }
-                $msBody.Write($buffer, 0, $read)
+            if ($contentLength -gt 0) {
+                $initTake = [int][Math]::Min([int64]$bodyBytesReceived, $contentLength)
+                if ($bodyBytesReceived -gt $contentLength) { $global:_connKeepAlive = $false }
+                if ($initTake -gt 0) { $msBody.Write($allBytes, $headerEndIndex, $initTake) }
+                while ($msBody.Length -lt $contentLength) {
+                    $rem = [int][Math]::Min([int64]$buffer.Length, ($contentLength - $msBody.Length))
+                    $read = $stream.Read($buffer, 0, $rem)
+                    if ($read -le 0) { $bodyIncomplete = $true; break }
+                    $msBody.Write($buffer, 0, $read)
+                }
+            } elseif ($bodyBytesReceived -gt 0) {
+                $global:_connKeepAlive = $false
             }
         }
         $bodyStr = [System.Text.Encoding]::UTF8.GetString($msBody.ToArray())
         $msBody.Dispose()
-
-        $path = ($rawUrl -split "\?")[0]
-        $queryStr = if ($rawUrl.Contains("?")) { ($rawUrl -split "\?", 2)[1] } else { "" }
+        if ($bodyIncomplete) {
+            $global:_connKeepAlive = $false
+            Send-HttpResponse -Stream $stream -StatusCode 400 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Incomplete or malformed request body")) -IsHttps $isHttpsOrigin
+            break
+        }
 
         # Fail-closed CSRF Origin check on state-changing methods
         if ($reqOrigin -and $method -in @("POST", "PUT", "DELETE")) {
@@ -3258,16 +3509,18 @@ function global:Invoke-HandleClientConnection {
                 $hostOk = ($reqHost -and ($origAuthority -eq $reqHost.ToLowerInvariant()))
                 $fwdHostOk = ($socketIsLoopback -and $reqForwardedHost -and ($origAuthority -eq $reqForwardedHost.ToLowerInvariant()))
                 if (-not ($origAuthority -and ($hostOk -or $fwdHostOk))) {
+                    $global:_connKeepAlive = $false
                     Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Cross-Origin request blocked."}')) -IsHttps $isHttpsOrigin
-                    $Client.Close(); return
+                    break
                 }
             } catch {
+                $global:_connKeepAlive = $false
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Malformed Cross-Origin request blocked."}')) -IsHttps $isHttpsOrigin
-                $Client.Close(); return
+                break
             }
         }
 
-        if ($method -eq "OPTIONS") { Send-HttpResponse -Stream $stream -StatusCode 204 -IsHttps $isHttpsOrigin; $Client.Close(); return }
+        if ($method -eq "OPTIONS") { Send-HttpResponse -Stream $stream -StatusCode 204 -IsHttps $isHttpsOrigin; if (-not $global:_connKeepAlive) { break } else { continue } }
 
         # Resolve session cookie & RBAC role
         $sessionToken = ""
@@ -3297,34 +3550,34 @@ function global:Invoke-HandleClientConnection {
         # Public PWA & static assets (fetched without cookies by iOS Safari / browsers)
         $iconsDir = $State.IconsDir
         if ($path -eq "/favicon.ico" -or $path -eq "/icon-32.png") {
-            $iconPath = Join-Path $iconsDir "icon-32.png"
-            if (Test-Path $iconPath) {
-                Send-HttpResponse -Stream $stream -ContentType "image/png" -BodyBytes ([System.IO.File]::ReadAllBytes($iconPath)) -CacheControl "public, max-age=86400" -IsHttps $isHttpsOrigin
+            $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $iconsDir "icon-32.png")
+            if ($ab) {
+                Send-HttpResponse -Stream $stream -ContentType "image/png" -BodyBytes $ab -CacheControl "public, max-age=86400" -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 204 -IsHttps $isHttpsOrigin }
         }
         elseif ($path -in @("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png", "/icon-192.png", "/icon-512.png")) {
             $iconFile = switch ($path) { "/icon-192.png" { "icon-192.png" } "/icon-512.png" { "icon-512.png" } default { "apple-touch-icon.png" } }
-            $iconPath = Join-Path $iconsDir $iconFile
-            if (Test-Path $iconPath) {
-                Send-HttpResponse -Stream $stream -ContentType "image/png" -BodyBytes ([System.IO.File]::ReadAllBytes($iconPath)) -CacheControl "public, max-age=86400" -IsHttps $isHttpsOrigin
+            $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $iconsDir $iconFile)
+            if ($ab) {
+                Send-HttpResponse -Stream $stream -ContentType "image/png" -BodyBytes $ab -CacheControl "public, max-age=86400" -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Icon not found")) -IsHttps $isHttpsOrigin }
         }
         elseif ($path -eq "/onyx-mark.svg") {
-            $svgPath = Join-Path $iconsDir "onyx-mark.svg"
-            if (Test-Path $svgPath) {
-                Send-HttpResponse -Stream $stream -ContentType "image/svg+xml; charset=utf-8" -BodyBytes ([System.IO.File]::ReadAllBytes($svgPath)) -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
+            $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $iconsDir "onyx-mark.svg")
+            if ($ab) {
+                Send-HttpResponse -Stream $stream -ContentType "image/svg+xml; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("SVG not found")) -IsHttps $isHttpsOrigin }
         }
         elseif ($path -eq "/manifest.webmanifest") {
-            $manifestPath = Join-Path $State.BaseDir "manifest.webmanifest"
-            if (Test-Path $manifestPath) {
-                Send-HttpResponse -Stream $stream -ContentType "application/manifest+json; charset=utf-8" -BodyBytes ([System.IO.File]::ReadAllBytes($manifestPath)) -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
+            $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $State.BaseDir "manifest.webmanifest")
+            if ($ab) {
+                Send-HttpResponse -Stream $stream -ContentType "application/manifest+json; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Manifest not found")) -IsHttps $isHttpsOrigin }
         }
         elseif ($path -eq "/i18n.js") {
-            $i18nPath = Join-Path $State.BaseDir "i18n.js"
-            if (Test-Path $i18nPath) {
-                Send-HttpResponse -Stream $stream -ContentType "application/javascript; charset=utf-8" -BodyBytes ([System.IO.File]::ReadAllBytes($i18nPath)) -CacheControl "public, max-age=3600" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
+            $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $State.BaseDir "i18n.js")
+            if ($ab) {
+                Send-HttpResponse -Stream $stream -ContentType "application/javascript; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=3600" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("i18n.js not found")) -IsHttps $isHttpsOrigin }
         }
         elseif ($path -match '^/vendor/([a-zA-Z0-9._-]+)$') {
@@ -3336,9 +3589,9 @@ function global:Invoke-HandleClientConnection {
                 "github-dark.min.css" = "text/css; charset=utf-8"
             }
             if ($allowed.ContainsKey($fileName)) {
-                $assetPath = Join-Path $State.VendorDir $fileName
-                if (Test-Path $assetPath) {
-                    Send-HttpResponse -Stream $stream -ContentType $allowed[$fileName] -BodyBytes ([System.IO.File]::ReadAllBytes($assetPath)) -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
+                $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $State.VendorDir $fileName)
+                if ($ab) {
+                    Send-HttpResponse -Stream $stream -ContentType $allowed[$fileName] -BodyBytes $ab -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
                 } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Asset not found")) -IsHttps $isHttpsOrigin }
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Forbidden asset")) -IsHttps $isHttpsOrigin }
         }
@@ -3356,13 +3609,18 @@ function global:Invoke-HandleClientConnection {
         elseif ($path -eq "/api/auth/login") {
             if ($method -ne "POST") {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
-                $Client.Close(); return
+                break
             }
             $lockSecs = Test-RemoteLockout -State $State -RemoteIp $rateLimitIp
+            if ($lockSecs -eq 0 -and $socketIsLoopback -and $hasProxyForwardHeader) {
+                # Defense-in-depth global proxy login throttle (C4)
+                $proxyRl = Test-RateLimit -State $State -BucketName "proxy_login" -Key "global" -Limit 20 -WindowSec 60
+                if ($proxyRl -gt 0) { $lockSecs = $proxyRl }
+            }
             if ($lockSecs -gt 0) {
                 $ej = (@{ ok = $false; lockedOutSeconds = $lockSecs; error = "Too many failed attempts. Wait $lockSecs seconds." } | ConvertTo-Json -Compress)
                 Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($ej)) -IsHttps $isHttpsOrigin
-                $Client.Close(); return
+                break
             }
             $loginPayload = $null
             try { $loginPayload = $bodyStr | ConvertFrom-Json } catch {}
@@ -3396,7 +3654,7 @@ function global:Invoke-HandleClientConnection {
         elseif ($path -eq "/api/auth/logout") {
             if ($method -ne "POST") {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
-                $Client.Close(); return
+                break
             }
             Remove-StudioSession -State $State -Token $sessionToken
             $secAttr = if ($isHttpsOrigin) { "; Secure" } else { "" }
@@ -3433,12 +3691,36 @@ function global:Invoke-HandleClientConnection {
                         Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"error":{"message":"model and messages are required.","type":"invalid_request_error"}}')) -IsHttps $isHttpsOrigin
                     } else {
                         $wantStream = [bool]$oReq.stream
-                        $olBody = @{ model = [string]$oReq.model; messages = @(Repair-ConversationToolSequence -Messages @($oReq.messages)); stream = $wantStream }
-                        if ($oReq.temperature -ne $null) { $olBody.options = @{ temperature = [double]$oReq.temperature } }
-                        $pb = [System.Text.Encoding]::UTF8.GetBytes(($olBody | ConvertTo-Json -Depth 12 -Compress))
+                        # Convert OpenAI multimodal content arrays (text + image_url base64) cleanly to Ollama format
+                        $normMsgs = @()
+                        foreach ($om in @($oReq.messages)) {
+                            if ($om.content -is [System.Collections.IEnumerable] -and -not ($om.content -is [string])) {
+                                $txtParts = @(); $imgParts = @()
+                                foreach ($part in $om.content) {
+                                    if ($part.type -eq "text" -and $part.text) { $txtParts += [string]$part.text }
+                                    elseif ($part.type -eq "image_url" -and $part.image_url -and $part.image_url.url -match '^data:image/[^;]+;base64,([A-Za-z0-9+/=]+)$') { $imgParts += $Matches[1] }
+                                }
+                                $nm = @{ role = [string]$om.role; content = ($txtParts -join "`n") }
+                                if ($imgParts.Count -gt 0) { $nm.images = $imgParts }
+                                $normMsgs += $nm
+                            } else {
+                                $normMsgs += $om
+                            }
+                        }
+                        $olBody = @{ model = [string]$oReq.model; messages = @(Repair-ConversationToolSequence -Messages $normMsgs); stream = $wantStream }
+                        $oOpts = @{}
+                        if ($null -ne $oReq.temperature) { $oOpts.temperature = [double]$oReq.temperature }
+                        if ($null -ne $oReq.top_p) { $oOpts.top_p = [double]$oReq.top_p }
+                        if ($null -ne $oReq.max_tokens) { $oOpts.num_predict = [Math]::Max(1, [Math]::Min(16384, [int]$oReq.max_tokens)) }
+                        if ($null -ne $oReq.seed) { $oOpts.seed = [int]$oReq.seed }
+                        if ($oReq.stop) { $oOpts.stop = @($oReq.stop) }
+                        if ($oOpts.Count -gt 0) { $olBody.options = $oOpts }
+                        if ($oReq.tools -and @($oReq.tools).Count -gt 0) { $olBody.tools = @($oReq.tools) }
+                        $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olBody))
                         $cmplId = "chatcmpl-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
                         $createdTs = [int64][Math]::Floor(([DateTime]::UtcNow - [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalSeconds)
                         $sseStarted = $false
+                        $hReq = $null; $hResp = $null; $rdr = $null
                         try {
                             $hReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
                             $hReq.Method = "POST"; $hReq.ContentType = "application/json; charset=utf-8"
@@ -3454,11 +3736,15 @@ function global:Invoke-HandleClientConnection {
                                 while (-not $rdr.EndOfStream) {
                                     $ln = $rdr.ReadLine()
                                     if ([string]::IsNullOrWhiteSpace($ln)) { continue }
-                                    $ck = $null; try { $ck = $ln | ConvertFrom-Json } catch { continue }
-                                    $delta = if ($ck.message -and $ck.message.content) { @{ content = [string]$ck.message.content } } else { @{} }
-                                    $fin = if ($ck.done) { "stop" } else { $null }
+                                    $ck = $null; try { $ck = ConvertFrom-JsonLarge -JsonText $ln } catch { continue }
+                                    $delta = @{}
+                                    if ($ck -and $ck["message"]) {
+                                        if ($ck["message"]["content"]) { $delta.content = [string]$ck["message"]["content"] }
+                                        if ($ck["message"]["tool_calls"]) { $delta.tool_calls = @($ck["message"]["tool_calls"]) }
+                                    }
+                                    $fin = if ($ck -and $ck["done"]) { if ($delta.tool_calls) { "tool_calls" } else { "stop" } } else { $null }
                                     $sseObj = @{ id = $cmplId; object = "chat.completion.chunk"; created = $createdTs; model = [string]$oReq.model; choices = @(@{ index = 0; delta = $delta; finish_reason = $fin }) }
-                                    $sseLine = "data: " + ($sseObj | ConvertTo-Json -Depth 6 -Compress) + "`n`n"
+                                    $sseLine = "data: " + (ConvertTo-JsonLarge -InputObject $sseObj) + "`n`n"
                                     $sb = [System.Text.Encoding]::UTF8.GetBytes($sseLine)
                                     $stream.Write($sb, 0, $sb.Length); $stream.Flush()
                                 }
@@ -3466,21 +3752,31 @@ function global:Invoke-HandleClientConnection {
                                 $stream.Write($doneB, 0, $doneB.Length); $stream.Flush()
                             } else {
                                 $fullTxt = $rdr.ReadToEnd()
-                                $fj = $fullTxt | ConvertFrom-Json
-                                $contentStr = if ($fj.message -and $fj.message.content) { [string]$fj.message.content } else { "" }
+                                $fj = ConvertFrom-JsonLarge -JsonText $fullTxt
+                                $msgOut = @{ role = "assistant"; content = $(if ($fj -and $fj["message"] -and $fj["message"]["content"]) { [string]$fj["message"]["content"] } else { "" }) }
+                                $finReason = "stop"
+                                if ($fj -and $fj["message"] -and $fj["message"]["tool_calls"] -and @($fj["message"]["tool_calls"]).Count -gt 0) {
+                                    $msgOut.tool_calls = @($fj["message"]["tool_calls"])
+                                    $finReason = "tool_calls"
+                                }
+                                $pTok = if ($fj -and $null -ne $fj["prompt_eval_count"]) { [int]$fj["prompt_eval_count"] } else { 0 }
+                                $cTok = if ($fj -and $null -ne $fj["eval_count"]) { [int]$fj["eval_count"] } else { 0 }
                                 $resObj = @{
                                     id = $cmplId; object = "chat.completion"; created = $createdTs; model = [string]$oReq.model
-                                    choices = @(@{ index = 0; message = @{ role = "assistant"; content = $contentStr }; finish_reason = "stop" })
-                                    usage = @{ prompt_tokens = [int]$fj.prompt_eval_count; completion_tokens = [int]$fj.eval_count; total_tokens = ([int]$fj.prompt_eval_count + [int]$fj.eval_count) }
+                                    choices = @(@{ index = 0; message = $msgOut; finish_reason = $finReason })
+                                    usage = @{ prompt_tokens = $pTok; completion_tokens = $cTok; total_tokens = ($pTok + $cTok) }
                                 }
-                                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($resObj | ConvertTo-Json -Depth 6 -Compress))) -IsHttps $isHttpsOrigin
+                                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $resObj))) -IsHttps $isHttpsOrigin
                             }
-                            $rdr.Close(); $hResp.Close()
                         } catch {
                             $ei = Get-WebExceptionDetails -Exception $_.Exception
                             if (-not $sseStarted) {
                                 Send-HttpResponse -Stream $stream -StatusCode 502 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ error = @{ message = $ei.Message; type = "upstream_error" } } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
                             }
+                        } finally {
+                            if ($hReq) { try { $hReq.Abort() } catch {} }
+                            if ($rdr) { try { $rdr.Close() } catch {} }
+                            if ($hResp) { try { $hResp.Close() } catch {} }
                         }
                     }
                 }
@@ -3505,7 +3801,7 @@ function global:Invoke-HandleClientConnection {
                 $adminPin = Get-StudioPin -State $State
                 if ($en -and ($gPin.Length -lt 4 -or $gPin.Length -gt 32)) {
                     Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Guest PIN must be 4–32 characters."}')) -IsHttps $isHttpsOrigin
-                } elseif ($gPin -and ($gPin -eq $adminPin)) {
+                } elseif ($gPin -and (Test-SecretEqual -A $gPin -B $adminPin)) {
                     Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Guest PIN must differ from the Admin PIN."}')) -IsHttps $isHttpsOrigin
                 } else {
                     $savedG = Set-GuestConfig -State $State -Enabled $en -Pin $gPin -AllowUncensored $allowUnc -AllowWebSearch $allowWeb
@@ -3529,7 +3825,11 @@ function global:Invoke-HandleClientConnection {
                 $curPin = if ($pp) { ([string]$pp.currentPin).Trim() } else { "" }
                 $newPin = if ($pp) { ([string]$pp.newPin).Trim() } else { "" }
                 $savedPin = Get-StudioPin -State $State
-                if (-not $isLocal -and (-not (Test-SecretEqual -A $curPin -B $savedPin))) {
+                $lockSecs = if (-not $isLocal) { Test-RemoteLockout -State $State -RemoteIp $rateLimitIp } else { 0 }
+                if ($lockSecs -gt 0) {
+                    Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; lockedOutSeconds = $lockSecs; error = "Too many failed attempts. Wait $lockSecs seconds." } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                } elseif (-not $isLocal -and (-not (Test-SecretEqual -A $curPin -B $savedPin))) {
+                    [void](Register-AuthAttempt -State $State -RemoteIp $rateLimitIp -Success $false)
                     Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Current Admin PIN is incorrect."}')) -IsHttps $isHttpsOrigin
                 } elseif ($newPin.Length -lt 4 -or $newPin.Length -gt 32) {
                     Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"New PIN must be 4–32 characters."}')) -IsHttps $isHttpsOrigin
@@ -3567,6 +3867,15 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($safeSys)) -IsHttps $isHttpsOrigin
             } else {
                 $avail = Get-AvailableModels -State $State -AllowUncensored $true
+                $gpuNow = Get-GpuTelemetry -State $State
+                # Compute live non-Ollama Windows VRAM overhead (all-uncensored-ai fit.py pattern)
+                $liveUsableVramGb = $sys.usableVramGb
+                if ($sys.hasDedicatedGpu -and $gpuNow -and $gpuNow.available -and $gpuNow.memTotalMb -gt 0) {
+                    $ollamaMb = 0
+                    foreach ($lm in @($gpuNow.loadedModels)) { $ollamaMb += [int]$lm.vramMb }
+                    $otherMb = [Math]::Max(1024, ([int]$gpuNow.memUsedMb - $ollamaMb))
+                    $liveUsableVramGb = [Math]::Max(0.0, [Math]::Round((($gpuNow.memTotalMb - $otherMb) / 1024.0), 1))
+                }
                 $installedIds = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
                 foreach ($im in $avail.models) {
                     [void]$installedIds.Add([string]$im.id)
@@ -3581,7 +3890,7 @@ function global:Invoke-HandleClientConnection {
                         [void][double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$estGb)
                     }
                     $fit = if ($sys.freeDiskGb -ge 0 -and $estGb -gt 0 -and $sys.freeDiskGb -lt ($estGb + 2.0)) { "disk_low" }
-                           elseif ($sys.hasDedicatedGpu -and $estGb -gt 0 -and ($estGb + 1.0) -le $sys.usableVramGb) { "fits" }
+                           elseif ($sys.hasDedicatedGpu -and $estGb -gt 0 -and ($estGb + 1.0) -le $liveUsableVramGb) { "fits" }
                            elseif ($sys.hasDedicatedGpu -and $estGb -gt 0 -and $estGb -le $sys.vramGb) { "tight" }
                            elseif (-not $sys.hasDedicatedGpu -and $estGb -le ($sys.ramGb * 0.60)) { "fits" }
                            else { "slow" }
@@ -3589,6 +3898,7 @@ function global:Invoke-HandleClientConnection {
                     $recsOut += $item
                 }
                 $full = $sys.Clone()
+                $full.usableVramGb = $liveUsableVramGb
                 $full.ok = $true
                 $full.ollamaOnline = [bool]$avail.ollamaOnline
                 $full.version = [string]$State.AppVersion
@@ -3744,13 +4054,19 @@ function global:Invoke-HandleClientConnection {
             }
         }
         elseif ($path -eq "/api/gpu" -or $path -eq "/api/telemetry") {
-            $gpu = Get-GpuTelemetry -State $State
-            if ((-not $isAdmin) -and (-not $guestCfg.allowUncensored) -and $gpu.loadedModels) {
-                $gpu = $gpu.Clone()
-                $gpu.loadedModels = @($gpu.loadedModels | Where-Object { [string]$_.name -notmatch 'uncensored|abliterated' })
+            $gpu = (Get-GpuTelemetry -State $State).Clone()
+            $outcomes = Get-ModelLoadOutcomeMap -State $State
+            if ((-not $isAdmin) -and (-not $guestCfg.allowUncensored)) {
+                if ($gpu.loadedModels) {
+                    $gpu.loadedModels = @($gpu.loadedModels | Where-Object { [string]$_.name -notmatch 'uncensored|abliterated' })
+                }
+                $filtOut = @{}
+                foreach ($okKey in $outcomes.Keys) {
+                    if ([string]$okKey -notmatch 'uncensored|abliterated') { $filtOut[$okKey] = $outcomes[$okKey] }
+                }
+                $outcomes = $filtOut
             }
-            $gpu = $gpu.Clone()
-            $gpu.loadOutcomes = Get-ModelLoadOutcomeMap -State $State
+            $gpu.loadOutcomes = $outcomes
             Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($gpu | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
         }
         elseif ($path -eq "/api/unload") {
@@ -3805,6 +4121,29 @@ function global:Invoke-HandleClientConnection {
             } else {
                 $skills = @(Get-AvailableSkillsList -State $State | ForEach-Object { @{ name = $_.name; title = $_.title } })
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; skills = $skills } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/blobs/upload") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $bp = $null; try { $bp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $b64 = if ($bp -and $bp.base64) { ([string]$bp.base64).Trim() } else { "" }
+                $ext = if ($bp -and $bp.ext -in @("jpg","jpeg","png","webp")) { [string]$bp.ext } else { "jpg" }
+                if (-not $b64 -or $b64.Length -gt 11500000) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid or oversized image payload."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    try {
+                        $rawBytes = [Convert]::FromBase64String($b64)
+                        if ($rawBytes.Length -gt 8388608) { throw "Image exceeds 8 MB limit." }
+                        $blob = Save-BlobImage -State $State -Bytes $rawBytes -Ext $ext
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; url = $blob.url; hash = $blob.hash } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    } catch {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid base64 image."}')) -IsHttps $isHttpsOrigin
+                    }
+                }
             }
         }
         elseif ($path -match '^/api/blobs/([a-f0-9]{64}\.(?:jpg|jpeg|png|webp))$') {
@@ -3874,18 +4213,25 @@ function global:Invoke-HandleClientConnection {
             } else {
                 $cp = $null; try { $cp = $bodyStr | ConvertFrom-Json } catch {}
                 $rid = if ($cp -and $cp.runId) { ([string]$cp.runId).Trim() } else { "" }
+                $cid = if ($cp -and $cp.confirmId) { ([string]$cp.confirmId).Trim() } else { "" }
                 $dec = if ($cp -and $cp.decision) { ([string]$cp.decision).Trim().ToLowerInvariant() } else { "cancel" }
                 if ($dec -notin @("run","allow_session","cancel")) { $dec = "cancel" }
-                $okFound = $false
+                $okFound = $false; $statusCodeC = 404; $errC = "Run not found."
                 [System.Threading.Monitor]::Enter($State.AgentRunsLock)
                 try {
                     if ($rid -and $State.AgentRuns.ContainsKey($rid)) {
-                        $State.AgentRuns[$rid].ConfirmDecision = $dec
-                        $okFound = $true
+                        $rnC = $State.AgentRuns[$rid]
+                        if ($rnC.Status -ne "waiting_confirm" -or (-not $rnC.PendingConfirm)) {
+                            $statusCodeC = 409; $errC = "Run is not waiting for confirmation."
+                        } elseif ($cid -and $rnC.PendingConfirm.id -and ($cid -ne [string]$rnC.PendingConfirm.id)) {
+                            $statusCodeC = 409; $errC = "Stale confirmation ID."
+                        } else {
+                            $rnC.ConfirmDecision = $dec
+                            $okFound = $true; $statusCodeC = 200; $errC = ""
+                        }
                     }
                 } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
-                $cCode = if ($okFound) { 200 } else { 404 }
-                Send-HttpResponse -Stream $stream -StatusCode $cCode -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $okFound; decision = $dec } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                Send-HttpResponse -Stream $stream -StatusCode $statusCodeC -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $okFound; decision = $dec; error = $errC } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
             }
         }
         elseif ($path -eq "/api/agent/run") {
@@ -3911,8 +4257,12 @@ function global:Invoke-HandleClientConnection {
                         Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Missing model or messages."}')) -IsHttps $isHttpsOrigin
                     } else {
                         $rn = Start-ServerAgentRun -State $State -Payload $ap -IsLocal $isLocal -RemoteIp $rateLimitIp
-                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "AGENT_RUN_START" -Target "$($rn.Id) ($($rn.AgentMode) | $($rn.Model))" -Ok $true
-                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; runId = $rn.Id; status = "running" } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                        if ($rn -and $rn.Busy) {
+                            Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; error = [string]$rn.Error } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                        } else {
+                            Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "AGENT_RUN_START" -Target "$($rn.Id) ($($rn.AgentMode) | $($rn.Model))" -Ok $true
+                            Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; runId = $rn.Id; status = "running" } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                        }
                     }
                 }
             } else {
@@ -3949,26 +4299,32 @@ function global:Invoke-HandleClientConnection {
             if ($method -ne "POST") {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
             } else {
-                $cp = $null
-                try { $cp = $bodyStr | ConvertFrom-Json } catch {}
-                $rid = if ($cp -and $cp.requestId) { ([string]$cp.requestId).Trim() } else { "" }
-                if (-not $rid -or $rid -notmatch '^[a-zA-Z0-9._:-]{4,120}$') {
-                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid requestId."}')) -IsHttps $isHttpsOrigin
+                $rlC = Test-RateLimit -State $State -BucketName "cancel" -Key $rateLimitIp -Limit 30 -WindowSec 60
+                if ($rlC -gt 0) {
+                    Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Too many cancel requests."}')) -IsHttps $isHttpsOrigin
                 } else {
-                    $cancelled = Request-CancelChatStream -State $State -RequestId $rid
-                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; cancelled = [bool]$cancelled } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    $cp = $null
+                    try { $cp = $bodyStr | ConvertFrom-Json } catch {}
+                    $rid = if ($cp -and $cp.requestId) { ([string]$cp.requestId).Trim() } else { "" }
+                    if (-not $rid -or $rid -notmatch '^[a-zA-Z0-9._:-]{4,120}$') {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid requestId."}')) -IsHttps $isHttpsOrigin
+                    } else {
+                        $callerScope = if ($isAdmin) { "admin" } else { "guest" }
+                        $cancelled = Request-CancelChatStream -State $State -RequestId $rid -CallerScope $callerScope
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; cancelled = [bool]$cancelled } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    }
                 }
             }
         }
         elseif ($path -eq "/api/chat-stream") {
             if ($method -ne "POST") {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
-                $Client.Close(); return
+                break
             }
             $rl = Test-RateLimit -State $State -BucketName "chat" -Key $rateLimitIp -Limit 30 -WindowSec 60
             if ($rl -gt 0) {
                 Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; error = "Too many requests. Retry in ${rl}s." } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
-                $Client.Close(); return
+                break
             }
             $allowAgent = $isAdmin
             $allowUnc = if ($isAdmin) { $true } else { [bool]$guestCfg.allowUncensored }
@@ -3988,6 +4344,14 @@ function global:Invoke-HandleClientConnection {
         elseif ($path -eq "/api/chat") {
             if (-not $isAdmin) {
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"guestBlocked":true,"error":"Guests store chats locally in their browser."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $cid = if ($queryStr -match "id=([^&]+)") { [uri]::UnescapeDataString($Matches[1]) } else { "" }
+                $foundChat = if ($cid) { @(Get-AllChatsLocked -State $State) | Where-Object { $_["id"] -eq $cid } | Select-Object -First 1 } else { $null }
+                if ($foundChat) {
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $foundChat))) -IsHttps $isHttpsOrigin
+                } else {
+                    Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Chat not found."}')) -IsHttps $isHttpsOrigin
+                }
             } elseif ($method -eq "POST") {
                 $chatObj = $null
                 try { $chatObj = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
@@ -4016,7 +4380,14 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"guestBlocked":true,"error":"Guests cannot access Admin chats."}')) -IsHttps $isHttpsOrigin
             } elseif ($method -eq "GET") {
                 $chatsArr = @(Get-AllChatsLocked -State $State)
-                $json = if ($chatsArr.Count -eq 0) { "[]" } else { ConvertTo-JsonLarge -InputObject $chatsArr }
+                if ($queryStr -match '(?:^|&)meta=1(?:&|$)') {
+                    $metaArr = @($chatsArr | ForEach-Object {
+                        @{ id = [string]$_["id"]; title = [string]$_["title"]; model = [string]$_["model"]; pinned = [bool]$_["pinned"]; updatedAt = [string]$_["updatedAt"]; updatedTs = $_["updatedTs"]; messageCount = $(if ($_["messages"]) { @($_["messages"]).Count } else { 0 }) }
+                    })
+                    $json = if ($metaArr.Count -eq 0) { "[]" } else { ConvertTo-JsonLarge -InputObject $metaArr }
+                } else {
+                    $json = if ($chatsArr.Count -eq 0) { "[]" } else { ConvertTo-JsonLarge -InputObject $chatsArr }
+                }
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($json)) -IsHttps $isHttpsOrigin
             } elseif ($method -eq "POST") {
                 if ([string]::IsNullOrWhiteSpace($bodyStr) -or -not $bodyStr.Trim().StartsWith("[")) {
@@ -4044,10 +4415,18 @@ function global:Invoke-HandleClientConnection {
             Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"API endpoint not found."}')) -IsHttps $isHttpsOrigin
         }
         else {
-            Send-HttpResponse -Stream $stream -ContentType "text/html; charset=utf-8" -BodyBytes ([System.IO.File]::ReadAllBytes($State.HtmlPath)) -AcceptGzip $acceptGzip -IsHttps $isHttpsOrigin
+            $htmlBytes = Get-CachedAssetBytes -State $State -FilePath $State.HtmlPath
+            if (-not $htmlBytes) { $htmlBytes = [System.IO.File]::ReadAllBytes($State.HtmlPath) }
+            Send-HttpResponse -Stream $stream -ContentType "text/html; charset=utf-8" -BodyBytes $htmlBytes -CacheControl "public, max-age=0, must-revalidate" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
         }
-        $Client.Close()
+        if (-not $global:_connKeepAlive -or $State.ShutdownRequested) { break }
+        }
     } catch {
+        # Client disconnect or unexpected socket error — cleaned up in finally
+    } finally {
+        $global:_connKeepAlive = $false
+        $global:_connHeadOnly = $false
+        if ($sslStream) { try { $sslStream.Dispose() } catch {} }
         if ($Client) { try { $Client.Close() } catch {} }
     }
 }

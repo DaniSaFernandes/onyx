@@ -11,7 +11,14 @@ $serveScript = Join-Path $rootDir "webui\serve-ui.ps1"
 # Recommended Ollama tuning for responsive single-user local inference
 $env:OLLAMA_HOST = "127.0.0.1:11434"
 $env:OLLAMA_NUM_PARALLEL = "1"
-$env:OLLAMA_ORIGINS = "*"
+$env:OLLAMA_ORIGINS = "http://127.0.0.1:$HttpPort,http://localhost:$HttpPort,https://127.0.0.1:$HttpsPort,https://localhost:$HttpsPort"
+
+# Sweep any orphaned Onyx-owned headless Edge/Chrome PDF workers from an earlier crash
+try {
+    Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and ($_.CommandLine -match '--user-data-dir=.*onyx_pdf_') } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+} catch {}
 
 # Enable Flash Attention & quantized KV cache when a supported GPU is present
 $hasNvidia = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
