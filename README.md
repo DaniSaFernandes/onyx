@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="All Rights Reserved" src="https://img.shields.io/badge/license-All%20Rights%20Reserved-64748b.svg" /></a>
+  <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-60a5fa.svg" />
   <img alt="Runtime" src="https://img.shields.io/badge/runtime-PowerShell%205.1%20%2B%20Ollama-22d3ee.svg" />
   <img alt="Dependencies" src="https://img.shields.io/badge/docker-none-a78bfa.svg" />
@@ -138,5 +138,8 @@ onyx/
 
 ## License
 
-Copyright © 2026 DaniSaFernandes. **All Rights Reserved.**  
-See [LICENSE](LICENSE) for full terms. No copying, modification, redistribution, or commercial use is permitted without prior written permission.
+Copyright © 2026 DaniSaFernandes.
+
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPLv3)** — see the [LICENSE](LICENSE) file for the full terms.
+
+Any derivative work or modified version (including versions offered as a service over a network) must also be licensed under AGPLv3 with source code made available.
