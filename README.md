@@ -126,7 +126,7 @@ Running unsigned `.bat` / `.ps1` scripts on Windows understandably calls for scr
 - **What gets written on disk**: Only runtime state inside `webui/data/` (gitignored) — `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed tokens), `onyx-ssl.pfx` + `ssl_pass.txt`, `audit.log`, `update_config.json`, `settings.json`, `mcp_servers.json` (optional), `chats/*.json`, `blobs/`, `agent_snapshots/`, `agent_notes/`, `bg_jobs/`, `rag_index/`, and `shell_sessions/` — plus short-lived temp artifacts in `%TEMP%\onyx_*` that are automatically swept on startup.
 - **Why Windows SmartScreen may warn**: Because releases are not code-signed with a paid EV certificate. You can verify the downloaded archive matches the SHA-256 digest published on the release page:
   ```powershell
-  Get-FileHash .\Onyx-v1.5.5-Windows.zip -Algorithm SHA256
+  Get-FileHash .\Onyx-v1.5.6-Windows.zip -Algorithm SHA256
   ```
 - **PC Agent safety**: Agent mode is **OFF by default**, blocked (`403`) for Guests, and includes a strict read-only `Plan` mode (AST-checked) plus automatic Undo snapshots before any edit. Only enable `Turbo` mode for prompts and models you trust.
 - **Remote security**: Localhost (`127.0.0.1`) skips PIN login; every remote LAN/Tailscale/proxied request requires authentication. Change your Admin PIN before exposing Onyx through a public tunnel such as `tailscale funnel`.

@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.5.5"></script>
+  <script src="/i18n.js?v=1.5.6"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -1276,6 +1276,28 @@
       padding: 10px;
     }
     .mcp-add-box.open { display: flex; }
+    .tool-groups-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    @media (max-width: 520px) { .tool-groups-grid { grid-template-columns: 1fr; } }
+    .tool-group-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 9px;
+      background: #141414;
+      border: 1px solid #262626;
+      border-radius: 7px;
+      font-size: 11.5px;
+      color: var(--text-primary);
+      cursor: pointer;
+    }
+    .tool-group-item.disabled { opacity: 0.6; }
+    .tool-group-item label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; min-width: 0; }
+    .tool-group-item span.tg-cnt { font-size: 10.5px; color: var(--text-muted); font-family: "Cascadia Code", Consolas, monospace; flex-shrink: 0; }
     .picker-item {
       display: flex;
       align-items: center;
@@ -2440,11 +2462,23 @@
           <div class="ctx-presets" id="max-steps-presets"></div>
           <div class="hint-text" data-i18n="settings.maxStepsHint">Default is 25. Increase for longer multi-file tasks so the agent doesn't stop early.</div>
         </div>
+        <div class="field-group" id="admin-tool-toggles-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span data-i18n="toolCfg.title">Agent Tools</span>
+            <div class="seg-toggle" role="group" aria-label="Agent Tool Profile">
+              <button type="button" class="seg-toggle-btn active" id="tool-prof-auto" onclick="setToolProfile('auto')" data-i18n="toolCfg.auto">Smart Auto</button>
+              <button type="button" class="seg-toggle-btn" id="tool-prof-all" onclick="setToolProfile('all')" data-i18n="toolCfg.all">All On</button>
+              <button type="button" class="seg-toggle-btn" id="tool-prof-custom" onclick="setToolProfile('custom')" data-i18n="toolCfg.custom">Custom</button>
+            </div>
+          </label>
+          <div class="hint-text" id="tool-cfg-hint"></div>
+          <div class="tool-groups-grid" id="tool-groups-grid" style="display:none;"></div>
+        </div>
         <div class="hint-text" data-i18n="settings.thinkHint">Thinking mode starts OFF by default for snappy replies. Toggle the lightbulb icon in the composer when you want step-by-step reasoning.</div>
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.5</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.6</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -3057,6 +3091,8 @@
       if (ctxSec) ctxSec.style.display = isGuest ? "none" : "flex";
       const msSec = document.getElementById("admin-max-steps-section");
       if (msSec) msSec.style.display = isGuest ? "none" : "flex";
+      const ttSec = document.getElementById("admin-tool-toggles-section");
+      if (ttSec) ttSec.style.display = isGuest ? "none" : "flex";
       updateCtxUI();
       updateMaxStepsUI();
       updateContextEstimate(getCurrentChat());
@@ -3197,6 +3233,7 @@
         loadGuestConfig();
         updateGpuTelemetry();
         loadAuditLog();
+        loadToolSettings();
         loadSystemTools();
         loadRagStatus();
         loadBgJobs();
@@ -4289,6 +4326,78 @@
         showToast(d.output || (r.ok ? t("jobs.stopped") : t("chat.errorLabel")), r.ok ? "success" : "error", 2800);
         loadBgJobs();
       } catch (e) { showToast(t("chat.errorLabel"), "error"); }
+    }
+
+    let toolSettingsState = { toolProfile: "auto", enabledToolGroups: { files: true, shell: true, planning: true, web: true, desktop: true, background: true, git: true, rag: true }, groups: [] };
+
+    async function loadToolSettings() {
+      if (currentRole !== "admin") return;
+      try {
+        const r = await fetch("/api/settings/tools", { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d.ok) {
+          toolSettingsState = {
+            toolProfile: d.toolProfile || "auto",
+            enabledToolGroups: d.enabledToolGroups || toolSettingsState.enabledToolGroups,
+            groups: Array.isArray(d.groups) ? d.groups : []
+          };
+          renderToolSettingsUI();
+        }
+      } catch (e) {}
+    }
+    function renderToolSettingsUI() {
+      const prof = toolSettingsState.toolProfile || "auto";
+      ["auto", "all", "custom"].forEach(p => {
+        const btn = document.getElementById(`tool-prof-${p}`);
+        if (btn) btn.classList.toggle("active", prof === p);
+      });
+      const hint = document.getElementById("tool-cfg-hint");
+      const grid = document.getElementById("tool-groups-grid");
+      const groups = toolSettingsState.groups || [];
+      if (prof === "auto") {
+        if (hint) hint.textContent = t("toolCfg.hintAuto");
+        if (grid) grid.style.display = "none";
+      } else if (prof === "all") {
+        const tot = groups.reduce((s, g) => s + (Number(g.count) || 0), 0) || 29;
+        if (hint) hint.textContent = t("toolCfg.hintAll", { n: tot, tok: Math.round(tot * 68) });
+        if (grid) grid.style.display = "none";
+      } else {
+        const activeCnt = groups.reduce((s, g) => s + (toolSettingsState.enabledToolGroups[g.id] ? (Number(g.count) || 0) : 0), 0);
+        const tot = groups.reduce((s, g) => s + (Number(g.count) || 0), 0) || 29;
+        if (hint) hint.textContent = t("toolCfg.hintCustom", { a: activeCnt, n: tot, tok: Math.round(activeCnt * 68) });
+        if (grid) {
+          grid.style.display = "grid";
+          grid.innerHTML = groups.map(g => {
+            const on = !!toolSettingsState.enabledToolGroups[g.id];
+            return `<div class="tool-group-item ${on ? '' : 'disabled'}"><label><input type="checkbox" ${on ? "checked" : ""} onchange="toggleToolGroup('${escapeHtml(g.id)}', this.checked)" /><span>${escapeHtml(t("toolCfg.grp_" + g.id))}</span></label><span class="tg-cnt">${Number(g.count) || 0}</span></div>`;
+          }).join("");
+        }
+      }
+    }
+    async function saveToolSettingsPatch(patch) {
+      try {
+        const r = await fetch("/api/settings/tools", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch)
+        });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) {
+          toolSettingsState.toolProfile = d.toolProfile;
+          toolSettingsState.enabledToolGroups = d.enabledToolGroups || toolSettingsState.enabledToolGroups;
+          renderToolSettingsUI();
+        } else showToast(d.error || t("chat.saveFailed"), "error");
+      } catch (e) { showToast(t("chat.errorLabel"), "error"); }
+    }
+    function setToolProfile(profile) {
+      toolSettingsState.toolProfile = profile;
+      renderToolSettingsUI();
+      saveToolSettingsPatch({ toolProfile: profile, enabledToolGroups: toolSettingsState.enabledToolGroups });
+    }
+    function toggleToolGroup(groupId, enabled) {
+      toolSettingsState.enabledToolGroups = { ...toolSettingsState.enabledToolGroups, [groupId]: !!enabled };
+      renderToolSettingsUI();
+      saveToolSettingsPatch({ toolProfile: "custom", enabledToolGroups: toolSettingsState.enabledToolGroups });
     }
 
     async function loadSystemTools() {
@@ -5783,7 +5892,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.5");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.6");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {

@@ -785,7 +785,8 @@ function global:Get-SystemLocaleCode {
 
 function global:Get-ServerSettings {
     param($State)
-    $def = @{ vramMode = "total" }
+    $defGroups = @{ files = $true; shell = $true; planning = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
+    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups }
     if (-not $State -or -not $State.SettingsFile -or -not (Test-Path -LiteralPath $State.SettingsFile)) { return $def }
     $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
     [System.Threading.Monitor]::Enter($lk)
@@ -794,6 +795,13 @@ function global:Get-ServerSettings {
         if (-not $raw) { return $def }
         $p = $raw | ConvertFrom-Json
         if ($p -and $p.vramMode -in @("total", "free")) { $def.vramMode = [string]$p.vramMode }
+        if ($p -and $p.toolProfile -in @("auto", "all", "custom")) { $def.toolProfile = [string]$p.toolProfile }
+        if ($p -and $p.enabledToolGroups) {
+            foreach ($gk in @($defGroups.Keys)) {
+                $prop = $p.enabledToolGroups.PSObject.Properties[$gk]
+                if ($null -ne $prop) { $defGroups[$gk] = [bool]$prop.Value }
+            }
+        }
         return $def
     } catch {
         return $def
@@ -805,19 +813,50 @@ function global:Get-ServerSettings {
 function global:Save-ServerSettings {
     param($State, $Cfg)
     if (-not $State -or -not $State.SettingsFile) { return $Cfg }
-    $mode = if ($Cfg -and $Cfg.vramMode -eq "free") { "free" } else { "total" }
-    $clean = @{ vramMode = $mode }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
     [System.Threading.Monitor]::Enter($lk)
     try {
+        $curGroups = @{ files = $true; shell = $true; planning = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
+        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups }
+        if (Test-Path -LiteralPath $State.SettingsFile) {
+            try {
+                $rawOld = ([System.IO.File]::ReadAllText($State.SettingsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+                if ($rawOld) {
+                    $pOld = $rawOld | ConvertFrom-Json
+                    if ($pOld.vramMode -in @("total", "free")) { $cur.vramMode = [string]$pOld.vramMode }
+                    if ($pOld.toolProfile -in @("auto", "all", "custom")) { $cur.toolProfile = [string]$pOld.toolProfile }
+                    if ($pOld.enabledToolGroups) {
+                        foreach ($gk in @($curGroups.Keys)) {
+                            $pr = $pOld.enabledToolGroups.PSObject.Properties[$gk]
+                            if ($null -ne $pr) { $curGroups[$gk] = [bool]$pr.Value }
+                        }
+                    }
+                }
+            } catch {}
+        }
+        if ($Cfg) {
+            if ($Cfg.ContainsKey("vramMode") -and $Cfg.vramMode -in @("total", "free")) { $cur.vramMode = [string]$Cfg.vramMode }
+            if ($Cfg.ContainsKey("toolProfile") -and $Cfg.toolProfile -in @("auto", "all", "custom")) { $cur.toolProfile = [string]$Cfg.toolProfile }
+            if ($Cfg.ContainsKey("enabledToolGroups") -and $Cfg.enabledToolGroups) {
+                $inG = $Cfg.enabledToolGroups
+                foreach ($gk in @($curGroups.Keys)) {
+                    if ($inG -is [System.Collections.IDictionary] -and $inG.ContainsKey($gk)) {
+                        $curGroups[$gk] = [bool]$inG[$gk]
+                    } elseif ($inG.PSObject -and $inG.PSObject.Properties[$gk]) {
+                        $curGroups[$gk] = [bool]$inG.PSObject.Properties[$gk].Value
+                    }
+                }
+            }
+        }
+        $cur.enabledToolGroups = $curGroups
         $tmp = "$($State.SettingsFile).tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
-        [System.IO.File]::WriteAllText($tmp, ($clean | ConvertTo-Json -Compress), $utf8NoBom)
+        [System.IO.File]::WriteAllText($tmp, ($cur | ConvertTo-Json -Depth 4 -Compress), $utf8NoBom)
         Move-Item -Path $tmp -Destination $State.SettingsFile -Force
+        return $cur
     } finally {
         [System.Threading.Monitor]::Exit($lk)
     }
-    return $clean
 }
 
 function global:Get-SystemHardwareProfile {
@@ -5015,6 +5054,35 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -StatusCode $(if ($sr.ok) { 200 } else { 404 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($sr | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
             }
         }
+        elseif ($path -eq "/api/settings/tools") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $sc = Get-ServerSettings -State $State
+                $groupsMeta = @(
+                    foreach ($gk in @("files", "shell", "planning", "web", "desktop", "background", "git", "rag")) {
+                        $tList = if ($global:AgentToolGroups -and $global:AgentToolGroups.Contains($gk)) { @($global:AgentToolGroups[$gk]) } else { @() }
+                        @{ id = $gk; count = $tList.Count; tools = $tList; enabled = [bool]$sc.enabledToolGroups[$gk] }
+                    }
+                )
+                $outG = @{ ok = $true; toolProfile = [string]$sc.toolProfile; enabledToolGroups = $sc.enabledToolGroups; groups = $groupsMeta; totalBuiltIn = $global:AgentToolsSchemaV2.Count }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outG | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "POST") {
+                $tp = $null; try { $tp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                if (-not $tp) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid JSON."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $patch = @{}
+                    if ($tp.ContainsKey("toolProfile") -and $tp["toolProfile"] -in @("auto", "all", "custom")) { $patch["toolProfile"] = [string]$tp["toolProfile"] }
+                    if ($tp.ContainsKey("enabledToolGroups") -and $tp["enabledToolGroups"] -is [System.Collections.IDictionary]) { $patch["enabledToolGroups"] = $tp["enabledToolGroups"] }
+                    $saved = Save-ServerSettings -State $State -Cfg $patch
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "TOOL_SETTINGS" -Target "profile=$($saved.toolProfile)" -Ok $true
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; toolProfile = [string]$saved.toolProfile; enabledToolGroups = $saved.enabledToolGroups } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+                }
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
         elseif ($path -eq "/api/system/tools") {
             if (-not $isAdmin) {
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
@@ -5040,20 +5108,20 @@ function global:Invoke-HandleClientConnection {
             } elseif (-not $isAdmin) {
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
             } else {
-                $rgNow = Get-Command rg -ErrorAction SilentlyContinue
+                $rgNow = if (Get-Command Find-RipgrepExe -ErrorAction SilentlyContinue) { Find-RipgrepExe -State $State } else { "" }
                 if ($rgNow) {
-                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; installed = $true; path = [string]$rgNow.Source; output = "ripgrep is already installed." } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; installed = $true; path = $rgNow; output = "ripgrep is already installed." } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
                 } else {
+                    $outTxt = ""; $ec = -1; $usedMethod = ""
                     $wgCmd = Get-Command winget -ErrorAction SilentlyContinue
-                    if (-not $wgCmd) {
-                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"winget is not available on this PC."}')) -IsHttps $isHttpsOrigin
-                    } else {
+                    if ($wgCmd) {
+                        $usedMethod = "winget"
                         $psi = New-Object System.Diagnostics.ProcessStartInfo
                         $psi.FileName = $wgCmd.Source
                         $psi.Arguments = "install --id BurntSushi.ripgrep.MSVC --exact --silent --accept-package-agreements --accept-source-agreements"
                         $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
                         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
-                        $p = $null; $outTxt = ""; $ec = -1
+                        $p = $null
                         try {
                             $p = [System.Diagnostics.Process]::Start($psi)
                             $oT = $p.StandardOutput.ReadToEndAsync()
@@ -5067,13 +5135,54 @@ function global:Invoke-HandleClientConnection {
                                 $outTxt = "winget timed out after 90s."
                             }
                         } finally { if ($p) { try { $p.Dispose() } catch {} } }
+                    }
+                    $State.RgPathCache = $null
+                    $rgAfterPath = if (Get-Command Find-RipgrepExe -ErrorAction SilentlyContinue) { Find-RipgrepExe -State $State } else { "" }
+                    # Fallback (e.g. winget blocked from elevated shell with 0x8A15007D, or winget missing): fetch portable rg.exe into webui\data\bin\
+                    if (-not $rgAfterPath -and $State.DataDir) {
+                        $tmpRgZip = Join-Path $env:TEMP ("onyx_rg_" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".zip")
+                        try {
+                            $usedMethod = "github-portable"
+                            $wc = New-Object System.Net.WebClient
+                            $wc.Headers.Add("User-Agent", "Onyx-Windows")
+                            $relJson = $wc.DownloadString("https://api.github.com/repos/BurntSushi/ripgrep/releases/latest")
+                            $relObj = $relJson | ConvertFrom-Json
+                            $asset = $relObj.assets | Where-Object { $_.name -match 'x86_64-pc-windows-msvc\.zip$' } | Select-Object -First 1
+                            if ($asset -and $asset.browser_download_url -and ([string]$asset.browser_download_url -match '^https://github\.com/')) {
+                                $wc.DownloadFile([string]$asset.browser_download_url, $tmpRgZip)
+                                Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction SilentlyContinue
+                                $zipArc = [System.IO.Compression.ZipFile]::OpenRead($tmpRgZip)
+                                try {
+                                    $rgEntry = $zipArc.Entries | Where-Object { $_.Name -ieq "rg.exe" } | Select-Object -First 1
+                                    if ($rgEntry) {
+                                        $binDir = Join-Path $State.DataDir "bin"
+                                        if (-not (Test-Path -LiteralPath $binDir)) { New-Item -ItemType Directory -Path $binDir -Force | Out-Null }
+                                        $destRg = Join-Path $binDir "rg.exe"
+                                        $inS = $rgEntry.Open()
+                                        $outS = [System.IO.File]::Create($destRg)
+                                        try { $inS.CopyTo($outS) } finally { $outS.Dispose(); $inS.Dispose() }
+                                        $ec = 0
+                                        $outTxt = "Installed portable ripgrep ($($relObj.tag_name)) to webui\data\bin\rg.exe."
+                                    } else {
+                                        $outTxt = "rg.exe not found inside release archive."
+                                    }
+                                } finally { $zipArc.Dispose() }
+                            } else {
+                                $outTxt = "Could not find Windows ripgrep release asset."
+                            }
+                            $wc.Dispose()
+                        } catch {
+                            $outTxt = "Portable ripgrep install failed: $($_.Exception.Message)"
+                        } finally {
+                            if (Test-Path -LiteralPath $tmpRgZip) { Remove-Item -LiteralPath $tmpRgZip -Force -ErrorAction SilentlyContinue }
+                        }
                         $State.RgPathCache = $null
                         $rgAfterPath = if (Get-Command Find-RipgrepExe -ErrorAction SilentlyContinue) { Find-RipgrepExe -State $State } else { "" }
-                        $okInst = ($ec -eq 0 -or $rgAfterPath -ne "")
-                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "INSTALL_RG" -Target "exit=$ec" -Ok $okInst
-                        if ($outTxt.Length -gt 600) { $outTxt = $outTxt.Substring(0, 600) }
-                        Send-HttpResponse -Stream $stream -StatusCode $(if ($okInst) { 200 } else { 500 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $okInst; installed = ($rgAfterPath -ne ""); path = $rgAfterPath; exitCode = $ec; output = $outTxt } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
                     }
+                    $okInst = ($rgAfterPath -ne "")
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "INSTALL_RG" -Target "$usedMethod exit=$ec" -Ok $okInst
+                    if ($outTxt.Length -gt 600) { $outTxt = $outTxt.Substring(0, 600) }
+                    Send-HttpResponse -Stream $stream -StatusCode $(if ($okInst) { 200 } else { 500 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $okInst; installed = $okInst; path = $rgAfterPath; method = $usedMethod; exitCode = $ec; output = $outTxt } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
                 }
             }
         }

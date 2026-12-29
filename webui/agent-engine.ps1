@@ -187,6 +187,87 @@ foreach ($pt in @("list_dir", "read_file", "grep_search", "glob_files", "web_sea
     [void]$global:ParallelSafeReadTools.Add($pt)
 }
 
+$global:AgentToolGroups = [ordered]@{
+    files      = @("list_dir", "glob_files", "grep_search", "read_file", "write_file", "patch_file", "multi_edit", "append_to_file", "move_file", "delete_file", "undo_last_edit")
+    shell      = @("run_powershell")
+    planning   = @("update_plan", "update_notes")
+    web        = @("web_search", "fetch_webpage")
+    desktop    = @("export_pdf", "open_path", "screenshot", "load_skill")
+    background = @("start_background", "list_jobs", "read_job_log", "stop_job")
+    git        = @("git_status", "git_diff", "git_checkpoint")
+    rag        = @("index_docs", "search_docs")
+}
+
+function global:Get-ScopedAgentToolsBundle {
+    param($State, [string]$WorkDir = "", [array]$Messages = @(), [array]$McpSchemas = @())
+    $sc = if (Get-Command Get-ServerSettings -ErrorAction SilentlyContinue) { Get-ServerSettings -State $State } else { @{ toolProfile = "auto"; enabledToolGroups = @{} } }
+    $profile = if ($sc.toolProfile -in @("auto", "all", "custom")) { [string]$sc.toolProfile } else { "auto" }
+    $activeGroups = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+    if ($profile -eq "all") {
+        foreach ($gk in $global:AgentToolGroups.Keys) { [void]$activeGroups.Add($gk) }
+    } elseif ($profile -eq "custom") {
+        foreach ($gk in $global:AgentToolGroups.Keys) {
+            if ($sc.enabledToolGroups -and $sc.enabledToolGroups.ContainsKey($gk) -and [bool]$sc.enabledToolGroups[$gk]) {
+                [void]$activeGroups.Add($gk)
+            }
+        }
+    } else {
+        # Smart Auto: lean 16-tool core, auto-enabling optional groups only when relevant!
+        foreach ($baseG in @("files", "shell", "planning", "web")) { [void]$activeGroups.Add($baseG) }
+        $ctxTextSb = New-Object System.Text.StringBuilder
+        $tailStart = [Math]::Max(0, @($Messages).Count - 10)
+        for ($mi = $tailStart; $mi -lt @($Messages).Count; $mi++) {
+            $mm = $Messages[$mi]
+            if ($mm -and $mm.content) { [void]$ctxTextSb.AppendLine(([string]$mm.content)) }
+        }
+        $ctxText = $ctxTextSb.ToString().ToLowerInvariant()
+        if ($ctxText -match '\b(pdf|html|report|relat[oó]rio|screenshot|screen|capture|captura|print|open|abrir|launch|skill|browser|edge)\b') {
+            [void]$activeGroups.Add("desktop")
+        }
+        $hasBgJob = $false
+        if ($State -and $State.BgJobs -and $State.BgJobs.Count -gt 0) {
+            foreach ($jv in $State.BgJobs.Values) { if ($jv -and (-not $jv.Stopped)) { $hasBgJob = $true; break } }
+        }
+        if ($hasBgJob -or $ctxText -match '\b(server|servidor|background|daemon|dev server|http\.server|watch|job|porta|port\s+\d+|localhost:\d+)\b') {
+            [void]$activeGroups.Add("background")
+        }
+        $hasGit = ($WorkDir -and (Test-Path -LiteralPath (Join-Path $WorkDir ".git")))
+        if ($hasGit -or $ctxText -match '\b(git|commit|diff|branch|checkpoint|stash|rollback|reverter|repo|reposit[oó]rio)\b') {
+            [void]$activeGroups.Add("git")
+        }
+        $hasRagIdx = $false
+        if ($WorkDir -and (Get-Command Get-RagIndexFilePath -ErrorAction SilentlyContinue)) {
+            $rp = Get-RagIndexFilePath -State $State -FolderPath $WorkDir
+            if ($rp -and (Test-Path -LiteralPath $rp -PathType Leaf)) { $hasRagIdx = $true }
+        }
+        if ($hasRagIdx -or $ctxText -match '\b(rag|index|índice|indice|embed|embedding|semantic|sem[aâ]ntic|search_docs|index_docs|search docs|knowledge base|pesquisar docs)\b') {
+            [void]$activeGroups.Add("rag")
+        }
+    }
+
+    $allowedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($gk in $activeGroups) {
+        if ($global:AgentToolGroups.Contains($gk)) {
+            foreach ($tn in $global:AgentToolGroups[$gk]) { [void]$allowedNames.Add($tn) }
+        }
+    }
+    $schemas = New-Object System.Collections.ArrayList
+    foreach ($ts in $global:AgentToolsSchemaV2) {
+        $fn = [string]$ts.function.name
+        if ($allowedNames.Contains($fn)) { [void]$schemas.Add($ts) }
+    }
+    foreach ($ms in @($McpSchemas)) {
+        if ($ms -and $ms.function -and $ms.function.name) {
+            [void]$allowedNames.Add([string]$ms.function.name)
+            [void]$schemas.Add($ms)
+        }
+    }
+    $namesArr = @($allowedNames | Sort-Object)
+    $estTokens = [int]($schemas.Count * 68)
+    return @{ Profile = $profile; ActiveGroups = @($activeGroups); AllowedNames = $allowedNames; Names = $namesArr; Schemas = @($schemas.ToArray()); EstTokens = $estTokens }
+}
+
 $global:MutatingAgentTools = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 foreach ($mt in @("write_file", "patch_file", "multi_edit", "append_to_file", "move_file", "delete_file", "undo_last_edit", "start_background", "stop_job", "git_checkpoint")) {
     [void]$global:MutatingAgentTools.Add($mt)
@@ -1162,7 +1243,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.5.5" }
+            clientInfo = @{ name = "onyx"; version = "1.5.6" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1279,7 +1360,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.5.5" }
+        clientInfo = @{ name = "onyx"; version = "1.5.6" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -1727,7 +1808,7 @@ function global:Invoke-RagSearchDocs {
 }
 
 function global:Get-DynamicAgentSystemPromptV2 {
-    param($State, [string]$AgentMode = "confirm", [bool]$UseNativeTools = $true, [int]$Step = 1, [int]$MaxSteps = 25, [string]$WorkDirOverride = "", [bool]$LockToWorkDir = $false, [string]$ChatId = "default")
+    param($State, [string]$AgentMode = "confirm", [bool]$UseNativeTools = $true, [int]$Step = 1, [int]$MaxSteps = 25, [string]$WorkDirOverride = "", [bool]$LockToWorkDir = $false, [string]$ChatId = "default", [string[]]$ActiveToolNames = @())
     $hasValidOverride = ($WorkDirOverride -and (Test-Path -LiteralPath $WorkDirOverride -PathType Container))
     $workDir = if ($hasValidOverride) { [System.IO.Path]::GetFullPath($WorkDirOverride) }
                elseif ($State -and $State.RootDir) { $State.RootDir }
@@ -1797,7 +1878,8 @@ ENVIRONMENT:
     }
 
     $formatNote = if (-not $UseNativeTools) {
-        "`nFALLBACK FORMAT: Output ONLY <agent_tool>{`"action`": `"name`", ...}</agent_tool> with double-escaped \\\\ paths. Actions: list_dir(path), glob_files(path,pattern), grep_search(path,pattern), read_file(path,start_line,end_line), write_file(path,content), patch_file(path,target,replacement), multi_edit(path,edits), move_file(source,destination), delete_file(path), run_powershell(command,timeout_sec), start_background(command,label), list_jobs(), read_job_log(job_id), stop_job(job_id), git_status(), git_diff(), git_checkpoint(op,message,ref), index_docs(path), search_docs(query,path,top_k), update_notes(content,mode), export_pdf(html_path,pdf_path), update_plan(steps), web_search(query), fetch_webpage(url)."
+        $actList = if ($ActiveToolNames -and $ActiveToolNames.Count -gt 0) { $ActiveToolNames -join ", " } else { "list_dir, glob_files, grep_search, read_file, write_file, patch_file, multi_edit, move_file, delete_file, run_powershell, update_plan, update_notes, web_search, fetch_webpage" }
+        "`nFALLBACK FORMAT: Output ONLY <agent_tool>{`"action`": `"name`", ...}</agent_tool> with double-escaped \\\\ paths. Enabled actions: $actList."
     } else { "" }
 
     return "$($global:StrictAgentPromptV2)`n`n$envBlock$extraText`n`n$stateBlock$budgetNote$formatNote"
@@ -2427,6 +2509,10 @@ function global:Find-RipgrepExe {
     }
     $rgCmd = Get-Command rg -ErrorAction SilentlyContinue
     $found = if ($rgCmd -and $rgCmd.Source) { [string]$rgCmd.Source } else { "" }
+    if (-not $found -and $State -and $State.DataDir) {
+        $localBinRg = Join-Path $State.DataDir "bin\rg.exe"
+        if (Test-Path -LiteralPath $localBinRg -PathType Leaf) { $found = $localBinRg }
+    }
     if (-not $found -and $env:LOCALAPPDATA) {
         $wgPkgRoot = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
         if (Test-Path -LiteralPath $wgPkgRoot -PathType Container) {
@@ -2644,6 +2730,11 @@ function global:Invoke-AgentToolV2 {
                      elseif ($State.RootDir -and (Test-Path -LiteralPath $State.RootDir)) { $State.RootDir }
                      else { [Environment]::GetFolderPath("Desktop") }
     $targetDesc = if ($Payload.command) { [string]$Payload.command } elseif ($Payload.path) { [string]$Payload.path } elseif ($Payload.source) { [string]$Payload.source } elseif ($Payload.query) { [string]$Payload.query } else { $action }
+
+    # Enforce active tool-group toggles when running inside an agent loop (prevents disabled tools via text fallback)
+    if ($RunContext -and $RunContext.AllowedToolNames -and (-not $RunContext.AllowedToolNames.Contains($action))) {
+        return @{ ok = $false; blockedBySetting = $true; output = "Tool '$action' is currently disabled (Settings -> General -> Agent Tools). Use the enabled tools instead or ask the user to enable its group." }
+    }
 
     # Plan Mode safety enforcement (strict read-only!)
     if ($modeNorm -eq "plan") {
@@ -3385,8 +3476,13 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $forceTextToolsOnce = $false
             }
 
+            # Scope active tools per step (Smart Auto / All On / Custom) to prevent bloat on smaller local models!
+            $scoped = Get-ScopedAgentToolsBundle -State $State -WorkDir ([string]$Run.WorkDir) -Messages $messages.ToArray() -McpSchemas $mcpBundle.Schemas
+            $stepToolSchemas = $scoped.Schemas
+            $Run.AllowedToolNames = $scoped.AllowedNames
+
             # Build per-step dynamic system prompt + boundary-aligned compaction
-            $dynPrompt = Get-DynamicAgentSystemPromptV2 -State $State -AgentMode $modeNorm -UseNativeTools $stepToolsOk -Step $step -MaxSteps $maxSteps -WorkDirOverride ([string]$Run.WorkDir) -LockToWorkDir ([bool]$Run.LockToWorkDir) -ChatId $chatId
+            $dynPrompt = Get-DynamicAgentSystemPromptV2 -State $State -AgentMode $modeNorm -UseNativeTools $stepToolsOk -Step $step -MaxSteps $maxSteps -WorkDirOverride ([string]$Run.WorkDir) -LockToWorkDir ([bool]$Run.LockToWorkDir) -ChatId $chatId -ActiveToolNames $scoped.Names
             $reqMsgs = New-Object System.Collections.ArrayList
             $userSys = if ($Run.UserSystemPrompt) { [string]$Run.UserSystemPrompt } else { "" }
             $fullSys = if ($userSys) { "$userSys`n`n$dynPrompt" } else { $dynPrompt }
@@ -3405,7 +3501,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $promptChars += ([string]$pm.content).Length
                 if ($pm.tool_calls) { try { $promptChars += (ConvertTo-JsonLarge -InputObject $pm.tool_calls).Length } catch { $promptChars += 256 } }
             }
-            $estTok = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsOk) { 1900 + ($mcpBundle.Schemas.Count * 140) } else { 400 })
+            $estTok = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsOk) { $scoped.EstTokens } else { 400 })
             $safeNumPred = [Math]::Max(1024, [Math]::Min($(if ($modelCtxLimit -le 12288) { 6144 } else { 8192 }), $modelCtxLimit - $estTok - 256))
             $opts = @{ num_ctx = $modelCtxLimit; num_predict = $safeNumPred }
             if ((-not $stepWantThink) -and ($stepModel -match 'qwen3')) { $opts.temperature = 0.7; $opts.top_p = 0.8; $opts.top_k = 20; $opts.repeat_penalty = 1.0 }
@@ -3413,7 +3509,7 @@ function global:Invoke-ExecuteServerAgentLoop {
 
             $olPayload = @{ model = $stepModel; messages = $preparedMsgs; options = $opts; stream = $true }
             if ($stepThinkOk) { $olPayload.think = if ($stepModel -match 'gpt-oss') { if ($stepWantThink) { $true } else { "low" } } else { $stepWantThink } }
-            if ($stepToolsOk) { $olPayload.tools = $combinedTools }
+            if ($stepToolsOk -and $stepToolSchemas.Count -gt 0) { $olPayload.tools = $stepToolSchemas }
 
             $reqId = "run_$($Run.Id)_s$step"
             $cancelledBeforeStart = $false
@@ -3444,14 +3540,14 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $gotAnyChunk = $false
                 try {
                     if ($stepAttempts -gt 1) {
-                        $estTokR = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsCur) { 1900 + ($mcpBundle.Schemas.Count * 140) } else { 400 })
+                        $estTokR = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsCur) { $scoped.EstTokens } else { 400 })
                         $safePredR = [Math]::Max(512, [Math]::Min($(if ($stepCtxCur -le 12288) { 4096 } else { 6144 }), $stepCtxCur - $estTokR - 256))
                         $optsR = @{ num_ctx = $stepCtxCur; num_predict = $safePredR }
                         if ((-not $stepWantThink) -and ($stepModel -match 'qwen3')) { $optsR.temperature = 0.7; $optsR.top_p = 0.8; $optsR.top_k = 20; $optsR.repeat_penalty = 1.0 }
                         if ($Run.Temperature -ne $null) { $optsR.temperature = [double]$Run.Temperature }
                         $olPayloadR = @{ model = $stepModel; messages = $preparedMsgs; options = $optsR; stream = $true }
                         if ($stepThinkOk) { $olPayloadR.think = if ($stepModel -match 'gpt-oss') { if ($stepWantThink) { $true } else { "low" } } else { $stepWantThink } }
-                        if ($stepToolsCur) { $olPayloadR.tools = $combinedTools }
+                        if ($stepToolsCur -and $stepToolSchemas.Count -gt 0) { $olPayloadR.tools = $stepToolSchemas }
                         $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olPayloadR))
                     }
                     $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
