@@ -1,0 +1,20 @@
+# Runtime user data, PINs, certificates, logs, and chat history
+webui/data/*
+!webui/data/.gitkeep
+*.pfx
+*.key
+*.pem
+*.log
+*.tmp
+*.corrupt.*
+chats.json
+agent_pin.txt
+guest_config.json
+admin_pin.txt
+ssl_pass.txt
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp

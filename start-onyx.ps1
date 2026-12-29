@@ -1,0 +1,70 @@
+param(
+    [switch]$NoBrowser,
+    [int]$HttpPort = 8080,
+    [int]$HttpsPort = 8443
+)
+
+$ErrorActionPreference = "Continue"
+$rootDir = $PSScriptRoot
+$serveScript = Join-Path $rootDir "webui\serve-ui.ps1"
+
+# Recommended Ollama tuning for responsive single-user local inference
+$env:OLLAMA_HOST = "127.0.0.1:11434"
+$env:OLLAMA_NUM_PARALLEL = "1"
+$env:OLLAMA_ORIGINS = "*"
+
+# Enable Flash Attention & quantized KV cache when a supported GPU is present
+$hasNvidia = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
+if ($hasNvidia) {
+    $env:OLLAMA_FLASH_ATTENTION = "1"
+    $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
+}
+
+function Find-OllamaExe {
+    $cmd = Get-Command ollama -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path $cmd.Source)) { return $cmd.Source }
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"),
+        (Join-Path $env:ProgramFiles "Ollama\ollama.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Ollama\ollama.exe")
+    )
+    foreach ($c in $candidates) {
+        if ($c -and (Test-Path $c)) { return $c }
+    }
+    return $null
+}
+
+# Start Ollama bound strictly to localhost (remote access goes through Onyx's PIN-authenticated proxy)
+$ollamaListening = Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue
+if (-not $ollamaListening) {
+    $ollamaExe = Find-OllamaExe
+    if ($ollamaExe) {
+        Start-Process -FilePath $ollamaExe -ArgumentList "serve" -WindowStyle Hidden
+        for ($i = 0; $i -lt 25; $i++) {
+            Start-Sleep -Milliseconds 300
+            if (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue) { break }
+        }
+    } elseif (-not $NoBrowser) {
+        Write-Warning "Ollama was not found. Install it from https://ollama.com/download to run local models."
+    }
+}
+
+# Start Onyx Multi-Threaded Web UI Server
+$uiListening = Get-NetTCPConnection -LocalPort $HttpPort -State Listen -ErrorAction SilentlyContinue
+if (-not $uiListening) {
+    $argList = @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+        "-File", "`"$serveScript`"",
+        "-HttpPort", "$HttpPort",
+        "-HttpsPort", "$HttpsPort"
+    )
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -WindowStyle Hidden
+    for ($i = 0; $i -lt 25; $i++) {
+        Start-Sleep -Milliseconds 250
+        if (Get-NetTCPConnection -LocalPort $HttpPort -State Listen -ErrorAction SilentlyContinue) { break }
+    }
+}
+
+if (-not $NoBrowser) {
+    Start-Process "http://127.0.0.1:$HttpPort/"
+}

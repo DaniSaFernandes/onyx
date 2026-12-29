@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- Full-bleed ultra-deep matte obsidian backdrop (zero transparency, zero rounded corners) -->
+    <radialGradient id="bgGrad" cx="50%" cy="38%" r="74%">
+      <stop offset="0%" stop-color="#191d24"/>
+      <stop offset="38%" stop-color="#0d0f13"/>
+      <stop offset="78%" stop-color="#07080a"/>
+      <stop offset="100%" stop-color="#040406"/>
+    </radialGradient>
+
+    <!-- Very soft ambient cyan-indigo aura behind monolith -->
+    <radialGradient id="auraGlow" cx="50%" cy="48%" r="36%">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.22"/>
+      <stop offset="45%" stop-color="#60a5fa" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Soft base grounding shadow -->
+    <radialGradient id="baseShadow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0.88"/>
+      <stop offset="65%" stop-color="#000000" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Facet gradients (sculpted dark anodized titanium / black quartz) -->
+    <linearGradient id="facetTopLeft" x1="28%" y1="15%" x2="62%" y2="55%">
+      <stop offset="0%" stop-color="#3a4250"/>
+      <stop offset="55%" stop-color="#222730"/>
+      <stop offset="100%" stop-color="#151920"/>
+    </linearGradient>
+
+    <linearGradient id="facetTopRight" x1="35%" y1="15%" x2="80%" y2="62%">
+      <stop offset="0%" stop-color="#282f3b"/>
+      <stop offset="55%" stop-color="#171b22"/>
+      <stop offset="100%" stop-color="#0f1217"/>
+    </linearGradient>
+
+    <linearGradient id="facetLeft" x1="20%" y1="30%" x2="68%" y2="85%">
+      <stop offset="0%" stop-color="#1f252e"/>
+      <stop offset="48%" stop-color="#12161c"/>
+      <stop offset="100%" stop-color="#0b0d11"/>
+    </linearGradient>
+
+    <linearGradient id="facetRight" x1="78%" y1="30%" x2="32%" y2="86%">
+      <stop offset="0%" stop-color="#1a222b"/>
+      <stop offset="45%" stop-color="#0f141a"/>
+      <stop offset="100%" stop-color="#080a0d"/>
+    </linearGradient>
+
+    <linearGradient id="facetCore" x1="50%" y1="20%" x2="50%" y2="88%">
+      <stop offset="0%" stop-color="#303846"/>
+      <stop offset="32%" stop-color="#182028"/>
+      <stop offset="100%" stop-color="#0c1015"/>
+    </linearGradient>
+
+    <linearGradient id="facetCoreInner" x1="30%" y1="20%" x2="75%" y2="85%">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#0a0e13" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Satin silver & luminous ice-teal rim highlights -->
+    <linearGradient id="rimSilver" x1="22%" y1="18%" x2="78%" y2="52%">
+      <stop offset="0%" stop-color="#e5eaf0" stop-opacity="0.72"/>
+      <stop offset="50%" stop-color="#b8c4d4" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#60a5fa" stop-opacity="0.5"/>
+    </linearGradient>
+
+    <linearGradient id="seamGlow" x1="50%" y1="16%" x2="50%" y2="86%">
+      <stop offset="0%" stop-color="#f0fdfa" stop-opacity="0.95"/>
+      <stop offset="28%" stop-color="#7dd3fc" stop-opacity="0.9"/>
+      <stop offset="62%" stop-color="#5eead4" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.06"/>
+    </linearGradient>
+
+    <linearGradient id="edgeCyanRight" x1="80%" y1="30%" x2="50%" y2="86%">
+      <stop offset="0%" stop-color="#7dd3fc" stop-opacity="0.65"/>
+      <stop offset="50%" stop-color="#5eead4" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0.02"/>
+    </linearGradient>
+
+    <linearGradient id="edgeLeft" x1="20%" y1="30%" x2="50%" y2="86%">
+      <stop offset="0%" stop-color="#e2e8f0" stop-opacity="0.42"/>
+      <stop offset="55%" stop-color="#94a3b8" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.02"/>
+    </linearGradient>
+
+    <linearGradient id="innerRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0.08"/>
+    </linearGradient>
+
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="16" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <filter id="wideGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+  </defs>
+
+  <!-- 1. Full-bleed obsidian canvas -->
+  <rect width="1024" height="1024" fill="url(#bgGrad)"/>
+
+  <!-- 2. Subtle architectural concentric halo ring -->
+  <circle cx="512" cy="512" r="415" fill="none" stroke="url(#innerRing)" stroke-width="1.5"/>
+  <circle cx="512" cy="512" r="350" fill="none" stroke="#ffffff" stroke-opacity="0.03" stroke-width="1"/>
+
+  <!-- 3. Ambient cool luminescence behind crystal -->
+  <circle cx="512" cy="495" r="335" fill="url(#auraGlow)"/>
+
+  <!-- 4. Soft grounding shadow below crystal -->
+  <ellipse cx="512" cy="806" rx="220" ry="38" fill="url(#baseShadow)"/>
+
+  <!-- 5. Subtle cyan backlight smear along monolith axis -->
+  <polygon points="512,174 756,374 684,686 512,812 340,686 268,374"
+           fill="#38bdf8" fill-opacity="0.08" filter="url(#wideGlow)"/>
+
+  <!-- 6. Main sculpted Onyx Monolith (centered inside safe ~60% iOS squircle zone) -->
+  <g transform="translate(0, 8)">
+    <!-- Left-upper crown facet -->
+    <polygon points="512,176 266,378 398,426 512,268" fill="url(#facetTopLeft)"/>
+    <!-- Right-upper crown facet -->
+    <polygon points="512,176 758,378 626,426 512,268" fill="url(#facetTopRight)"/>
+
+    <!-- Left outer flank facet -->
+    <polygon points="266,378 344,682 512,806 398,426" fill="url(#facetLeft)"/>
+    <!-- Right outer flank facet -->
+    <polygon points="758,378 680,682 512,806 626,426" fill="url(#facetRight)"/>
+
+    <!-- Central sculpted jewel core (creates crisp faceted diamond relief) -->
+    <polygon points="512,268 398,426 512,806 626,426" fill="url(#facetCore)"/>
+    <!-- Subtle diagonal luminous refraction on right core face -->
+    <polygon points="512,268 626,426 512,806" fill="url(#facetCoreInner)"/>
+
+    <!-- Crisp bevel triangle sheen at top center -->
+    <polygon points="512,176 398,426 512,268" fill="#ffffff" fill-opacity="0.06"/>
+    <polygon points="512,176 626,426 512,268" fill="#7dd3fc" fill-opacity="0.08"/>
+
+    <!-- Subtle internal lower bevel reflection -->
+    <polygon points="398,426 512,512 512,806" fill="#000000" fill-opacity="0.18"/>
+    <polygon points="626,426 512,512 512,806" fill="#5eead4" fill-opacity="0.08"/>
+
+    <!-- Outer silhouette hairline edges -->
+    <polyline points="266,378 512,176 758,378" fill="none" stroke="url(#rimSilver)" stroke-width="2.5" stroke-linejoin="round"/>
+    <polyline points="266,378 344,682 512,806" fill="none" stroke="url(#edgeLeft)" stroke-width="2" stroke-linejoin="round"/>
+    <polyline points="758,378 680,682 512,806" fill="none" stroke="url(#edgeCyanRight)" stroke-width="2.2" stroke-linejoin="round"/>
+
+    <!-- Internal razor-sharp facet ridge lines -->
+    <line x1="266" y1="378" x2="398" y2="426" stroke="#e2e8f0" stroke-opacity="0.28" stroke-width="1.6"/>
+    <line x1="758" y1="378" x2="626" y2="426" stroke="#7dd3fc" stroke-opacity="0.34" stroke-width="1.6"/>
+    <line x1="398" y1="426" x2="512" y2="268" stroke="#f1f5f9" stroke-opacity="0.32" stroke-width="1.6"/>
+    <line x1="626" y1="426" x2="512" y2="268" stroke="#7dd3fc" stroke-opacity="0.46" stroke-width="1.8"/>
+    <line x1="398" y1="426" x2="512" y2="512" stroke="#cbd5e1" stroke-opacity="0.16" stroke-width="1.3"/>
+    <line x1="626" y1="426" x2="512" y2="512" stroke="#5eead4" stroke-opacity="0.32" stroke-width="1.5"/>
+    <line x1="398" y1="426" x2="512" y2="806" stroke="#cbd5e1" stroke-opacity="0.14" stroke-width="1.4"/>
+    <line x1="626" y1="426" x2="512" y2="806" stroke="#5eead4" stroke-opacity="0.28" stroke-width="1.5"/>
+
+    <!-- Signature glowing central seam (whisper of cool intelligence) -->
+    <g filter="url(#softGlow)">
+      <line x1="512" y1="176" x2="512" y2="516" stroke="#5eead4" stroke-opacity="0.55" stroke-width="4.5" stroke-linecap="round"/>
+      <line x1="512" y1="176" x2="512" y2="800" stroke="url(#seamGlow)" stroke-width="2.4" stroke-linecap="round"/>
+      <!-- Precision star glint at core apex -->
+      <circle cx="512" cy="268" r="5" fill="#f0fdfa" fill-opacity="0.95"/>
+      <circle cx="512" cy="512" r="3.5" fill="#7dd3fc" fill-opacity="0.72"/>
+    </g>
+    <!-- Ultra-crisp specular dot -->
+    <circle cx="512" cy="268" r="2.6" fill="#ffffff"/>
+    <line x1="488" y1="268" x2="536" y2="268" stroke="#f0fdfa" stroke-opacity="0.45" stroke-width="1.2" stroke-linecap="round"/>
+  </g>
+</svg>
