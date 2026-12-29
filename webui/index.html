@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.5.4"></script>
+  <script src="/i18n.js?v=1.5.5"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -1194,6 +1194,88 @@
       box-shadow: 0 18px 44px rgba(0, 0, 0, 0.75);
     }
     .model-picker-popover.open { display: block; }
+
+    /* Working Folder Popover (Admin Agent mode only) */
+    .workdir-popover {
+      display: none;
+      position: absolute;
+      bottom: calc(100% + 8px);
+      right: 0;
+      width: min(440px, calc(100vw - 24px));
+      background: #171717;
+      border: 1px solid #2e2e2e;
+      border-radius: 12px;
+      padding: 12px;
+      z-index: 221;
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.78);
+    }
+    .workdir-popover.open { display: flex; flex-direction: column; gap: 8px; }
+    .workdir-title { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-primary); }
+    .workdir-presets { display: flex; flex-wrap: wrap; gap: 5px; }
+    .workdir-chip {
+      background: #1f1f1f;
+      border: 1px solid #303030;
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 3px 8px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+    .workdir-chip:hover { background: #282828; color: var(--text-primary); border-color: #444; }
+    .workdir-status { font-size: 11px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 16px; }
+    .workdir-status.ok { color: #34d399; }
+    .workdir-status.err { color: #f87171; }
+    .composer-pill.workdir-set {
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(16, 185, 129, 0.34);
+      color: #6ee7b7;
+      max-width: 170px;
+    }
+    .composer-pill.workdir-set .wd-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 120px; }
+
+    /* Background Jobs & Optional HTTP MCP lists (Settings -> System & GPU) */
+    .sys-item-list { display: flex; flex-direction: column; gap: 6px; }
+    .sys-item-empty { font-size: 11.5px; color: var(--text-muted); padding: 6px 2px; }
+    .sys-item-row {
+      background: #141414;
+      border: 1px solid #262626;
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .sys-item-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .sys-item-meta { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--text-primary); flex-wrap: wrap; }
+    .sys-item-sub { font-size: 11px; color: var(--text-muted); font-family: "Cascadia Code", Consolas, monospace; word-break: break-all; }
+    .sys-item-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+    .job-log-pre {
+      display: none;
+      margin: 0;
+      padding: 7px 8px;
+      background: #0b0b0b;
+      border: 1px solid #232323;
+      border-radius: 6px;
+      color: #d4d4d4;
+      font-size: 10.5px;
+      line-height: 1.4;
+      max-height: 160px;
+      overflow: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .job-log-pre.open { display: block; }
+    .mcp-add-box {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      background: #141414;
+      border: 1px solid #2c2c2c;
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .mcp-add-box.open { display: flex; }
     .picker-item {
       display: flex;
       align-items: center;
@@ -2227,6 +2309,26 @@
     <div class="composer-wrap">
       <div class="composer-inner">
         <div class="model-picker-popover" id="model-picker-popover" onclick="event.stopPropagation()"></div>
+        <div class="workdir-popover" id="workdir-popover" onclick="event.stopPropagation()">
+          <div class="workdir-title">
+            <span data-i18n="workdir.title">Working Folder</span>
+            <button type="button" class="icon-btn" style="width:22px;height:22px;font-size:12px;" onclick="closeWorkDirPopover()">✕</button>
+          </div>
+          <div class="field-row" style="gap:6px;">
+            <input type="text" class="field-input" id="workdir-input" placeholder="e.g. D:\Projects\my-app" data-i18n-placeholder="workdir.placeholder" onkeydown="if(event.key==='Enter') applyWorkDir();" oninput="scheduleValidateWorkDir()" />
+            <button type="button" class="btn-secondary" style="padding:6px 10px;font-size:11.5px;" onclick="applyWorkDir()" data-i18n="workdir.apply">Apply</button>
+          </div>
+          <div class="workdir-presets" id="workdir-presets"></div>
+          <div class="workdir-status" id="workdir-status"></div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;border-top:1px solid #262626;padding-top:7px;">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-secondary);cursor:pointer;">
+              <input type="checkbox" id="workdir-lock-chk" onchange="toggleWorkDirLock(this.checked)" />
+              <span data-i18n="workdir.lockLabel">Lock file edits to folder</span>
+            </label>
+            <button type="button" class="btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="clearWorkDir()" data-i18n="workdir.clear">Clear</button>
+          </div>
+          <div class="hint-text" style="font-size:10.5px;" data-i18n="workdir.hint">Auto-loads ONYX.md / AGENTS.md and a compact repo map. Lock fences file tools (not host PowerShell).</div>
+        </div>
         <div class="edit-banner" id="edit-banner">
           <span class="edit-banner-label">
             <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
@@ -2261,6 +2363,10 @@
               </button>
             </div>
             <div class="composer-right">
+              <button type="button" class="composer-pill" id="workdir-pill-btn" onclick="toggleWorkDirPopover(event)" style="display:none;" title="Chat working folder" data-i18n-title="workdir.title">
+                <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                <span class="pill-label-hide-sm wd-label" id="workdir-pill-label" data-i18n="workdir.pillDefault">Folder</span>
+              </button>
               <button type="button" class="composer-pill" id="agent-pill-btn" onclick="cycleAgentPill()" title="PC Agent mode: Chat → Plan → Confirm → Turbo" data-i18n-title="composer.agentTitle">
                 <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/></svg>
                 <span id="agent-pill-label">Chat</span>
@@ -2338,7 +2444,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.4</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.5</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -2491,12 +2597,65 @@
             <div class="vram-stat-val" id="ctx-metric">0</div>
           </div>
         </div>
+        <div class="field-group" id="sys-tools-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span data-i18n="tools.title">Agent Toolchain</span>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadSystemTools()" data-i18n="system.refresh">Refresh</button>
+          </label>
+          <div class="sys-item-list" id="sys-tools-list"><div class="sys-item-empty" data-i18n="system.loading">Loading...</div></div>
+        </div>
+        <div class="field-group" id="rag-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span data-i18n="rag.title">Local Doc Search (RAG)</span>
+            <div style="display:flex; gap:5px;">
+              <button type="button" class="btn-secondary" id="rag-index-btn" style="padding:3px 9px; font-size:11px;" onclick="triggerRagIndex()" data-i18n="rag.indexBtn">Index</button>
+              <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="clearRagIndex()" data-i18n="rag.clearBtn">Clear</button>
+            </div>
+          </label>
+          <div class="hint-text" id="rag-status-text" data-i18n="system.loading">Loading...</div>
+        </div>
+        <div class="field-group" id="bg-jobs-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span data-i18n="jobs.title">Background Jobs</span>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadBgJobs()" data-i18n="system.refresh">Refresh</button>
+          </label>
+          <div class="sys-item-list" id="bg-jobs-list"><div class="sys-item-empty" data-i18n="jobs.empty">No background jobs tracked.</div></div>
+        </div>
         <div class="field-group" id="audit-log-section" style="border-top:1px solid var(--border); padding-top:12px;">
           <label class="field-label">
             <span data-i18n="system.recentActivity">Recent Activity</span>
             <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadAuditLog()" data-i18n="system.refresh">Refresh</button>
           </label>
           <div class="audit-log-box" id="audit-log-box"><div class="audit-empty" data-i18n="system.loading">Loading...</div></div>
+        </div>
+        <div class="field-group" id="mcp-servers-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span data-i18n="mcp.title">MCP Servers (HTTP &amp; stdio)</span>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="toggleAddMcpForm()" data-i18n="mcp.addBtn">+ Add</button>
+          </label>
+          <div class="hint-text" data-i18n="mcp.hint">Connect external HTTP/SSE or local stdio MCP tool servers. Empty by default; Admin only.</div>
+          <div class="mcp-add-box" id="mcp-add-box">
+            <div class="field-row" style="gap:6px;">
+              <select class="browser-select" id="mcp-transport-select" onchange="onMcpTransportChange(this.value)" style="min-width:90px;">
+                <option value="http">HTTP / SSE</option>
+                <option value="stdio">stdio</option>
+              </select>
+              <input type="text" class="field-input" id="mcp-name-input" placeholder="Name (e.g. tools)" data-i18n-placeholder="mcp.namePlaceholder" style="flex:1;" />
+            </div>
+            <div id="mcp-http-fields" style="display:flex; flex-direction:column; gap:6px;">
+              <input type="text" class="field-input" id="mcp-url-input" placeholder="http://127.0.0.1:3001/mcp" data-i18n-placeholder="mcp.urlPlaceholder" />
+              <input type="password" class="field-input" id="mcp-auth-input" placeholder="Optional Authorization header (e.g. Bearer ...)" data-i18n-placeholder="mcp.authPlaceholder" />
+            </div>
+            <div id="mcp-stdio-fields" style="display:none; flex-direction:column; gap:6px;">
+              <input type="text" class="field-input" id="mcp-cmd-input" placeholder="Command (e.g. npx or python)" data-i18n-placeholder="mcp.cmdPlaceholder" />
+              <input type="text" class="field-input" id="mcp-args-input" placeholder="Args (space-separated, e.g. -y @modelcontextprotocol/server-filesystem D:\Docs)" data-i18n-placeholder="mcp.argsPlaceholder" />
+              <input type="password" class="field-input" id="mcp-env-input" placeholder="Optional env (KEY=VALUE, comma-separated)" data-i18n-placeholder="mcp.envPlaceholder" />
+            </div>
+            <div class="field-row" style="justify-content:flex-end;">
+              <button type="button" class="btn-primary" style="padding:6px 12px;font-size:11.5px;" onclick="addMcpServer()" data-i18n="mcp.saveBtn">Add</button>
+            </div>
+          </div>
+          <div class="sys-item-list" id="mcp-servers-list"><div class="sys-item-empty" data-i18n="mcp.empty">No MCP servers configured.</div></div>
         </div>
         <div class="field-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
           <button type="button" class="btn-secondary" id="unload-vram-btn" onclick="unloadAllModels(this)" data-i18n="system.unloadVram">Unload VRAM</button>
@@ -3038,6 +3197,10 @@
         loadGuestConfig();
         updateGpuTelemetry();
         loadAuditLog();
+        loadSystemTools();
+        loadRagStatus();
+        loadBgJobs();
+        loadMcpServers();
         if (!updateStatusCache) checkForUpdates(false, false); else renderUpdateUI();
         updateCtxUI();
       }
@@ -3047,7 +3210,7 @@
     function switchSettingsTab(tab) {
       document.querySelectorAll(".settings-tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
       document.querySelectorAll(".settings-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${tab}`));
-      if (tab === "system" && currentRole === "admin") loadAuditLog();
+      if (tab === "system" && currentRole === "admin") { loadAuditLog(); loadSystemTools(); loadRagStatus(); loadBgJobs(); loadMcpServers(); }
       if (tab === "models" && currentRole === "admin") { fetchSystemProfile(); renderModelsManager(); }
     }
 
@@ -3931,6 +4094,406 @@
       else if (agentAutonomy === "plan") { pill.classList.add("agent-plan"); lbl.textContent = t("composer.agentPlan"); }
       else if (agentAutonomy === "turbo") { pill.classList.add("agent-turbo"); lbl.textContent = t("composer.agentTurbo"); }
       else { pill.classList.add("agent-confirm"); lbl.textContent = t("composer.agentConfirm"); }
+      updateWorkDirPillUI();
+    }
+
+    let workDirValidateTimer = null;
+    let workDirPresetsLoaded = false;
+    let mcpServersCache = [];
+
+    function updateWorkDirPillUI() {
+      const btn = document.getElementById("workdir-pill-btn");
+      const lbl = document.getElementById("workdir-pill-label");
+      if (!btn || !lbl) return;
+      const show = (currentRole === "admin" && agentEnabled);
+      btn.style.display = show ? "inline-flex" : "none";
+      if (!show) { closeWorkDirPopover(); return; }
+      const chat = getCurrentChat();
+      const wd = (chat && chat.workDir) ? String(chat.workDir).trim() : "";
+      const locked = !!(chat && chat.lockToWorkDir && wd);
+      btn.classList.toggle("workdir-set", !!wd);
+      if (wd) {
+        const base = wd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || wd;
+        lbl.textContent = (locked ? "🔒 " : "") + base;
+        btn.title = `${wd}${locked ? " (" + t("workdir.lockedShort") + ")" : ""}`;
+      } else {
+        lbl.textContent = t("workdir.pillDefault");
+        btn.title = t("workdir.title");
+      }
+    }
+    function closeWorkDirPopover() {
+      const p = document.getElementById("workdir-popover");
+      if (p) p.classList.remove("open");
+    }
+    async function toggleWorkDirPopover(ev) {
+      if (ev) ev.stopPropagation();
+      if (currentRole !== "admin") return;
+      closeModelPickerPopover();
+      const pop = document.getElementById("workdir-popover");
+      if (!pop) return;
+      if (pop.classList.contains("open")) { closeWorkDirPopover(); return; }
+      const chat = getCurrentChat();
+      const inp = document.getElementById("workdir-input");
+      const chk = document.getElementById("workdir-lock-chk");
+      if (inp) inp.value = (chat && chat.workDir) ? chat.workDir : "";
+      if (chk) chk.checked = !!(chat && chat.lockToWorkDir);
+      pop.classList.add("open");
+      if (!workDirPresetsLoaded) await loadWorkDirPresets();
+      validateWorkDirInput(inp ? inp.value : "");
+      if (inp) setTimeout(() => inp.focus(), 30);
+    }
+    async function loadWorkDirPresets() {
+      try {
+        const r = await fetch("/api/agent/validate-dir");
+        if (!r.ok) return;
+        const d = await r.json();
+        const box = document.getElementById("workdir-presets");
+        if (box && Array.isArray(d.presets)) {
+          box.innerHTML = d.presets.map(pr =>
+            `<button type="button" class="workdir-chip" data-wd-path="${escapeHtml(pr.path)}">${escapeHtml(pr.label)}</button>`
+          ).join("");
+          box.querySelectorAll("[data-wd-path]").forEach(btn => {
+            btn.addEventListener("click", () => {
+              const inp = document.getElementById("workdir-input");
+              if (inp) { inp.value = btn.dataset.wdPath; validateWorkDirInput(inp.value); }
+            });
+          });
+          workDirPresetsLoaded = true;
+        }
+      } catch (e) {}
+    }
+    function scheduleValidateWorkDir() {
+      if (workDirValidateTimer) clearTimeout(workDirValidateTimer);
+      const val = (document.getElementById("workdir-input")?.value || "").trim();
+      workDirValidateTimer = setTimeout(() => validateWorkDirInput(val), 280);
+    }
+    async function validateWorkDirInput(rawPath) {
+      const st = document.getElementById("workdir-status");
+      if (!st) return null;
+      const p = String(rawPath || "").trim();
+      if (!p) { st.className = "workdir-status"; st.textContent = t("workdir.defaultNotice"); return { exists: false, path: "" }; }
+      try {
+        const r = await fetch("/api/agent/validate-dir", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: p })
+        });
+        const d = await r.json();
+        if (d.exists) {
+          const badges = [];
+          if (d.hasGit) badges.push(`<span class="b-badge cat-coding">git</span>`);
+          if (d.hasInstructions) badges.push(`<span class="b-badge src-ollama">${escapeHtml(d.instructionFile)}</span>`);
+          st.className = "workdir-status ok";
+          st.innerHTML = `<span>✓ ${escapeHtml(t("workdir.valid"))}</span>` + badges.join("");
+        } else {
+          st.className = "workdir-status err";
+          st.textContent = t("workdir.notFound");
+        }
+        return d;
+      } catch (e) {
+        st.className = "workdir-status err";
+        st.textContent = t("chat.errorLabel");
+        return null;
+      }
+    }
+    async function applyWorkDir() {
+      let chat = getCurrentChat();
+      if (!chat) { createNewChat(false); chat = getCurrentChat(); }
+      const raw = (document.getElementById("workdir-input")?.value || "").trim();
+      if (!raw) { clearWorkDir(); return; }
+      const info = await validateWorkDirInput(raw);
+      if (!info || !info.exists) { showToast(t("workdir.notFound"), "warn"); return; }
+      chat.workDir = info.path;
+      chat.lockToWorkDir = !!document.getElementById("workdir-lock-chk")?.checked;
+      updateWorkDirPillUI();
+      saveChatToDisk(chat, false);
+      closeWorkDirPopover();
+      showToast(t("workdir.applied", { path: info.path }), "success", 2400);
+    }
+    function clearWorkDir() {
+      const chat = getCurrentChat();
+      if (chat) {
+        delete chat.workDir;
+        delete chat.lockToWorkDir;
+        saveChatToDisk(chat, false);
+      }
+      const inp = document.getElementById("workdir-input");
+      const chk = document.getElementById("workdir-lock-chk");
+      if (inp) inp.value = "";
+      if (chk) chk.checked = false;
+      updateWorkDirPillUI();
+      validateWorkDirInput("");
+      closeWorkDirPopover();
+    }
+    function toggleWorkDirLock(checked) {
+      const chat = getCurrentChat();
+      if (chat && chat.workDir) {
+        chat.lockToWorkDir = !!checked;
+        saveChatToDisk(chat, false);
+        updateWorkDirPillUI();
+      }
+    }
+
+    /* Background Jobs & Optional HTTP MCP Servers (Settings -> System & GPU) */
+    async function loadBgJobs() {
+      if (currentRole !== "admin") return;
+      const box = document.getElementById("bg-jobs-list");
+      if (!box) return;
+      try {
+        const r = await fetch("/api/agent/jobs", { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        const jobs = Array.isArray(d.jobs) ? d.jobs : [];
+        if (jobs.length === 0) {
+          box.innerHTML = `<div class="sys-item-empty">${escapeHtml(t("jobs.empty"))}</div>`;
+          return;
+        }
+        box.innerHTML = jobs.map(j => {
+          const badgeCls = j.status === "running" ? "fit-fits" : (j.status === "stopped" ? "fit-tight" : "");
+          const safeId = escapeHtml(j.id);
+          return `<div class="sys-item-row" data-job-id="${safeId}">
+            <div class="sys-item-head">
+              <div class="sys-item-meta">
+                <strong>${escapeHtml(j.label || j.id)}</strong>
+                <span class="b-badge ${badgeCls}">${escapeHtml(j.status)}</span>
+                <span class="sys-item-sub">PID ${Number(j.pid) || 0} · ${Number(j.uptimeSec) || 0}s · ${Number(j.logBytes) || 0} B</span>
+              </div>
+              <div class="sys-item-actions">
+                <button type="button" class="btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="toggleBgJobLog('${safeId}', this)">${escapeHtml(t("jobs.logBtn"))}</button>
+                ${j.status === "running" ? `<button type="button" class="btn-danger" style="padding:3px 8px;font-size:11px;" onclick="stopBgJob('${safeId}')">${escapeHtml(t("jobs.stopBtn"))}</button>` : ""}
+              </div>
+            </div>
+            <pre class="job-log-pre" id="job-log-${safeId}"></pre>
+          </div>`;
+        }).join("");
+      } catch (e) {}
+    }
+    async function toggleBgJobLog(jobId) {
+      const pre = document.getElementById(`job-log-${jobId}`);
+      if (!pre) return;
+      if (pre.classList.contains("open")) { pre.classList.remove("open"); return; }
+      pre.textContent = t("system.loading");
+      pre.classList.add("open");
+      try {
+        const r = await fetch(`/api/agent/jobs/log?id=${encodeURIComponent(jobId)}&tail=80`, { cache: "no-store" });
+        const d = await r.json();
+        pre.textContent = d.output || t("jobs.empty");
+      } catch (e) { pre.textContent = t("chat.errorLabel"); }
+    }
+    async function stopBgJob(jobId) {
+      try {
+        const r = await fetch("/api/agent/jobs/stop", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ jobId })
+        });
+        const d = await r.json();
+        showToast(d.output || (r.ok ? t("jobs.stopped") : t("chat.errorLabel")), r.ok ? "success" : "error", 2800);
+        loadBgJobs();
+      } catch (e) { showToast(t("chat.errorLabel"), "error"); }
+    }
+
+    async function loadSystemTools() {
+      if (currentRole !== "admin") return;
+      const box = document.getElementById("sys-tools-list");
+      if (!box) return;
+      try {
+        const r = await fetch("/api/system/tools", { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        const rgBtn = (!d.rg?.installed && d.winget?.installed)
+          ? `<button type="button" class="btn-accent-sm" style="padding:2px 8px;font-size:10.5px;" onclick="installRipgrep(this)">${escapeHtml(t("tools.installRg"))}</button>`
+          : "";
+        box.innerHTML = `<div class="sys-item-row"><div class="sys-item-head"><div class="sys-item-meta">` +
+          `<span class="b-badge ${d.rg?.installed ? 'fit-fits' : 'fit-tight'}">rg ${escapeHtml(d.rg?.installed ? t("tools.installed") : t("tools.missing"))}</span>` +
+          `<span class="b-badge ${d.git?.installed ? 'fit-fits' : ''}">git ${escapeHtml(d.git?.installed ? t("tools.installed") : t("tools.missing"))}</span>` +
+          `<span class="b-badge ${d.jobObjects ? 'fit-fits' : ''}">Win32 Job Objects ${escapeHtml(d.jobObjects ? "ON" : "OFF")}</span>` +
+          `<span class="b-badge ${d.embedModel ? 'cat-coding' : ''}">${d.embedModel ? escapeHtml(d.embedModel) : "RAG: BM25"}</span>` +
+          `</div><div class="sys-item-actions">${rgBtn}</div></div></div>`;
+      } catch (e) {}
+    }
+    async function installRipgrep(btn) {
+      if (btn) { btn.disabled = true; btn.textContent = t("tools.installing"); }
+      try {
+        const r = await fetch("/api/system/install-rg", { method: "POST" });
+        const d = await r.json().catch(() => ({}));
+        if (r.ok && d.ok) showToast(t("tools.rgInstalled"), "success", 3200);
+        else showToast(d.error || d.output || t("chat.errorLabel"), "error", 4500);
+      } catch (e) { showToast(t("chat.errorLabel"), "error"); }
+      finally { loadSystemTools(); }
+    }
+
+    function getActiveRagFolder() {
+      const chat = getCurrentChat();
+      return (chat && chat.workDir) ? String(chat.workDir).trim() : "";
+    }
+    async function loadRagStatus() {
+      if (currentRole !== "admin") return;
+      const el = document.getElementById("rag-status-text");
+      if (!el) return;
+      const wd = getActiveRagFolder();
+      try {
+        const r = await fetch(`/api/rag/status${wd ? `?path=${encodeURIComponent(wd)}` : ""}`, { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        const labelPath = wd ? wd : (d.path || "Onyx");
+        if (d.indexed) {
+          el.textContent = t("rag.indexedStatus", { path: labelPath, files: d.files || 0, chunks: d.chunks || 0, mode: d.mode || "lexical" });
+        } else {
+          el.textContent = t("rag.notIndexed", { path: labelPath, embed: d.embedModel || "BM25" });
+        }
+      } catch (e) { el.textContent = t("chat.errorLabel"); }
+    }
+    async function triggerRagIndex() {
+      const btn = document.getElementById("rag-index-btn");
+      if (btn) btn.disabled = true;
+      const wd = getActiveRagFolder();
+      try {
+        const r = await fetch("/api/rag/index", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ path: wd || "", force: false })
+        });
+        const d = await r.json().catch(() => ({}));
+        showToast(d.output || (r.ok ? t("rag.done") : t("chat.errorLabel")), r.ok ? "success" : "error", 3600);
+        loadRagStatus();
+      } catch (e) { showToast(t("chat.errorLabel"), "error"); }
+      finally { if (btn) btn.disabled = false; }
+    }
+    async function clearRagIndex() {
+      const wd = getActiveRagFolder();
+      try {
+        await fetch(`/api/rag/index${wd ? `?path=${encodeURIComponent(wd)}` : ""}`, { method: "DELETE" });
+        showToast(t("rag.cleared"), "info", 2200);
+        loadRagStatus();
+      } catch (e) {}
+    }
+
+    async function loadMcpServers() {
+      if (currentRole !== "admin") return;
+      const box = document.getElementById("mcp-servers-list");
+      if (!box) return;
+      try {
+        const r = await fetch("/api/mcp/servers", { cache: "no-store" });
+        if (!r.ok) return;
+        const d = await r.json();
+        mcpServersCache = Array.isArray(d.servers) ? d.servers : [];
+        if (mcpServersCache.length === 0) {
+          box.innerHTML = `<div class="sys-item-empty">${escapeHtml(t("mcp.empty"))}</div>`;
+          return;
+        }
+        box.innerHTML = mcpServersCache.map((s, idx) => {
+          const isStdio = s.transport === "stdio";
+          const targetTxt = isStdio ? [s.command, ...(Array.isArray(s.args) ? s.args : [])].filter(Boolean).join(" ") : s.url;
+          const trBadge = `<span class="b-badge ${isStdio ? 'cat-vision' : 'src-ollama'}">${isStdio ? "stdio" : "HTTP"}</span>`;
+          const stBadge = s.lastOk === true
+            ? `<span class="b-badge fit-fits">${Number(s.toolCount) || 0} ${escapeHtml(t("mcp.toolsWord"))}</span>`
+            : (s.lastOk === false ? `<span class="b-badge fit-slow">${escapeHtml(t("mcp.offline"))}</span>` : "");
+          return `<div class="sys-item-row">
+            <div class="sys-item-head">
+              <div class="sys-item-meta">
+                <input type="checkbox" ${s.enabled ? "checked" : ""} onchange="toggleMcpServerEnabled(${idx}, this.checked)" />
+                <strong>${escapeHtml(s.name)}</strong>
+                ${trBadge}
+                ${stBadge}
+              </div>
+              <div class="sys-item-actions">
+                <button type="button" class="btn-secondary" style="padding:3px 8px;font-size:11px;" onclick="testMcpServer(${idx}, this)">${escapeHtml(t("mcp.testBtn"))}</button>
+                <button type="button" class="btn-secondary" style="padding:3px 8px;font-size:11px;color:#fca5a5;" onclick="removeMcpServer(${idx})">✕</button>
+              </div>
+            </div>
+            <div class="sys-item-sub">${escapeHtml(targetTxt || "")}${s.lastError ? " — " + escapeHtml(s.lastError) : ""}</div>
+          </div>`;
+        }).join("");
+      } catch (e) {}
+    }
+    function onMcpTransportChange(val) {
+      const isStdio = val === "stdio";
+      const hf = document.getElementById("mcp-http-fields");
+      const sf = document.getElementById("mcp-stdio-fields");
+      if (hf) hf.style.display = isStdio ? "none" : "flex";
+      if (sf) sf.style.display = isStdio ? "flex" : "none";
+    }
+    function toggleAddMcpForm() {
+      const box = document.getElementById("mcp-add-box");
+      if (!box) return;
+      const opening = box.classList.toggle("open");
+      if (opening) setTimeout(() => box.scrollIntoView({ behavior: "smooth", block: "nearest" }), 40);
+    }
+    function serializeMcpEntry(s) {
+      return {
+        id: s.id, name: s.name, transport: s.transport || "http",
+        url: s.url || "", command: s.command || "", args: Array.isArray(s.args) ? s.args : [],
+        enabled: !!s.enabled, headers: s.headers || {}, env: s.env || {}
+      };
+    }
+    async function saveMcpServersPayload(servers) {
+      const r = await fetch("/api/mcp/servers", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ servers })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) { showToast(d.error || t("chat.saveFailed"), "error"); return false; }
+      await loadMcpServers();
+      return true;
+    }
+    function parseArgsSimple(raw) {
+      const out = []; const re = /"([^"]*)"|'([^']*)'|(\S+)/g; let m;
+      while ((m = re.exec(String(raw || ""))) !== null) out.push(m[1] ?? m[2] ?? m[3]);
+      return out;
+    }
+    async function addMcpServer() {
+      const transport = (document.getElementById("mcp-transport-select")?.value === "stdio") ? "stdio" : "http";
+      const name = (document.getElementById("mcp-name-input")?.value || "").trim() || "mcp";
+      let entry;
+      if (transport === "stdio") {
+        const command = (document.getElementById("mcp-cmd-input")?.value || "").trim();
+        if (!command) { showToast(t("mcp.invalidCmd"), "warn"); return; }
+        const args = parseArgsSimple(document.getElementById("mcp-args-input")?.value || "");
+        const envRaw = (document.getElementById("mcp-env-input")?.value || "").trim();
+        const env = {};
+        if (envRaw) {
+          envRaw.split(",").forEach(pair => {
+            const eq = pair.indexOf("=");
+            if (eq > 0) env[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+          });
+        }
+        entry = { name, transport: "stdio", command, args, enabled: true, env };
+      } else {
+        const url = (document.getElementById("mcp-url-input")?.value || "").trim();
+        const auth = (document.getElementById("mcp-auth-input")?.value || "").trim();
+        if (!/^https?:\/\//i.test(url)) { showToast(t("mcp.invalidUrl"), "warn"); return; }
+        entry = { name, transport: "http", url, enabled: true, headers: auth ? { Authorization: auth } : {} };
+      }
+      const next = [...mcpServersCache.map(serializeMcpEntry), entry];
+      if (await saveMcpServersPayload(next)) {
+        ["mcp-name-input", "mcp-url-input", "mcp-auth-input", "mcp-cmd-input", "mcp-args-input", "mcp-env-input"].forEach(id => {
+          const el = document.getElementById(id); if (el) el.value = "";
+        });
+        document.getElementById("mcp-add-box")?.classList.remove("open");
+        showToast(t("mcp.saved"), "success", 2200);
+      }
+    }
+    async function toggleMcpServerEnabled(idx, enabled) {
+      const next = mcpServersCache.map((s, i) => ({ ...serializeMcpEntry(s), enabled: (i === idx ? !!enabled : !!s.enabled) }));
+      await saveMcpServersPayload(next);
+    }
+    async function removeMcpServer(idx) {
+      const next = mcpServersCache.filter((_, i) => i !== idx).map(serializeMcpEntry);
+      if (await saveMcpServersPayload(next)) showToast(t("mcp.removed"), "info", 2000);
+    }
+    async function testMcpServer(idx, btn) {
+      const srv = mcpServersCache[idx];
+      if (!srv) return;
+      if (btn) btn.disabled = true;
+      try {
+        const r = await fetch("/api/mcp/test", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: srv.id })
+        });
+        const d = await r.json();
+        if (d.ok) showToast(t("mcp.testOk", { n: d.toolCount || 0, ms: d.ms || 0 }), "success", 3200);
+        else showToast(d.error || t("mcp.offline"), "error", 3800);
+        await loadMcpServers();
+      } catch (e) { showToast(t("chat.errorLabel"), "error"); }
+      finally { if (btn) btn.disabled = false; }
     }
     function cycleAgentPill() {
       if (currentRole === "guest") return;
@@ -4209,7 +4772,7 @@
       allChats.unshift(newChat);
       currentChatId = newChat.id;
       attachedImages = []; attachedFiles = [];
-      renderAttachmentPreviews(); renderChatList(); renderMessages();
+      renderAttachmentPreviews(); renderChatList(); renderMessages(); closeWorkDirPopover(); updateWorkDirPillUI();
       if (saveImmediately) saveChatToDisk(newChat);
       if (window.innerWidth > 820 && !document.querySelector(".modal-overlay.open")) {
         document.getElementById("prompt-input").focus();
@@ -4225,7 +4788,7 @@
       if (!chat) return;
       currentChatId = id;
       if (chat.model && MODEL_CATALOG[chat.model]) selectModel(chat.model, false);
-      renderChatList(); renderMessages(); toggleMobileSidebar(false);
+      renderChatList(); renderMessages(); toggleMobileSidebar(false); closeWorkDirPopover(); updateWorkDirPillUI();
       if (currentRole === "admin") resumeActiveAgentRunIfAny(chat);
     }
 
@@ -4646,19 +5209,22 @@
       return sanitizeSavedHtml(sourcesHtml) + thinkHtml + sanitizeSavedHtml(toolCardsHtml) + (mainText ? safeRenderMarkdown(mainText) : "");
     }
 
-    const ALL_AGENT_TOOLS_RE = "(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot)";
+    const ALL_AGENT_TOOLS_RE = "(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|update_notes|start_background|list_jobs|read_job_log|stop_job|git_status|git_diff|git_checkpoint|index_docs|search_docs|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot|mcp_[a-zA-Z0-9_-]+)";
     let activeAgentRunId = "";
     let activeAgentRunAbort = false;
     let activeAgentRunDetached = false;
 
     function formatToolDisplay(tp) {
       if (!tp) return "";
-      if (tp.command) return tp.command;
+      if (tp.command) return tp.label ? `${tp.label}: ${tp.command}` : tp.command;
+      if (tp.job_id) return tp.job_id;
+      if (tp.op) return [tp.op, tp.message || tp.ref || ""].filter(Boolean).join(" · ");
       if (tp.source && tp.destination) return `${tp.source} -> ${tp.destination}`;
       if (tp.html_path || tp.pdf_path) return `${tp.html_path || ""} -> ${tp.pdf_path || ""}`;
       if (Array.isArray(tp.edits) && tp.path) return `${tp.path} (${tp.edits.length} edits)`;
       if (tp.target && tp.path) return `${tp.path} (patch)`;
       if (tp.pattern && tp.path) return `${tp.path} :: ${tp.pattern}`;
+      if (tp.action === "update_notes" && tp.content) return `(${tp.mode || "replace"}) ${String(tp.content).slice(0, 120)}`;
       return tp.path || tp.name || tp.url || tp.query || tp.action || "";
     }
 
@@ -4678,7 +5244,8 @@
       const shotSrc = ed.imageUrl ? sanitizeUrl(ed.imageUrl) : "";
       const shotHtml = (shotSrc && shotSrc !== "#") ? `<div style="margin-top:6px;"><img src="${escapeHtml(shotSrc)}" alt="screenshot" style="max-width:300px; border-radius:6px; border:1px solid #333; cursor:zoom-in;" /></div>` : "";
       const undoBtnHtml = ed.snapshotId ? `<button type="button" class="agent-undo-btn" data-snapshot-id="${escapeHtml(ed.snapshotId)}" data-chat-id="${escapeHtml(chatId || "default")}">↩ ${escapeHtml(t("chat.undo"))}</button>` : "";
-      return `<div class="agent-exec-card ${modeCls}"><div class="agent-exec-header"><span>${escapeHtml(modeLbl)} · ${escapeHtml(ed.action || "")}</span><span style="display:inline-flex; align-items:center; gap:6px;">${undoBtnHtml}<span style="color:${ed.ok ? '#10b981' : '#f87171'};">${escapeHtml(ed.ok ? t("chat.ok") : t("chat.errorLabel"))}</span></span></div><div class="agent-cmd-box">${escapeHtml(formatToolDisplay(ed.payload))}</div><div class="agent-output-box">${escapeHtml(ed.output || "")}</div>${shotHtml}</div>`;
+      const parBadge = ed.parallel ? ` <span class="b-badge cat-coding" style="font-size:9px;padding:1px 5px;">⚡</span>` : "";
+      return `<div class="agent-exec-card ${modeCls}"><div class="agent-exec-header"><span>${escapeHtml(modeLbl)} · ${escapeHtml(ed.action || "")}${parBadge}</span><span style="display:inline-flex; align-items:center; gap:6px;">${undoBtnHtml}<span style="color:${ed.ok ? '#10b981' : '#f87171'};">${escapeHtml(ed.ok ? t("chat.ok") : t("chat.errorLabel"))}</span></span></div><div class="agent-cmd-box">${escapeHtml(formatToolDisplay(ed.payload))}</div><div class="agent-output-box">${escapeHtml(ed.output || "")}</div>${shotHtml}</div>`;
     }
 
     function abortableSleep(ms, signal) {
@@ -4913,6 +5480,7 @@
             body: JSON.stringify({
               chatId: chat.id, model: currentModel, messages: apiMessages,
               agentMode: agentAutonomy, thinkMode, thinkEnabled,
+              workDir: chat.workDir || "", lockToWorkDir: !!chat.lockToWorkDir,
               userSystemPrompt: userSysPrompt, options: streamOptions, maxSteps: getAgentMaxSteps()
             }),
             signal: abortController.signal
@@ -5215,7 +5783,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.4");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.5");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -5447,8 +6015,31 @@
       let sinceSeq = 0;
       let activeConfirmCard = null;
       let activeConfirmId = "";
+      let liveToolCard = null;
+      let liveToolIdShown = "";
       let netErrStreak = 0;
       let lastLiveThink = "", lastLiveReply = "";
+
+      const clearLiveTool = () => { if (liveToolCard) { liveToolCard.remove(); liveToolCard = null; liveToolIdShown = ""; } };
+      const updateLiveTool = (lt) => {
+        if (!lt || !lt.id) { clearLiveTool(); return; }
+        const elapsed = lt.startedMs ? Math.max(0, Math.round((Date.now() - Number(lt.startedMs)) / 100) / 10).toFixed(1) + "s" : "";
+        if (!liveToolCard || liveToolIdShown !== lt.id) {
+          clearLiveTool();
+          liveToolIdShown = lt.id;
+          liveToolCard = document.createElement("div");
+          liveToolCard.className = "agent-exec-card turbo";
+          liveToolCard.innerHTML = `<div class="agent-exec-header"><span class="live-t-hdr"></span><span class="live-t-el" style="color:var(--accent);"></span></div><div class="agent-cmd-box live-t-cmd"></div><div class="agent-output-box live-t-out"></div>`;
+          toolsSlot.appendChild(liveToolCard);
+        }
+        liveToolCard.querySelector(".live-t-hdr").textContent = `${mode === "turbo" ? t("chat.turbo") : t("chat.agent")} · ${lt.action || "run_powershell"}`;
+        liveToolCard.querySelector(".live-t-el").textContent = elapsed ? `● ${elapsed}` : "●";
+        liveToolCard.querySelector(".live-t-cmd").textContent = lt.command || "";
+        const outEl = liveToolCard.querySelector(".live-t-out");
+        outEl.textContent = lt.output || t("system.loading");
+        outEl.scrollTop = outEl.scrollHeight;
+        scrollChatToBottom(false);
+      };
 
       const renderConfirm = (pc) => {
         if (!pc || !pc.action) return;
@@ -5528,6 +6119,7 @@
           planSlot.innerHTML = renderPlanChecklistHtml(pd.planSteps);
         }
         if (pd.speed) onSpeed(pd.speed);
+        updateLiveTool(pd.liveTool);
 
         for (const ev of (pd.events || [])) {
           const ed = ev.data || {};
@@ -5539,15 +6131,19 @@
           } else if (ev.type === "notice") {
             showToast(ed.message || "", "info", 3200);
           } else if (ev.type === "confirm_request") {
+            clearLiveTool();
             renderConfirm(ed);
           } else if (ev.type === "tool_result") {
+            clearLiveTool();
             if (activeConfirmCard) { activeConfirmCard.remove(); activeConfirmCard = null; activeConfirmId = ""; }
             if (Array.isArray(ed.planSteps) && ed.planSteps.length > 0) planSlot.innerHTML = renderPlanChecklistHtml(ed.planSteps);
             onToolCard(buildAgentToolCardHtml(ed, mode, chatId));
           } else if (ev.type === "error") {
+            clearLiveTool();
             if (activeConfirmCard) activeConfirmCard.remove();
             return { detached: false, status: "error", error: ed.error || "Agent run error" };
           } else if (ev.type === "done") {
+            clearLiveTool();
             if (activeConfirmCard) activeConfirmCard.remove();
             if (ed.speed) onSpeed(ed.speed);
             onDelta(ed.thinking || lastLiveThink, ed.content || lastLiveReply);
@@ -5561,6 +6157,7 @@
           renderConfirm(pd.pendingConfirm);
         }
         if (["done", "cancelled", "error"].includes(pd.status)) {
+          clearLiveTool();
           if (activeConfirmCard) activeConfirmCard.remove();
           stepStatusEl.innerHTML = "";
           return { detached: false, status: pd.status, error: pd.error || "" };
@@ -5737,6 +6334,7 @@
         if (document.getElementById("cmd-palette-modal")?.classList.contains("open")) { closeCommandPalette(); return; }
         if (document.getElementById("model-browser-modal")?.classList.contains("open")) { closeModelBrowserModal(); return; }
         if (document.getElementById("lang-popover")?.classList.contains("open")) { closeLangPopover(); return; }
+        if (document.getElementById("workdir-popover")?.classList.contains("open")) { closeWorkDirPopover(); return; }
         if (popOpen) { closeModelPickerPopover(); return; }
         if (document.getElementById("settings-modal")?.classList.contains("open")) { closeSettingsModal(); return; }
         if (document.getElementById("sidebar")?.classList.contains("open")) { toggleMobileSidebar(false); return; }
@@ -5751,6 +6349,8 @@
     document.addEventListener("click", (e) => {
       const pop = document.getElementById("model-picker-popover"); const trig = document.getElementById("active-model-trigger");
       if (pop && pop.classList.contains("open") && !pop.contains(e.target) && (!trig || !trig.contains(e.target))) closeModelPickerPopover();
+      const wpop = document.getElementById("workdir-popover"); const wtrig = document.getElementById("workdir-pill-btn");
+      if (wpop && wpop.classList.contains("open") && !wpop.contains(e.target) && (!wtrig || !wtrig.contains(e.target))) closeWorkDirPopover();
       const lpop = document.getElementById("lang-popover"); const ltrig = document.getElementById("lang-trigger-btn");
       if (lpop && lpop.classList.contains("open") && !lpop.contains(e.target) && (!ltrig || !ltrig.contains(e.target))) closeLangPopover();
     });

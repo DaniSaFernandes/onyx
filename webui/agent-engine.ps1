@@ -1,7 +1,7 @@
 ﻿# Onyx Agent Engine v2 — Hardened Native Multi-Step Agent Harness (PowerShell 5.1 + Ollama)
 # Implements P0+P1+P2 upgrades inspired by 20 leading open-source agent repos (zero extra dependencies).
 
-# Native .NET bounded stream reader (safe on CLR ThreadPool threads without a PowerShell Runspace!)
+# Native .NET helpers: bounded reader, live tail reader, and Win32 Job Object process supervision
 if (-not ('OnyxBoundedStreamReader' -as [type])) {
     Add-Type -TypeDefinition @"
 using System;
@@ -35,13 +35,160 @@ public static class OnyxBoundedStreamReader {
 "@ -ErrorAction SilentlyContinue
 }
 
+if (-not ('OnyxLiveStreamReader' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+public sealed class OnyxLiveStreamReader {
+    private readonly object _lock = new object();
+    private readonly StringBuilder _sb = new StringBuilder();
+    private readonly int _maxChars;
+    private bool _truncated = false;
+    public Task<string> Task { get; private set; }
+    public int Length { get { lock (_lock) { return _sb.Length; } } }
+    public OnyxLiveStreamReader(StreamReader reader, int maxChars) {
+        _maxChars = maxChars;
+        Task = System.Threading.Tasks.Task.Run(() => {
+            var buf = new char[4096];
+            try {
+                while (true) {
+                    int n = reader.Read(buf, 0, buf.Length);
+                    if (n <= 0) break;
+                    lock (_lock) {
+                        if (_sb.Length < _maxChars) {
+                            int take = Math.Min(n, _maxChars - _sb.Length);
+                            _sb.Append(buf, 0, take);
+                            if (take < n) _truncated = true;
+                        } else {
+                            _truncated = true;
+                        }
+                    }
+                }
+            } catch {}
+            lock (_lock) {
+                if (_truncated) _sb.Append("\n...[Output capped at " + _maxChars + " chars to protect memory]...");
+                return _sb.ToString();
+            }
+        });
+    }
+    public string SnapshotTail(int maxTailChars) {
+        lock (_lock) {
+            if (_sb.Length == 0) return "";
+            if (_sb.Length <= maxTailChars) return _sb.ToString();
+            return "...\n" + _sb.ToString(_sb.Length - maxTailChars, maxTailChars);
+        }
+    }
+}
+"@ -ErrorAction SilentlyContinue
+}
+
+if (-not ('OnyxWinJobObject' -as [type])) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public sealed class OnyxWinJobObject : IDisposable {
+    private IntPtr _handle = IntPtr.Zero;
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const uint JOB_OBJECT_LIMIT_JOB_MEMORY = 0x0200;
+    const int JobObjectExtendedLimitInformation = 9;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+    public bool IsValid { get { return _handle != IntPtr.Zero; } }
+    public bool MemoryLimitApplied { get; private set; }
+    public OnyxWinJobObject(ulong jobMemoryLimitBytes) {
+        _handle = CreateJobObject(IntPtr.Zero, null);
+        if (_handle == IntPtr.Zero) return;
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (jobMemoryLimitBytes > 0) {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = new UIntPtr(jobMemoryLimitBytes);
+            MemoryLimitApplied = true;
+        }
+        uint len = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len)) {
+            if (MemoryLimitApplied) {
+                info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                MemoryLimitApplied = false;
+                SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len);
+            }
+        }
+    }
+    public bool AssignProcess(Process proc) {
+        if (_handle == IntPtr.Zero || proc == null) return false;
+        try { return AssignProcessToJobObject(_handle, proc.Handle); } catch { return false; }
+    }
+    public void Terminate(uint exitCode) {
+        if (_handle != IntPtr.Zero) { try { TerminateJobObject(_handle, exitCode); } catch {} }
+    }
+    public void TerminateAndDispose() {
+        Terminate(1);
+        Dispose();
+    }
+    public void Dispose() {
+        if (_handle != IntPtr.Zero) {
+            try { CloseHandle(_handle); } catch {}
+            _handle = IntPtr.Zero;
+        }
+    }
+}
+"@ -ErrorAction SilentlyContinue
+}
+
 $global:ReadOnlyAgentTools = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-foreach ($rt in @("list_dir", "read_file", "grep_search", "glob_files", "web_search", "fetch_webpage", "load_skill", "update_plan", "screenshot")) {
+foreach ($rt in @("list_dir", "read_file", "grep_search", "glob_files", "web_search", "fetch_webpage", "load_skill", "update_plan", "update_notes", "list_jobs", "read_job_log", "git_status", "git_diff", "index_docs", "search_docs", "screenshot")) {
     [void]$global:ReadOnlyAgentTools.Add($rt)
 }
 
+$global:ParallelSafeReadTools = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+foreach ($pt in @("list_dir", "read_file", "grep_search", "glob_files", "web_search", "fetch_webpage", "load_skill", "list_jobs", "read_job_log", "git_status", "git_diff", "search_docs")) {
+    [void]$global:ParallelSafeReadTools.Add($pt)
+}
+
 $global:MutatingAgentTools = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-foreach ($mt in @("write_file", "patch_file", "multi_edit", "append_to_file", "move_file", "delete_file", "undo_last_edit")) {
+foreach ($mt in @("write_file", "patch_file", "multi_edit", "append_to_file", "move_file", "delete_file", "undo_last_edit", "start_background", "stop_job", "git_checkpoint")) {
     [void]$global:MutatingAgentTools.Add($mt)
 }
 
@@ -71,6 +218,7 @@ CORE EXECUTION RULES:
    - Do NOT assume POSIX commands (head, tail, grep, rm -rf). Use Select-Object, Select-String, Remove-Item -Recurse -Force.
    - PS 5.1 alias traps: use where.exe (NOT where), curl.exe (NOT curl), and Invoke-WebRequest -UseBasicParsing.
    - Always use full Windows paths (or `$PSScriptRoot` inside scripts) — run_powershell starts in Working Directory unless session_id is passed.
+   - Paths containing '[' or ']' are treated as wildcards in PS 5.1: ALWAYS use -LiteralPath (NOT -Path / -FilePath) with Out-File, Set-Content, Get-Content, Test-Path, Set-Location, Remove-Item (or use [IO.File]::WriteAllText).
    - You are already inside PowerShell 5.1 — run cmdlets directly instead of wrapping them in nested powershell -Command "..." (which strips $_).
    - For large apps/reports, write a clean skeleton first, then add sections via patch_file / multi_edit / append_to_file.
 4. VERIFICATION IRON LAW:
@@ -78,8 +226,11 @@ CORE EXECUTION RULES:
    - Remember: powershell.exe -File can return EXITCODE=0 even when STDERR has errors — always read [STDERR] before claiming success.
    - If write_file / patch_file / multi_edit returns [SYNTAX ERROR], fix it immediately before continuing.
    - Never fabricate file contents, tool output, or URLs.
-5. PLANNING & PIVOTING:
+5. PLANNING, NOTES & PIVOTING:
    - For multi-step tasks (3+ steps), maintain a short checklist with update_plan and mark steps done as you finish them.
+   - For long tasks (10+ steps), save key facts, file paths, ports, and decisions with update_notes so they survive context compaction.
+   - Use start_background / read_job_log / stop_job for dev servers or long-running processes instead of blocking run_powershell.
+   - When inside a git repo, prefer git_status / git_diff / git_checkpoint (save before risky refactors).
    - If an approach fails twice with the same error, step back, re-read the output, and change strategy (e.g. broaden a failed web_search query, read surrounding lines before patching, or undo_last_edit to recover cleanly).
 "@
 
@@ -97,6 +248,16 @@ $global:AgentToolsSchemaV2 = @(
     @{ type = "function"; function = @{ name = "undo_last_edit"; description = "Revert the latest file edit (or a specific snapshot_id) made during this chat session."; parameters = @{ type = "object"; properties = @{ snapshot_id = @{ type = "string"; description = "Optional snapshotId to revert; omit to undo the latest snapshot in this chat" } } } } },
     @{ type = "function"; function = @{ name = "run_powershell"; description = "Execute a Windows PowerShell 5.1 command or script. Supports optional session_id to persist working directory across calls, and reset=true to reset it."; parameters = @{ type = "object"; required = @("command"); properties = @{ command = @{ type = "string"; description = "Valid Windows PowerShell 5.1 command" }; timeout_sec = @{ type = "integer"; description = "Timeout in seconds (default 60, max 120)" }; session_id = @{ type = "string"; description = "Optional shell session ID to keep cwd across commands" }; reset = @{ type = "boolean"; description = "Reset the saved shell session cwd before running" } } } } },
     @{ type = "function"; function = @{ name = "update_plan"; description = "Create or update a concise task checklist shown live to the user."; parameters = @{ type = "object"; required = @("steps"); properties = @{ steps = @{ type = "array"; items = @{ type = "object"; required = @("title", "status"); properties = @{ title = @{ type = "string" }; status = @{ type = "string"; description = "pending | in_progress | done | failed" } } } } } } } },
+    @{ type = "function"; function = @{ name = "update_notes"; description = "Save or append concise pinned task notes for this chat (max 2000 chars). Notes stay pinned in the system prompt and survive context compaction."; parameters = @{ type = "object"; required = @("content"); properties = @{ content = @{ type = "string"; description = "Concise markdown notes (goals, paths, ports, decisions, test results)" }; mode = @{ type = "string"; description = "replace (default) | append" } } } } },
+    @{ type = "function"; function = @{ name = "start_background"; description = "Start a long-running command (e.g. dev server) detached in the background with stdout/stderr log capture. Max 5 concurrent jobs."; parameters = @{ type = "object"; required = @("command"); properties = @{ command = @{ type = "string"; description = "PowerShell 5.1 command to run in background" }; label = @{ type = "string"; description = "Short friendly label (e.g. 'http server 8099')" }; cwd = @{ type = "string"; description = "Optional working directory" } } } } },
+    @{ type = "function"; function = @{ name = "list_jobs"; description = "List tracked background shell jobs started in Onyx with PID, status, and log sizes."; parameters = @{ type = "object"; properties = @{} } } },
+    @{ type = "function"; function = @{ name = "read_job_log"; description = "Read the latest stdout/stderr lines from a tracked background job."; parameters = @{ type = "object"; required = @("job_id"); properties = @{ job_id = @{ type = "string"; description = "Job ID returned by start_background" }; tail_lines = @{ type = "integer"; description = "Lines to read from end (default 60, max 200)" } } } } },
+    @{ type = "function"; function = @{ name = "stop_job"; description = "Stop a tracked background shell job and terminate its process tree cleanly."; parameters = @{ type = "object"; required = @("job_id"); properties = @{ job_id = @{ type = "string"; description = "Job ID to terminate" } } } } },
+    @{ type = "function"; function = @{ name = "git_status"; description = "Show branch and short git status inside the working folder (or specified repo path)."; parameters = @{ type = "object"; properties = @{ path = @{ type = "string"; description = "Optional repo directory" } } } } },
+    @{ type = "function"; function = @{ name = "git_diff"; description = "Show git diff summary and patch inside the working folder (or specified repo path)."; parameters = @{ type = "object"; properties = @{ path = @{ type = "string"; description = "Optional repo directory" }; staged = @{ type = "boolean"; description = "Show staged changes (--cached)" }; file = @{ type = "string"; description = "Optional specific file path" } } } } },
+    @{ type = "function"; function = @{ name = "git_checkpoint"; description = "Create, list, or restore non-destructive Onyx git checkpoints (refs/onyx-checkpoints/*) without touching branches or stashes."; parameters = @{ type = "object"; required = @("op"); properties = @{ op = @{ type = "string"; description = "save | list | restore" }; message = @{ type = "string"; description = "Checkpoint label (for save)" }; ref = @{ type = "string"; description = "Checkpoint ref or short SHA (for restore)" }; path = @{ type = "string"; description = "Optional repo directory" } } } } },
+    @{ type = "function"; function = @{ name = "index_docs"; description = "Build or refresh a lightweight local search index for text/code/markdown files in a folder (uses Ollama embeddings if installed, else BM25 lexical fallback)."; parameters = @{ type = "object"; properties = @{ path = @{ type = "string"; description = "Folder to index (defaults to working folder)" }; force = @{ type = "boolean"; description = "Rebuild index even if files unchanged" }; model = @{ type = "string"; description = "Optional Ollama embedding model name" } } } } },
+    @{ type = "function"; function = @{ name = "search_docs"; description = "Search indexed docs/code chunks in a folder by meaning (Ollama hybrid embeddings when available) and keywords (BM25 fallback). Auto-indexes on first search."; parameters = @{ type = "object"; required = @("query"); properties = @{ query = @{ type = "string"; description = "Search query or question" }; path = @{ type = "string"; description = "Folder to search (defaults to working folder)" }; top_k = @{ type = "integer"; description = "Max chunks to return (default 5, max 10)" } } } } },
     @{ type = "function"; function = @{ name = "load_skill"; description = "Load a built-in Onyx workflow guide (Markdown) on demand for specialized tasks."; parameters = @{ type = "object"; required = @("name"); properties = @{ name = @{ type = "string"; description = "Skill name without .md (e.g. powershell-windows, web-app-builder, pdf-reports, debugging-workflow)" } } } } },
     @{ type = "function"; function = @{ name = "export_pdf"; description = "Convert a styled HTML file into a PDF using headless Chromium (Edge/Chrome)."; parameters = @{ type = "object"; required = @("html_path", "pdf_path"); properties = @{ html_path = @{ type = "string" }; pdf_path = @{ type = "string" } } } } },
     @{ type = "function"; function = @{ name = "web_search"; description = "Search the web in real time and return clean snippets and source URLs."; parameters = @{ type = "object"; required = @("query"); properties = @{ query = @{ type = "string" } } } } },
@@ -223,9 +384,1354 @@ function global:Invoke-LoadSkill {
     return @{ ok = $true; output = "[SKILL: $clean]`n$text" }
 }
 
+function global:Resolve-SafeChatKey {
+    param([string]$ChatId = "default")
+    $safe = ($ChatId -replace '[^a-zA-Z0-9_-]', '_')
+    if (-not $safe -or $safe -match '^[._]+$') { $safe = "default" }
+    if ($safe.Length -gt 80) { $safe = $safe.Substring(0, 80) }
+    return $safe
+}
+
+function global:Resolve-AgentToolPath {
+    param([string]$RawPath, [string]$BaseDir = "")
+    if ([string]::IsNullOrWhiteSpace($RawPath)) { return "" }
+    $p = $RawPath.Trim()
+    if ($p -eq "~" -or $p.StartsWith("~\") -or $p.StartsWith("~/")) {
+        $homeDir = [Environment]::GetFolderPath("UserProfile")
+        $p = if ($p.Length -le 2) { $homeDir } else { Join-Path $homeDir $p.Substring(2) }
+    }
+    if (-not [System.IO.Path]::IsPathRooted($p) -and $BaseDir) {
+        $p = Join-Path $BaseDir $p
+    }
+    try { return [System.IO.Path]::GetFullPath($p) } catch { return $p }
+}
+
+function global:Test-PathWithinWorkDir {
+    param([string]$TargetPath, [string]$WorkDir)
+    if ([string]::IsNullOrWhiteSpace($WorkDir) -or [string]::IsNullOrWhiteSpace($TargetPath)) { return $true }
+    try {
+        $rootFull = [System.IO.Path]::GetFullPath($WorkDir).TrimEnd('\', '/')
+        $tgtFull = [System.IO.Path]::GetFullPath($TargetPath).TrimEnd('\', '/')
+        if ($tgtFull.Equals($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) { return $true }
+        return $tgtFull.StartsWith(($rootFull + '\'), [System.StringComparison]::OrdinalIgnoreCase)
+    } catch { return $false }
+}
+
+function global:Get-ProjectInstructionsBlock {
+    param([string]$WorkDir)
+    if ([string]::IsNullOrWhiteSpace($WorkDir) -or -not (Test-Path -LiteralPath $WorkDir -PathType Container)) { return "" }
+    $candidates = @("ONYX.md", "AGENTS.md", ".onyx\rules.md")
+    $parts = New-Object System.Collections.Generic.List[string]
+    $budget = 2500
+    foreach ($rel in $candidates) {
+        if ($budget -le 200) { break }
+        $fp = Join-Path $WorkDir $rel
+        if (Test-Path -LiteralPath $fp -PathType Leaf) {
+            try {
+                $raw = [System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8).Trim()
+                if (-not $raw) { continue }
+                if ($raw.Length -gt $budget) { $raw = $raw.Substring(0, $budget) + "`n...[truncated]" }
+                $parts.Add("[$rel]`n$raw")
+                $budget -= ($raw.Length + 20)
+            } catch {}
+        }
+    }
+    if ($parts.Count -eq 0) { return "" }
+    return "PROJECT INSTRUCTIONS:`n" + ($parts -join "`n`n")
+}
+
+function global:Get-CompactRepoMap {
+    param($State, [string]$WorkDir, [int]$MaxFiles = 60, [int]$MaxDepth = 3, [int]$MaxChars = 1800)
+    if ([string]::IsNullOrWhiteSpace($WorkDir) -or -not (Test-Path -LiteralPath $WorkDir -PathType Container)) { return "" }
+    try {
+        $normRoot = [System.IO.Path]::GetFullPath($WorkDir).TrimEnd('\', '/')
+        if ($normRoot -match '^[A-Za-z]:$') { return "" }
+        $desktopDir = [Environment]::GetFolderPath("Desktop").TrimEnd('\', '/')
+        $userDir = [Environment]::GetFolderPath("UserProfile").TrimEnd('\', '/')
+        $isBroadRoot = $normRoot.Equals($desktopDir, [System.StringComparison]::OrdinalIgnoreCase) -or $normRoot.Equals($userDir, [System.StringComparison]::OrdinalIgnoreCase)
+        $effDepth = if ($isBroadRoot) { 1 } else { $MaxDepth }
+        $effMaxFiles = if ($isBroadRoot) { 25 } else { $MaxFiles }
+
+        $rootItem = Get-Item -LiteralPath $normRoot -ErrorAction SilentlyContinue
+        $mtimeKey = if ($rootItem) { $rootItem.LastWriteTimeUtc.Ticks } else { 0 }
+        $cacheKey = $normRoot.ToLowerInvariant()
+        if ($State -and $State.RepoMapCache -and $State.RepoMapCache.ContainsKey($cacheKey)) {
+            $ce = $State.RepoMapCache[$cacheKey]
+            if ($ce -and $ce.Mtime -eq $mtimeKey -and ([DateTime]::UtcNow - $ce.At).TotalSeconds -lt 30) {
+                return [string]$ce.Map
+            }
+        }
+
+        $skipDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($sd in @(".git", "node_modules", "bin", "obj", "__pycache__", ".venv", "venv", "data", "dist", "build", "target", ".next", ".vs", "vendor")) {
+            [void]$skipDirs.Add($sd)
+        }
+        $codeExts = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($ce in @(".ps1", ".psm1", ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".cs", ".go", ".rs", ".java")) {
+            [void]$codeExts.Add($ce)
+        }
+
+        $queue = New-Object System.Collections.Queue
+        $queue.Enqueue(@{ Dir = $normRoot; Depth = 0 })
+        $relFiles = New-Object System.Collections.Generic.List[string]
+        $codeTargets = New-Object System.Collections.Generic.List[object]
+
+        while ($queue.Count -gt 0 -and $relFiles.Count -lt $effMaxFiles) {
+            $cur = $queue.Dequeue()
+            $entries = @(Get-ChildItem -LiteralPath $cur.Dir -Force -ErrorAction SilentlyContinue | Sort-Object @{Expression={-not $_.PSIsContainer}}, Name)
+            foreach ($en in $entries) {
+                if ($relFiles.Count -ge $effMaxFiles) { break }
+                if ($en.PSIsContainer) {
+                    if ($cur.Depth -lt $effDepth -and (-not $skipDirs.Contains($en.Name))) {
+                        $queue.Enqueue(@{ Dir = $en.FullName; Depth = ($cur.Depth + 1) })
+                    }
+                } else {
+                    $rel = $en.FullName.Substring($normRoot.Length).TrimStart('\', '/')
+                    $relFiles.Add($rel)
+                    if ((-not $isBroadRoot) -and $codeTargets.Count -lt 25 -and $codeExts.Contains($en.Extension) -and $en.Length -le 262144) {
+                        $codeTargets.Add(@{ Rel = $rel; Full = $en.FullName })
+                    }
+                }
+            }
+        }
+        if ($relFiles.Count -eq 0) { return "" }
+
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append("REPO MAP ($normRoot):")
+        foreach ($rf in $relFiles) {
+            $line = "`n- $rf"
+            if (($sb.Length + $line.Length) -gt [int]($MaxChars * 0.55)) { [void]$sb.Append("`n- ... (more files)"); break }
+            [void]$sb.Append($line)
+        }
+        $symRx = [regex]'(?m)^[ \t]*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function(?:\s+global:|\s+script:)?\s+[\w.:$-]+|class\s+\w+|def\s+\w+|func\s+(?:\([^)]*\)\s*)?\w+|pub\s+(?:async\s+)?fn\s+\w+|const\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)'
+        $sigLines = New-Object System.Collections.Generic.List[string]
+        foreach ($ct in $codeTargets) {
+            if ($sb.Length -ge ($MaxChars - 80)) { break }
+            try {
+                $sr = New-Object System.IO.StreamReader($ct.Full, [System.Text.Encoding]::UTF8, $true)
+                $headSb = New-Object System.Text.StringBuilder
+                try {
+                    for ($li = 0; $li -lt 200; $li++) {
+                        $hl = $sr.ReadLine(); if ($null -eq $hl) { break }
+                        [void]$headSb.AppendLine($hl)
+                    }
+                } finally { $sr.Close(); $sr.Dispose() }
+                $found = @($symRx.Matches($headSb.ToString()) | ForEach-Object { ($_.Value -replace '\s+', ' ').Trim() } | Select-Object -Unique | Select-Object -First 6)
+                if ($found.Count -gt 0) {
+                    $sigLine = "`n  $($ct.Rel): " + ($found -join ", ")
+                    if ($sigLine.Length -gt 200) { $sigLine = $sigLine.Substring(0, 197) + "..." }
+                    if (($sb.Length + $sigLine.Length) -le $MaxChars) { [void]$sb.Append($sigLine) }
+                }
+            } catch {}
+        }
+        $mapStr = $sb.ToString()
+        if ($State -and $State.RepoMapCache) {
+            $State.RepoMapCache[$cacheKey] = @{ Map = $mapStr; Mtime = $mtimeKey; At = [DateTime]::UtcNow }
+        }
+        return $mapStr
+    } catch { return "" }
+}
+
+function global:Get-AgentNotesText {
+    param($State, [string]$ChatId = "default")
+    if (-not $State -or -not $State.AgentNotesDir) { return "" }
+    $safe = Resolve-SafeChatKey -ChatId $ChatId
+    $fp = Join-Path $State.AgentNotesDir "$safe.md"
+    $lk = if ($State.AgentNotesLock) { $State.AgentNotesLock } else { $State.SnapshotsLock }
+    if ($lk) { [System.Threading.Monitor]::Enter($lk) }
+    try {
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { return "" }
+        return ([System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)).Trim()
+    } catch { return "" } finally { if ($lk) { [System.Threading.Monitor]::Exit($lk) } }
+}
+
+function global:Save-AgentNotesText {
+    param($State, [string]$ChatId = "default", [string]$Content, [string]$Mode = "replace")
+    if (-not $State -or -not $State.AgentNotesDir) { return @{ ok = $false; output = "Notes storage unavailable." } }
+    $safe = Resolve-SafeChatKey -ChatId $ChatId
+    $fp = Join-Path $State.AgentNotesDir "$safe.md"
+    $lk = if ($State.AgentNotesLock) { $State.AgentNotesLock } else { $State.SnapshotsLock }
+    if ($lk) { [System.Threading.Monitor]::Enter($lk) }
+    try {
+        if (-not (Test-Path -LiteralPath $State.AgentNotesDir)) { New-Item -ItemType Directory -Path $State.AgentNotesDir -Force | Out-Null }
+        $newTxt = if ($Mode -eq "append" -and (Test-Path -LiteralPath $fp -PathType Leaf)) {
+            $prev = ([System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)).Trim()
+            if ($prev) { "$prev`n$Content" } else { [string]$Content }
+        } else { [string]$Content }
+        $newTxt = $newTxt.Trim()
+        $trimmed = $false
+        if ($newTxt.Length -gt 2000) { $newTxt = $newTxt.Substring(0, 2000); $trimmed = $true }
+        $enc = New-Object System.Text.UTF8Encoding($false)
+        $tmp = "$fp.tmp.$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+        [System.IO.File]::WriteAllText($tmp, $newTxt, $enc)
+        Move-Item -LiteralPath $tmp -Destination $fp -Force
+        $note = if ($trimmed) { " (capped at 2000 chars)" } else { "" }
+        return @{ ok = $true; chars = $newTxt.Length; output = "Pinned notes saved ($($newTxt.Length)/2000 chars)$note. These stay pinned across context compaction." }
+    } catch { return @{ ok = $false; output = "Failed to save notes: $($_.Exception.Message)" } }
+    finally { if ($lk) { [System.Threading.Monitor]::Exit($lk) } }
+}
+
+function global:Remove-AgentNotesFile {
+    param($State, [string]$ChatId = "default")
+    if (-not $State -or -not $State.AgentNotesDir -or [string]::IsNullOrWhiteSpace($ChatId)) { return }
+    $safe = Resolve-SafeChatKey -ChatId $ChatId
+    $fp = Join-Path $State.AgentNotesDir "$safe.md"
+    $lk = if ($State.AgentNotesLock) { $State.AgentNotesLock } else { $State.SnapshotsLock }
+    if ($lk) { [System.Threading.Monitor]::Enter($lk) }
+    try { if (Test-Path -LiteralPath $fp -PathType Leaf) { Remove-Item -LiteralPath $fp -Force -ErrorAction SilentlyContinue } }
+    catch {} finally { if ($lk) { [System.Threading.Monitor]::Exit($lk) } }
+}
+
+# ==============================================================================
+# TRACKED BACKGROUND SHELL JOBS (MAX 5 CONCURRENT, ZERO PIPE DEADLOCK)
+# ==============================================================================
+function global:Read-LogTailShared {
+    param([string]$FilePath, [int]$TailLines = 60, [int]$MaxBytes = 16384)
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return "" }
+    try {
+        $fs = [System.IO.File]::Open($FilePath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            if ($fs.Length -eq 0) { return "" }
+            $start = [Math]::Max(0L, $fs.Length - $MaxBytes)
+            $fs.Seek($start, [System.IO.SeekOrigin]::Begin) | Out-Null
+            $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+            $txt = $sr.ReadToEnd()
+            if ($start -gt 0) {
+                $nl = $txt.IndexOf("`n")
+                if ($nl -ge 0 -and $nl -lt ($txt.Length - 1)) { $txt = $txt.Substring($nl + 1) }
+            }
+            $lines = ($txt -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
+            if ($lines.Length -gt $TailLines) { $lines = $lines[($lines.Length - $TailLines)..($lines.Length - 1)] }
+            return ($lines -join "`n").TrimEnd()
+        } finally { $fs.Dispose() }
+    } catch { return "(unable to read log: $($_.Exception.Message))" }
+}
+
+function global:Start-BackgroundAgentJob {
+    param($State, [string]$Command, [string]$Label = "", [string]$WorkDir = "", [string]$ChatId = "default")
+    if ([string]::IsNullOrWhiteSpace($Command)) { return @{ ok = $false; validationError = $true; output = "Missing 'command' parameter." } }
+    $policyBlock = Test-DangerousAgentCommand -State $State -CommandText $Command
+    if ($policyBlock) { return @{ ok = $false; output = $policyBlock } }
+    if (-not $State -or -not $State.BgJobsDir) { return @{ ok = $false; output = "Background job storage unavailable." } }
+
+    $cwd = if ($WorkDir -and (Test-Path -LiteralPath $WorkDir -PathType Container)) { $WorkDir }
+           elseif ($State.RootDir -and (Test-Path -LiteralPath $State.RootDir -PathType Container)) { $State.RootDir }
+           else { [Environment]::GetFolderPath("Desktop") }
+
+    $lk = $State.BgJobsLock
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        $running = 0
+        foreach ($jk in @($State.BgJobs.Keys)) {
+            $jv = $State.BgJobs[$jk]
+            if ($jv -and (-not $jv.Stopped)) {
+                $alive = $false
+                try { if ($jv.Process -and (-not $jv.Process.HasExited)) { $alive = $true } } catch {}
+                if ($alive) { $running++ }
+                else { $jv.Stopped = $true; if ($jv.Process) { try { $jv.ExitCode = $jv.Process.ExitCode } catch {} } }
+            }
+        }
+        if ($running -ge 5) {
+            return @{ ok = $false; output = "Maximum concurrent background jobs reached (5/5). Stop an existing job with stop_job first." }
+        }
+    } finally { [System.Threading.Monitor]::Exit($lk) }
+
+    $jobId = "job_" + [DateTime]::UtcNow.ToString("yyyyMMddHHmmss") + "_" + [guid]::NewGuid().ToString("N").Substring(0, 6)
+    if (-not (Test-Path -LiteralPath $State.BgJobsDir)) { New-Item -ItemType Directory -Path $State.BgJobsDir -Force | Out-Null }
+    $outFile = Join-Path $State.BgJobsDir "$jobId.out.log"
+    $errFile = Join-Path $State.BgJobsDir "$jobId.err.log"
+    $metaFile = Join-Path $State.BgJobsDir "$jobId.json"
+    $utf8Boot = "[Console]::InputEncoding = [Text.UTF8Encoding]::new(`$false); [Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); `$OutputEncoding = [Console]::OutputEncoding; `$ProgressPreference = 'SilentlyContinue'; `$env:PYTHONUNBUFFERED='1';"
+    $encCmd = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes("$utf8Boot`n$Command"))
+    try {
+        $proc = Start-Process -FilePath "powershell.exe" `
+            -ArgumentList @("-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", $encCmd) `
+            -WorkingDirectory $cwd -RedirectStandardOutput $outFile -RedirectStandardError $errFile `
+            -WindowStyle Hidden -PassThru
+        $jobObj = $null
+        if ('OnyxWinJobObject' -as [type]) {
+            try {
+                $jobObj = [OnyxWinJobObject]::new([uint64]0)
+                [void]$jobObj.AssignProcess($proc)
+            } catch { $jobObj = $null }
+        }
+        Start-Sleep -Milliseconds 180
+        $lbl = if ($Label) { $Label.Trim() } else { ($Command -replace '\s+', ' ').Trim() }
+        if ($lbl.Length -gt 64) { $lbl = $lbl.Substring(0, 64) + "..." }
+        $job = [hashtable]::Synchronized(@{
+            Id = $jobId; Label = $lbl; ChatId = (Resolve-SafeChatKey -ChatId $ChatId)
+            Command = $Command; Cwd = $cwd; Pid = $proc.Id; Process = $proc; JobObject = $jobObj
+            OutFile = $outFile; ErrFile = $errFile; MetaFile = $metaFile
+            StartedUtc = [DateTime]::UtcNow; Stopped = $proc.HasExited
+            ExitCode = $(if ($proc.HasExited) { try { $proc.ExitCode } catch { -1 } } else { $null })
+        })
+        [System.Threading.Monitor]::Enter($lk)
+        try {
+            $State.BgJobs[$jobId] = $job
+            $meta = @{ id = $jobId; label = $lbl; chatId = $job.ChatId; pid = $proc.Id; cwd = $cwd; startedUtc = $job.StartedUtc.ToString("o"); command = $Command }
+            [System.IO.File]::WriteAllText($metaFile, ($meta | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        } finally { [System.Threading.Monitor]::Exit($lk) }
+
+        if ($proc.HasExited) {
+            if ($jobObj) { try { $jobObj.TerminateAndDispose() } catch {} $job.JobObject = $null }
+            $tail = Read-LogTailShared -FilePath $outFile -TailLines 20
+            $errTail = Read-LogTailShared -FilePath $errFile -TailLines 20
+            if ($errTail -and (Get-Command Format-StderrText -ErrorAction SilentlyContinue)) { $errTail = Format-StderrText -ErrText $errTail }
+            return @{ ok = ($job.ExitCode -eq 0); jobId = $jobId; pid = $proc.Id; status = "exited"; output = "Background job $jobId exited immediately (EXITCODE=$($job.ExitCode)).`n$tail`n$errTail".Trim() }
+        }
+        return @{ ok = $true; jobId = $jobId; pid = $proc.Id; status = "running"; output = "Started background job $jobId (PID=$($proc.Id), label='$lbl', cwd='$cwd'). Use read_job_log to inspect output or stop_job to stop it." }
+    } catch {
+        return @{ ok = $false; output = "Failed to start background job: $($_.Exception.Message)" }
+    }
+}
+
+function global:Get-BackgroundAgentJobsList {
+    param($State)
+    $list = @()
+    if (-not $State -or -not $State.BgJobs) { return @() }
+    $lk = $State.BgJobsLock
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        foreach ($jk in @($State.BgJobs.Keys)) {
+            $jv = $State.BgJobs[$jk]
+            if (-not $jv) { continue }
+            $alive = $false
+            if (-not $jv.Stopped) {
+                try { if ($jv.Process -and (-not $jv.Process.HasExited)) { $alive = $true } } catch {}
+                if (-not $alive) { $jv.Stopped = $true; try { $jv.ExitCode = $jv.Process.ExitCode } catch {} }
+            }
+            $outSz = if (Test-Path -LiteralPath $jv.OutFile -PathType Leaf) { (Get-Item -LiteralPath $jv.OutFile).Length } else { 0 }
+            $errSz = if (Test-Path -LiteralPath $jv.ErrFile -PathType Leaf) { (Get-Item -LiteralPath $jv.ErrFile).Length } else { 0 }
+            $list += @{
+                id = [string]$jv.Id; label = [string]$jv.Label; pid = [int]$jv.Pid
+                chatId = [string]$jv.ChatId; cwd = [string]$jv.Cwd
+                status = $(if ($alive) { "running" } elseif ($jv.UserStopped) { "stopped" } else { "exited" })
+                exitCode = $jv.ExitCode
+                uptimeSec = [int][Math]::Max(0, ([DateTime]::UtcNow - $jv.StartedUtc).TotalSeconds)
+                logBytes = ($outSz + $errSz)
+                startedUtc = $jv.StartedUtc.ToString("o")
+            }
+        }
+    } finally { [System.Threading.Monitor]::Exit($lk) }
+    return @($list | Sort-Object { $_.startedUtc } -Descending)
+}
+
+function global:Read-BackgroundAgentJobLog {
+    param($State, [string]$JobId, [int]$TailLines = 60)
+    $id = ($JobId -replace '[^a-zA-Z0-9_-]', '').Trim()
+    if (-not $id) { return @{ ok = $false; validationError = $true; output = "Missing 'job_id' parameter." } }
+    $jv = $null
+    $lk = $State.BgJobsLock
+    [System.Threading.Monitor]::Enter($lk)
+    try { if ($State.BgJobs.ContainsKey($id)) { $jv = $State.BgJobs[$id] } }
+    finally { [System.Threading.Monitor]::Exit($lk) }
+    if (-not $jv) { return @{ ok = $false; output = "Background job not found: $id" } }
+    $cap = [Math]::Max(5, [Math]::Min(200, $TailLines))
+    $alive = $false
+    if (-not $jv.Stopped) {
+        try { if ($jv.Process -and (-not $jv.Process.HasExited)) { $alive = $true } } catch {}
+        if (-not $alive) { $jv.Stopped = $true; try { $jv.ExitCode = $jv.Process.ExitCode } catch {} }
+    }
+    $outTxt = Read-LogTailShared -FilePath $jv.OutFile -TailLines $cap
+    $errTxt = Read-LogTailShared -FilePath $jv.ErrFile -TailLines $cap
+    if ($errTxt -and (Get-Command Format-StderrText -ErrorAction SilentlyContinue)) { $errTxt = Format-StderrText -ErrText $errTxt }
+    $stStr = if ($alive) { "running (PID=$($jv.Pid))" } elseif ($jv.UserStopped) { "stopped" } else { "exited (EXITCODE=$($jv.ExitCode))" }
+    $body = "Job $id [$($jv.Label)] — $stStr"
+    if ($outTxt) { $body += "`n[STDOUT]:`n$outTxt" }
+    if ($errTxt) { $body += "`n[STDERR]:`n" + (Compress-RepeatedStderrBlocks -Text $errTxt) }
+    if (-not $outTxt -and -not $errTxt) { $body += "`n(no log output yet)" }
+    return @{ ok = $true; status = $(if ($alive) { "running" } else { "exited" }); output = $body }
+}
+
+function global:Stop-BackgroundAgentJob {
+    param($State, [string]$JobId)
+    $id = ($JobId -replace '[^a-zA-Z0-9_-]', '').Trim()
+    if (-not $id) { return @{ ok = $false; validationError = $true; output = "Missing 'job_id' parameter." } }
+    $jv = $null
+    $lk = $State.BgJobsLock
+    [System.Threading.Monitor]::Enter($lk)
+    try { if ($State.BgJobs.ContainsKey($id)) { $jv = $State.BgJobs[$id] } }
+    finally { [System.Threading.Monitor]::Exit($lk) }
+    if (-not $jv) { return @{ ok = $false; output = "Background job not found: $id" } }
+    try {
+        $jv.UserStopped = $true
+        $jv.Stopped = $true
+        if ($jv.JobObject) { try { $jv.JobObject.TerminateAndDispose() } catch {} $jv.JobObject = $null }
+        if ($jv.Process -and (-not $jv.Process.HasExited)) {
+            Stop-ProcessTree -Process $jv.Process
+        } elseif ($jv.Pid) {
+            & taskkill.exe /PID ([int]$jv.Pid) /T /F 2>$null | Out-Null
+        }
+        return @{ ok = $true; jobId = $id; output = "Stopped background job $id (PID=$($jv.Pid)) and terminated its process tree." }
+    } catch {
+        return @{ ok = $false; output = "Failed to stop job ${id}: $($_.Exception.Message)" }
+    }
+}
+
+# ==============================================================================
+# OPTIONAL GIT HELPERS (NON-DESTRUCTIVE CHECKPOINTS)
+# ==============================================================================
+function global:Quote-WinArg {
+    param([string]$Arg)
+    if ($null -eq $Arg -or $Arg.Length -eq 0) { return '""' }
+    if ($Arg -notmatch '[\s"]') { return $Arg }
+    return '"' + ($Arg -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"'
+}
+
+function global:Invoke-GitProcess {
+    param([string]$WorkDir, [string[]]$ArgsList, [string]$ExtraGitIndexFile = "", [int]$TimeoutMs = 10000)
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if (-not $gitCmd) { return @{ ok = $false; exitCode = -1; out = ""; err = "git is not installed or not on PATH." } }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $gitCmd.Source
+    $psi.Arguments = (($ArgsList | ForEach-Object { Quote-WinArg ([string]$_) }) -join ' ')
+    $psi.WorkingDirectory = $WorkDir
+    $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    if ($ExtraGitIndexFile) { $psi.EnvironmentVariables["GIT_INDEX_FILE"] = $ExtraGitIndexFile }
+    $p = $null
+    try {
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $outT = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($p.StandardOutput, 262144) } else { $p.StandardOutput.ReadToEndAsync() }
+        $errT = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($p.StandardError, 65536) } else { $p.StandardError.ReadToEndAsync() }
+        if (-not $p.WaitForExit($TimeoutMs)) {
+            Stop-ProcessTree -Process $p
+            return @{ ok = $false; exitCode = -1; out = ""; err = "git command timed out." }
+        }
+        [void]$outT.Wait(1000); [void]$errT.Wait(1000)
+        return @{ ok = ($p.ExitCode -eq 0); exitCode = $p.ExitCode; out = $(if ($outT.IsCompleted) { $outT.Result.Trim() } else { "" }); err = $(if ($errT.IsCompleted) { $errT.Result.Trim() } else { "" }) }
+    } finally { if ($p) { try { $p.Dispose() } catch {} } }
+}
+
+function global:Get-GitRepoRoot {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return "" }
+    $targetDir = $Dir
+    if (Test-Path -LiteralPath $targetDir -PathType Leaf) { $targetDir = Split-Path -Parent $targetDir }
+    if (-not $targetDir -or -not (Test-Path -LiteralPath $targetDir -PathType Container)) { return "" }
+    $r = Invoke-GitProcess -WorkDir $targetDir -ArgsList @("rev-parse", "--show-toplevel")
+    if ($r.ok -and $r.out) { return ($r.out -replace '/', '\').Trim() }
+    return ""
+}
+
+function global:Invoke-GitStatusTool {
+    param([string]$Dir)
+    $root = Get-GitRepoRoot -Dir $Dir
+    if (-not $root) { return @{ ok = $false; output = "Not inside a git repository: $Dir" } }
+    $br = Invoke-GitProcess -WorkDir $root -ArgsList @("status", "--short", "--branch")
+    if (-not $br.ok) { return @{ ok = $false; output = "git status failed: $($br.err)" } }
+    return @{ ok = $true; output = "Git repo: $root`n$($br.out)" }
+}
+
+function global:Invoke-GitDiffTool {
+    param([string]$Dir, [bool]$Staged = $false, [string]$File = "")
+    $root = Get-GitRepoRoot -Dir $Dir
+    if (-not $root) { return @{ ok = $false; output = "Not inside a git repository: $Dir" } }
+    $statArgs = @("diff", "--stat"); $diffArgs = @("diff")
+    if ($Staged) { $statArgs += "--cached"; $diffArgs += "--cached" }
+    if ($File) { $statArgs += @("--", $File); $diffArgs += @("--", $File) }
+    $st = Invoke-GitProcess -WorkDir $root -ArgsList $statArgs
+    $df = Invoke-GitProcess -WorkDir $root -ArgsList $diffArgs
+    if (-not $df.ok) { return @{ ok = $false; output = "git diff failed: $($df.err)" } }
+    if (-not $df.out) { return @{ ok = $true; output = "Git diff ($root$(if ($Staged) { ', staged' })): clean (no changes)." } }
+    return @{ ok = $true; output = "$($st.out)`n`n$($df.out)" }
+}
+
+function global:Invoke-GitCheckpointTool {
+    param([string]$Dir, [string]$Action, [string]$Message = "", [string]$Ref = "")
+    $root = Get-GitRepoRoot -Dir $Dir
+    if (-not $root) { return @{ ok = $false; output = "Not inside a git repository: $Dir" } }
+    $act = ($Action -replace '\s+', '').ToLowerInvariant()
+    if ($act -eq "list") {
+        $lr = Invoke-GitProcess -WorkDir $root -ArgsList @("for-each-ref", "--sort=-creatordate", "--count=15", "--format=%(refname:short) | %(objectname:short) | %(creatordate:short) | %(contents:subject)", "refs/onyx-checkpoints")
+        if (-not $lr.ok) { return @{ ok = $false; output = "git checkpoint list failed: $($lr.err)" } }
+        return @{ ok = $true; output = $(if ($lr.out) { "Onyx checkpoints ($root):`n$($lr.out)" } else { "No Onyx checkpoints saved yet in $root." }) }
+    }
+    elseif ($act -eq "save") {
+        $gd = Invoke-GitProcess -WorkDir $root -ArgsList @("rev-parse", "--git-dir")
+        if (-not $gd.ok) { return @{ ok = $false; output = "Cannot locate .git dir." } }
+        $gitDirAbs = if ([System.IO.Path]::IsPathRooted($gd.out)) { $gd.out } else { Join-Path $root $gd.out }
+        $tmpIdx = Join-Path $env:TEMP ("onyx_gidx_" + [guid]::NewGuid().ToString("N").Substring(0, 10))
+        try {
+            $realIdx = Join-Path $gitDirAbs "index"
+            if (Test-Path -LiteralPath $realIdx -PathType Leaf) { Copy-Item -LiteralPath $realIdx -Destination $tmpIdx -Force }
+            $addR = Invoke-GitProcess -WorkDir $root -ArgsList @("add", "-A") -ExtraGitIndexFile $tmpIdx -TimeoutMs 15000
+            if (-not $addR.ok) { return @{ ok = $false; output = "Checkpoint add failed: $($addR.err)" } }
+            $wtR = Invoke-GitProcess -WorkDir $root -ArgsList @("write-tree") -ExtraGitIndexFile $tmpIdx
+            if (-not $wtR.ok -or -not $wtR.out) { return @{ ok = $false; output = "Checkpoint write-tree failed: $($wtR.err)" } }
+            $treeSha = $wtR.out.Trim()
+            $headR = Invoke-GitProcess -WorkDir $root -ArgsList @("rev-parse", "--verify", "HEAD")
+            $lbl = if ($Message) { $Message.Trim() } else { "manual checkpoint" }
+            if ($lbl.Length -gt 80) { $lbl = $lbl.Substring(0, 80) }
+            $ctArgs = @("commit-tree", $treeSha)
+            if ($headR.ok -and $headR.out) { $ctArgs += @("-p", $headR.out.Trim()) }
+            $ctArgs += @("-m", "onyx-checkpoint: $lbl")
+            $ctR = Invoke-GitProcess -WorkDir $root -ArgsList $ctArgs
+            if (-not $ctR.ok -or -not $ctR.out) { return @{ ok = $false; output = "Checkpoint commit-tree failed: $($ctR.err)" } }
+            $commitSha = $ctR.out.Trim()
+            $stamp = [DateTime]::UtcNow.ToString("yyyyMMddHHmmss") + "_" + [guid]::NewGuid().ToString("N").Substring(0, 4)
+            $refName = "refs/onyx-checkpoints/$stamp"
+            $ur = Invoke-GitProcess -WorkDir $root -ArgsList @("update-ref", $refName, $commitSha)
+            if (-not $ur.ok) { return @{ ok = $false; output = "Checkpoint update-ref failed: $($ur.err)" } }
+            return @{ ok = $true; ref = "onyx-checkpoints/$stamp"; sha = $commitSha.Substring(0, 7); output = "Saved non-destructive git checkpoint: onyx-checkpoints/$stamp ($($commitSha.Substring(0,7))) — '$lbl'. Working tree and branch untouched." }
+        } finally {
+            if (Test-Path -LiteralPath $tmpIdx) { Remove-Item -LiteralPath $tmpIdx -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    elseif ($act -eq "restore") {
+        $reqRef = ([string]$Ref).Trim()
+        if (-not $reqRef -or $reqRef -notmatch '^(?:refs/)?onyx-checkpoints/[a-zA-Z0-9._-]+$') {
+            return @{ ok = $false; validationError = $true; output = "Pass a valid Onyx checkpoint ref from git_checkpoint action='list' (e.g. onyx-checkpoints/20261229...)." }
+        }
+        $fullRef = if ($reqRef.StartsWith("refs/")) { $reqRef } else { "refs/$reqRef" }
+        $chk = Invoke-GitProcess -WorkDir $root -ArgsList @("rev-parse", "--verify", $fullRef)
+        if (-not $chk.ok) { return @{ ok = $false; output = "Checkpoint ref not found: $reqRef" } }
+        # Save safety backup checkpoint first so restore is itself reversible
+        [void](Invoke-GitCheckpointTool -Dir $root -Action "save" -Message "auto-backup before restore $reqRef")
+        $co = Invoke-GitProcess -WorkDir $root -ArgsList @("checkout", $fullRef, "--", ".")
+        if (-not $co.ok) { return @{ ok = $false; output = "Checkpoint restore failed: $($co.err)" } }
+        return @{ ok = $true; output = "Restored working tree files from $reqRef (auto-backup checkpoint saved first). HEAD/branch unchanged." }
+    }
+    return @{ ok = $false; validationError = $true; output = "Invalid git_checkpoint action '$Action'. Use save | list | restore." }
+}
+
+# ==============================================================================
+# OPTIONAL LIGHTWEIGHT MCP CLIENT (HTTP/SSE + LOCAL STDIO, ADMIN/LOCAL ONLY)
+# ==============================================================================
+function global:Stop-McpStdioSession {
+    param($State, [string]$ServerId)
+    if (-not $State -or -not $State.McpStdioSessions -or [string]::IsNullOrWhiteSpace($ServerId)) { return }
+    $sess = $null
+    $lk = if ($State.McpLock) { $State.McpLock } else { $State.SettingsLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        if ($State.McpStdioSessions.ContainsKey($ServerId)) {
+            $sess = $State.McpStdioSessions[$ServerId]
+            $State.McpStdioSessions.Remove($ServerId) | Out-Null
+        }
+    } finally { [System.Threading.Monitor]::Exit($lk) }
+    if ($sess) {
+        try { if ($sess.Stdin) { $sess.Stdin.Close() } } catch {}
+        try { if ($sess.JobObject) { $sess.JobObject.TerminateAndDispose() } } catch {}
+        try { if ($sess.Process -and (-not $sess.Process.HasExited)) { Stop-ProcessTree -Process $sess.Process } } catch {}
+        try { if ($sess.Process) { $sess.Process.Dispose() } } catch {}
+    }
+}
+
+function global:Get-McpServersConfig {
+    param($State, [bool]$MaskSecrets = $false)
+    if (-not $State -or -not $State.McpConfigFile) { return @() }
+    $lk = if ($State.McpLock) { $State.McpLock } else { $State.SettingsLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        if (-not (Test-Path -LiteralPath $State.McpConfigFile -PathType Leaf)) { return @() }
+        $raw = ([System.IO.File]::ReadAllText($State.McpConfigFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+        if (-not $raw -or -not $raw.StartsWith("[")) { return @() }
+        $parsed = ConvertFrom-JsonLarge -JsonText $raw
+        $out = @()
+        foreach ($item in @($parsed)) {
+            if (-not ($item -is [System.Collections.IDictionary])) { continue }
+            $transport = if ($item["transport"] -eq "stdio") { "stdio" } else { "http" }
+            $url = ([string]$item["url"]).Trim()
+            $command = ([string]$item["command"]).Trim()
+            if ($transport -eq "http" -and (-not $url)) { continue }
+            if ($transport -eq "stdio" -and (-not $command)) { continue }
+            $argsList = @()
+            if ($item["args"]) {
+                foreach ($a in @($item["args"])) {
+                    $as = [string]$a
+                    if ($as -ne "") { $argsList += $as }
+                }
+            }
+            $hdrs = @{}
+            if ($item["headers"] -is [System.Collections.IDictionary]) {
+                foreach ($hk in $item["headers"].Keys) {
+                    $hv = [string]$item["headers"][$hk]
+                    $hdrs[[string]$hk] = if ($MaskSecrets -and $hv) { "••••••" } else { $hv }
+                }
+            }
+            $envs = @{}
+            if ($item["env"] -is [System.Collections.IDictionary]) {
+                foreach ($ek in $item["env"].Keys) {
+                    $ev = [string]$item["env"][$ek]
+                    $envs[[string]$ek] = if ($MaskSecrets -and $ev) { "••••••" } else { $ev }
+                }
+            }
+            $out += @{
+                id = $(if ($item["id"]) { [string]$item["id"] } else { "mcp_" + [guid]::NewGuid().ToString("N").Substring(0, 8) })
+                name = $(if ($item["name"]) { ([string]$item["name"]).Trim() } else { "server" })
+                transport = $transport
+                url = $url
+                command = $command
+                args = $argsList
+                enabled = $(if ($null -ne $item["enabled"]) { [bool]$item["enabled"] } else { $true })
+                headers = $hdrs
+                env = $envs
+            }
+        }
+        return @($out)
+    } catch { return @() } finally { [System.Threading.Monitor]::Exit($lk) }
+}
+
+function global:Save-McpServersConfig {
+    param($State, [array]$Servers)
+    if (-not $State -or -not $State.McpConfigFile) { return @{ ok = $false; error = "MCP config unavailable." } }
+    $existing = @(Get-McpServersConfig -State $State -MaskSecrets $false)
+    $byId = @{}; foreach ($ex in $existing) { $byId[$ex.id] = $ex }
+    $clean = @()
+    $keptIds = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($srv in @($Servers)) {
+        if ($null -eq $srv) { continue }
+        $transport = if ([string]$srv["transport"] -eq "stdio") { "stdio" } else { "http" }
+        $url = ([string]$srv["url"]).Trim()
+        $command = ([string]$srv["command"]).Trim()
+        if ($transport -eq "http") {
+            if (-not $url -or ($url -notmatch '^https?://')) {
+                return @{ ok = $false; error = "Invalid MCP URL (must start with http:// or https://): $url" }
+            }
+            $uObj = $null
+            if (-not ([System.Uri]::TryCreate($url, [System.UriKind]::Absolute, [ref]$uObj) -and ($uObj.Scheme -in @("http", "https")))) {
+                return @{ ok = $false; error = "Malformed MCP URL: $url" }
+            }
+            $command = ""
+        } else {
+            if (-not $command -or ($command -match '[\r\n\0]')) {
+                return @{ ok = $false; error = "Invalid stdio MCP command." }
+            }
+            $url = ""
+        }
+        $argsList = @()
+        if ($srv["args"]) {
+            foreach ($a in @($srv["args"])) {
+                $as = [string]$a
+                if ($as -match '[\r\n\0]') { return @{ ok = $false; error = "Invalid control char in stdio MCP arg." } }
+                if ($as -ne "") { $argsList += $as }
+            }
+        }
+        $id = if ($srv["id"]) { ([string]$srv["id"] -replace '[^a-zA-Z0-9_-]', '') } else { "mcp_" + [guid]::NewGuid().ToString("N").Substring(0, 8) }
+        [void]$keptIds.Add($id)
+        $name = (([string]$srv["name"]) -replace '[^a-zA-Z0-9_-]', '_').Trim('_')
+        if (-not $name) { $name = "mcp" }
+        if ($name.Length -gt 20) { $name = $name.Substring(0, 20) }
+        $hdrs = @{}
+        $oldHdrs = if ($byId.ContainsKey($id) -and $byId[$id].headers) { $byId[$id].headers } else { @{} }
+        if ($srv["headers"] -is [System.Collections.IDictionary]) {
+            foreach ($hk in $srv["headers"].Keys) {
+                $kName = ([string]$hk).Trim()
+                if (-not $kName) { continue }
+                $hv = [string]$srv["headers"][$hk]
+                if ($hv -eq "••••••" -and $oldHdrs.ContainsKey($kName)) { $hdrs[$kName] = [string]$oldHdrs[$kName] }
+                elseif ($hv) { $hdrs[$kName] = $hv }
+            }
+        }
+        $envs = @{}
+        $oldEnvs = if ($byId.ContainsKey($id) -and $byId[$id].env) { $byId[$id].env } else { @{} }
+        if ($srv["env"] -is [System.Collections.IDictionary]) {
+            foreach ($ek in $srv["env"].Keys) {
+                $kName = ([string]$ek).Trim()
+                if (-not $kName) { continue }
+                $ev = [string]$srv["env"][$ek]
+                if ($ev -eq "••••••" -and $oldEnvs.ContainsKey($kName)) { $envs[$kName] = [string]$oldEnvs[$kName] }
+                elseif ($ev) { $envs[$kName] = $ev }
+            }
+        }
+        $clean += @{
+            id = $id; name = $name; transport = $transport
+            url = $url; command = $command; args = $argsList
+            enabled = $(if ($null -ne $srv["enabled"]) { [bool]$srv["enabled"] } else { $true })
+            headers = $hdrs; env = $envs
+        }
+        if ($clean.Count -ge 12) { break }
+    }
+    # Stop any stdio sessions that were removed, disabled, or modified
+    foreach ($ex in $existing) { Stop-McpStdioSession -State $State -ServerId $ex.id }
+    $lk = if ($State.McpLock) { $State.McpLock } else { $State.SettingsLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        $json = if ($clean.Count -eq 0) { "[]" } else { ConvertTo-JsonLarge -InputObject $clean }
+        $tmp = "$($State.McpConfigFile).tmp.$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $State.McpConfigFile -Force
+        if ($State.McpToolsCache) { $State.McpToolsCache.Clear() }
+        return @{ ok = $true; count = $clean.Count }
+    } catch { return @{ ok = $false; error = $_.Exception.Message } }
+    finally { [System.Threading.Monitor]::Exit($lk) }
+}
+
+function global:Invoke-McpHttpJsonRpc {
+    param([hashtable]$Server, [string]$Method, $Params = $null, [string]$SessionId = "", [int]$TimeoutMs = 15000, [bool]$IsNotification = $false)
+    $url = [string]$Server.url
+    if (-not $url -or $url -notmatch '^https?://') { return @{ ok = $false; error = "Invalid MCP URL." } }
+    $bodyObj = if ($IsNotification) { @{ jsonrpc = "2.0"; method = $Method } }
+               else { @{ jsonrpc = "2.0"; id = [guid]::NewGuid().ToString("N").Substring(0, 8); method = $Method } }
+    if ($null -ne $Params) { $bodyObj.params = $Params }
+    $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $bodyObj))
+    $req = $null; $resp = $null; $rdr = $null
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($url)
+        $req.Method = "POST"
+        $req.ContentType = "application/json; charset=utf-8"
+        $req.Accept = "application/json, text/event-stream"
+        $req.Timeout = $TimeoutMs; $req.ReadWriteTimeout = $TimeoutMs
+        if ($SessionId) { $req.Headers["Mcp-Session-Id"] = $SessionId }
+        if ($Server.headers -is [System.Collections.IDictionary]) {
+            foreach ($hk in $Server.headers.Keys) {
+                $kn = [string]$hk; $kv = [string]$Server.headers[$hk]
+                if ($kn -and $kv -and $kn -notin @("Host", "Content-Length", "Content-Type", "Accept")) {
+                    $req.Headers[$kn] = $kv
+                }
+            }
+        }
+        $rs = $req.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
+        $resp = $req.GetResponse()
+        $newSid = try { [string]$resp.Headers["Mcp-Session-Id"] } catch { "" }
+        if ($IsNotification) { return @{ ok = $true; sessionId = $newSid } }
+        $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $raw = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($rdr, 524288).Result } else { $rdr.ReadToEnd() }
+        $ct = ([string]$resp.ContentType).ToLowerInvariant()
+        $jsonText = $raw.Trim()
+        if ($ct -match 'text/event-stream' -or $jsonText.StartsWith("event:") -or $jsonText.StartsWith("data:")) {
+            $dataLines = @($jsonText.Split("`n") | Where-Object { $_ -match '^\s*data:\s*(\{.*\})\s*$' } | ForEach-Object { $Matches[1] })
+            if ($dataLines.Count -gt 0) { $jsonText = $dataLines[$dataLines.Count - 1] }
+        }
+        if (-not $jsonText) { return @{ ok = $false; error = "Empty response from MCP server."; sessionId = $newSid } }
+        $parsed = ConvertFrom-JsonLarge -JsonText $jsonText
+        if ($parsed["error"]) {
+            $eMsg = if ($parsed["error"] -is [System.Collections.IDictionary]) { [string]$parsed["error"]["message"] } else { [string]$parsed["error"] }
+            return @{ ok = $false; error = "MCP error: $eMsg"; sessionId = $newSid }
+        }
+        return @{ ok = $true; result = $parsed["result"]; sessionId = $newSid }
+    } catch {
+        $ei = Get-WebExceptionDetails -Exception $_.Exception
+        return @{ ok = $false; error = $ei.Message }
+    } finally {
+        if ($rdr) { try { $rdr.Close() } catch {} }
+        if ($resp) { try { $resp.Close() } catch {} }
+        if ($req) { try { $req.Abort() } catch {} }
+    }
+}
+
+function global:Start-McpStdioSession {
+    param($State, [hashtable]$Server, [int]$InitTimeoutMs = 10000)
+    $cmdRaw = ([string]$Server.command).Trim()
+    if (-not $cmdRaw) { return @{ ok = $false; error = "Missing stdio command." } }
+    $resolved = $cmdRaw
+    $gc = Get-Command $cmdRaw -ErrorAction SilentlyContinue
+    if ($gc -and $gc.Source) { $resolved = [string]$gc.Source }
+    $argsArr = @(); if ($Server.args) { $argsArr = @($Server.args | ForEach-Object { [string]$_ }) }
+    $ext = [System.IO.Path]::GetExtension($resolved).ToLowerInvariant()
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    if ($ext -in @(".cmd", ".bat")) {
+        $inner = Quote-WinArg $resolved
+        if ($argsArr.Count -gt 0) { $inner += " " + (($argsArr | ForEach-Object { Quote-WinArg $_ }) -join ' ') }
+        $psi.FileName = "cmd.exe"
+        $psi.Arguments = "/d /s /c `"$inner`""
+    } else {
+        $psi.FileName = $resolved
+        $psi.Arguments = (($argsArr | ForEach-Object { Quote-WinArg $_ }) -join ' ')
+    }
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    if ($Server.env -is [System.Collections.IDictionary]) {
+        foreach ($ek in $Server.env.Keys) {
+            $kn = ([string]$ek).Trim(); $kv = [string]$Server.env[$ek]
+            if ($kn) { $psi.EnvironmentVariables[$kn] = $kv }
+        }
+    }
+    $proc = $null; $jobObj = $null
+    try {
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        if ('OnyxWinJobObject' -as [type]) {
+            $jobObj = [OnyxWinJobObject]::new([uint64]0)
+            [void]$jobObj.AssignProcess($proc)
+        }
+        $stdinWriter = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, (New-Object System.Text.UTF8Encoding($false)))
+        $stdinWriter.AutoFlush = $true
+        $errTask = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($proc.StandardError, 65536) } else { $proc.StandardError.ReadToEndAsync() }
+        $sess = [hashtable]::Synchronized(@{
+            ServerId = [string]$Server.id; Process = $proc; JobObject = $jobObj
+            Stdin = $stdinWriter; Stdout = $proc.StandardOutput; ErrTask = $errTask
+            Lock = [object]::new(); NextId = 1; PendingLineTask = $null
+        })
+        $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
+            protocolVersion = "2024-11-05"
+            capabilities = @{}
+            clientInfo = @{ name = "onyx"; version = "1.5.5" }
+        } -TimeoutMs $InitTimeoutMs
+        if (-not $init.ok) {
+            try { $stdinWriter.Close() } catch {}
+            try { if ($jobObj) { $jobObj.TerminateAndDispose() } } catch {}
+            try { Stop-ProcessTree -Process $proc } catch {}
+            try { $proc.Dispose() } catch {}
+            return @{ ok = $false; error = $init.error }
+        }
+        [void](Invoke-McpStdioJsonRpc -Session $sess -Method "notifications/initialized" -TimeoutMs 2000 -IsNotification $true)
+        return @{ ok = $true; session = $sess }
+    } catch {
+        if ($jobObj) { try { $jobObj.TerminateAndDispose() } catch {} }
+        if ($proc) { try { Stop-ProcessTree -Process $proc; $proc.Dispose() } catch {} }
+        return @{ ok = $false; error = "Failed to launch stdio MCP '$cmdRaw': $($_.Exception.Message)" }
+    }
+}
+
+function global:Invoke-McpStdioJsonRpc {
+    param([hashtable]$Session, [string]$Method, $Params = $null, [int]$TimeoutMs = 15000, [bool]$IsNotification = $false)
+    if (-not $Session -or -not $Session.Process -or $Session.Process.HasExited) {
+        return @{ ok = $false; error = "stdio MCP process is not running." }
+    }
+    [System.Threading.Monitor]::Enter($Session.Lock)
+    try {
+        $reqId = if ($IsNotification) { $null } else { [int]$Session.NextId; $Session.NextId = ([int]$Session.NextId + 1) }
+        $msgObj = if ($IsNotification) { @{ jsonrpc = "2.0"; method = $Method } }
+                  else { @{ jsonrpc = "2.0"; id = $reqId; method = $Method } }
+        if ($null -ne $Params) { $msgObj.params = $Params }
+        $lineOut = ConvertTo-JsonLarge -InputObject $msgObj
+        $Session.Stdin.WriteLine($lineOut)
+        if ($IsNotification) { return @{ ok = $true } }
+
+        $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if (-not $Session.PendingLineTask) {
+                $Session.PendingLineTask = $Session.Stdout.ReadLineAsync()
+            }
+            $remMs = [int][Math]::Max(50, [Math]::Min(500, ($deadline - [DateTime]::UtcNow).TotalMilliseconds))
+            if (-not $Session.PendingLineTask.Wait($remMs)) {
+                if ($Session.Process.HasExited) { break }
+                continue
+            }
+            $ln = $Session.PendingLineTask.Result
+            $Session.PendingLineTask = $null
+            if ($null -eq $ln) { break }
+            if ([string]::IsNullOrWhiteSpace($ln)) { continue }
+            $parsed = $null
+            try { $parsed = ConvertFrom-JsonLarge -JsonText $ln } catch { continue }
+            if (-not ($parsed -is [System.Collections.IDictionary])) { continue }
+            if ($null -eq $parsed["id"]) { continue }
+            if ([string]$parsed["id"] -ne [string]$reqId) { continue }
+            if ($parsed["error"]) {
+                $eMsg = if ($parsed["error"] -is [System.Collections.IDictionary]) { [string]$parsed["error"]["message"] } else { [string]$parsed["error"] }
+                return @{ ok = $false; error = "MCP error: $eMsg" }
+            }
+            return @{ ok = $true; result = $parsed["result"] }
+        }
+        $errHint = if ($Session.ErrTask -and $Session.ErrTask.IsCompleted -and $Session.ErrTask.Result) {
+            $et = $Session.ErrTask.Result.Trim(); if ($et.Length -gt 240) { $et = $et.Substring(0, 240) }; " ($et)"
+        } else { "" }
+        return @{ ok = $false; error = "stdio MCP timeout/EOF waiting for '$Method'$errHint" }
+    } catch {
+        return @{ ok = $false; error = "stdio MCP error: $($_.Exception.Message)" }
+    } finally { [System.Threading.Monitor]::Exit($Session.Lock) }
+}
+
+function global:Get-OrStartMcpStdioSession {
+    param($State, [hashtable]$Server, [int]$InitTimeoutMs = 10000)
+    $isTemp = ($Server.id -eq "test")
+    if (-not $isTemp -and $State -and $State.McpStdioSessions) {
+        $lk = if ($State.McpLock) { $State.McpLock } else { $State.SettingsLock }
+        [System.Threading.Monitor]::Enter($lk)
+        try {
+            if ($State.McpStdioSessions.ContainsKey($Server.id)) {
+                $cand = $State.McpStdioSessions[$Server.id]
+                if ($cand -and $cand.Process -and (-not $cand.Process.HasExited)) {
+                    return @{ ok = $true; session = $cand; reused = $true }
+                }
+                $State.McpStdioSessions.Remove($Server.id) | Out-Null
+            }
+        } finally { [System.Threading.Monitor]::Exit($lk) }
+    }
+    $started = Start-McpStdioSession -State $State -Server $Server -InitTimeoutMs $InitTimeoutMs
+    if (-not $started.ok) { return $started }
+    if (-not $isTemp -and $State -and $State.McpStdioSessions) {
+        $lk = if ($State.McpLock) { $State.McpLock } else { $State.SettingsLock }
+        [System.Threading.Monitor]::Enter($lk)
+        try { $State.McpStdioSessions[$Server.id] = $started.session }
+        finally { [System.Threading.Monitor]::Exit($lk) }
+    }
+    return @{ ok = $true; session = $started.session; reused = $false }
+}
+
+function global:Get-McpServerSessionAndTools {
+    param($State, [hashtable]$Server, [int]$TimeoutMs = 10000)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    if ($Server.transport -eq "stdio") {
+        $gs = Get-OrStartMcpStdioSession -State $State -Server $Server -InitTimeoutMs $TimeoutMs
+        if (-not $gs.ok) { return @{ ok = $false; error = $gs.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
+        $sess = $gs.session
+        try {
+            $list = Invoke-McpStdioJsonRpc -Session $sess -Method "tools/list" -Params @{} -TimeoutMs $TimeoutMs
+            if (-not $list.ok) { return @{ ok = $false; error = $list.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
+            $rawTools = if ($list.result -is [System.Collections.IDictionary] -and $list.result["tools"]) { @($list.result["tools"]) } else { @() }
+            return @{ ok = $true; sessionId = "stdio"; ms = $sw.ElapsedMilliseconds; tools = $rawTools }
+        } finally {
+            if ($Server.id -eq "test") {
+                try { $sess.Stdin.Close() } catch {}
+                try { if ($sess.JobObject) { $sess.JobObject.TerminateAndDispose() } } catch {}
+                try { if ($sess.Process -and (-not $sess.Process.HasExited)) { Stop-ProcessTree -Process $sess.Process }; $sess.Process.Dispose() } catch {}
+            }
+        }
+    }
+    $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
+        protocolVersion = "2024-11-05"
+        capabilities = @{}
+        clientInfo = @{ name = "onyx"; version = "1.5.5" }
+    } -TimeoutMs $TimeoutMs
+    if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
+    $sid = [string]$init.sessionId
+    [void](Invoke-McpHttpJsonRpc -Server $Server -Method "notifications/initialized" -SessionId $sid -TimeoutMs 3000 -IsNotification $true)
+    $list = Invoke-McpHttpJsonRpc -Server $Server -Method "tools/list" -Params @{} -SessionId $sid -TimeoutMs $TimeoutMs
+    if (-not $list.ok) { return @{ ok = $false; error = $list.error; ms = $sw.ElapsedMilliseconds; tools = @(); sessionId = $sid } }
+    $rawTools = if ($list.result -is [System.Collections.IDictionary] -and $list.result["tools"]) { @($list.result["tools"]) } else { @() }
+    return @{ ok = $true; sessionId = $sid; ms = $sw.ElapsedMilliseconds; tools = $rawTools }
+}
+
+function global:Get-McpActiveToolMap {
+    param($State, [bool]$ForceRefresh = $false)
+    $servers = @(Get-McpServersConfig -State $State -MaskSecrets $false | Where-Object { $_.enabled })
+    $map = @{}
+    $schemas = @()
+    if ($servers.Count -eq 0) { return @{ Map = $map; Schemas = $schemas; Notices = @() } }
+    $notices = @()
+    foreach ($srv in $servers) {
+        $ck = $srv.id
+        $cached = if ((-not $ForceRefresh) -and $State.McpToolsCache -and $State.McpToolsCache.ContainsKey($ck)) { $State.McpToolsCache[$ck] } else { $null }
+        $ttlSec = if ($cached -and $cached.ok) { 60 } else { 20 }
+        if ($cached -and ([DateTime]::UtcNow - $cached.at).TotalSeconds -lt $ttlSec) {
+            $res = $cached.res
+        } else {
+            $res = Get-McpServerSessionAndTools -State $State -Server $srv -TimeoutMs 8000
+            if ($State.McpToolsCache) { $State.McpToolsCache[$ck] = @{ ok = $res.ok; res = $res; at = [DateTime]::UtcNow } }
+        }
+        if (-not $res.ok) {
+            $notices += "MCP '$($srv.name)' offline/skipped: $($res.error)"
+            continue
+        }
+        $safeSrv = (($srv.name -replace '[^a-zA-Z0-9_]', '_').ToLowerInvariant()).Trim('_')
+        if (-not $safeSrv) { $safeSrv = "srv" }
+        foreach ($tl in @($res.tools)) {
+            if (-not ($tl -is [System.Collections.IDictionary]) -or -not $tl["name"]) { continue }
+            $rName = [string]$tl["name"]
+            $safeTool = ($rName -replace '[^a-zA-Z0-9_]', '_').Trim('_')
+            $prefixed = "mcp_${safeSrv}_${safeTool}"
+            if ($prefixed.Length -gt 64) { $prefixed = $prefixed.Substring(0, 64) }
+            $inSchema = if ($tl["inputSchema"] -is [System.Collections.IDictionary]) { $tl["inputSchema"] } else { @{ type = "object"; properties = @{} } }
+            $desc = "[MCP: $($srv.name)] " + $(if ($tl["description"]) { [string]$tl["description"] } else { $rName })
+            $map[$prefixed] = @{ Server = $srv; SessionId = [string]$res.sessionId; RemoteName = $rName }
+            $schemas += @{ type = "function"; function = @{ name = $prefixed; description = $desc; parameters = $inSchema } }
+        }
+    }
+    return @{ Map = $map; Schemas = $schemas; Notices = $notices }
+}
+
+function global:Invoke-McpCallTool {
+    param($State, [hashtable]$Entry, $Payload)
+    $cleanArgs = @{}
+    if ($Payload -is [System.Collections.IDictionary]) {
+        foreach ($k in $Payload.Keys) {
+            if ($k -eq "_arg_action") { $cleanArgs["action"] = $Payload[$k] }
+            elseif ($k -notin @("action", "pin", "agentMode", "chatId", "_call_id")) { $cleanArgs[[string]$k] = $Payload[$k] }
+        }
+    } elseif ($Payload) {
+        foreach ($pr in $Payload.PSObject.Properties) {
+            if ($pr.Name -eq "_arg_action") { $cleanArgs["action"] = $pr.Value }
+            elseif ($pr.Name -notin @("action", "pin", "agentMode", "chatId", "_call_id")) { $cleanArgs[$pr.Name] = $pr.Value }
+        }
+    }
+    $callRes = if ($Entry.Server.transport -eq "stdio") {
+        $gs = Get-OrStartMcpStdioSession -State $State -Server $Entry.Server -InitTimeoutMs 10000
+        if (-not $gs.ok) { $gs } else {
+            Invoke-McpStdioJsonRpc -Session $gs.session -Method "tools/call" -Params @{ name = $Entry.RemoteName; arguments = $cleanArgs } -TimeoutMs 20000
+        }
+    } else {
+        Invoke-McpHttpJsonRpc -Server $Entry.Server -Method "tools/call" -Params @{ name = $Entry.RemoteName; arguments = $cleanArgs } -SessionId $Entry.SessionId -TimeoutMs 20000
+    }
+    if (-not $callRes.ok) {
+        return @{ ok = $false; output = "MCP call '$($Entry.RemoteName)' failed: $($callRes.error)" }
+    }
+    $rObj = $callRes.result
+    $isErr = $false; $txtParts = @()
+    if ($rObj -is [System.Collections.IDictionary]) {
+        if ($rObj["isError"]) { $isErr = [bool]$rObj["isError"] }
+        if ($rObj["content"]) {
+            foreach ($ci in @($rObj["content"])) {
+                if ($ci -is [System.Collections.IDictionary]) {
+                    if ($ci["text"]) { $txtParts += [string]$ci["text"] }
+                    elseif ($ci["type"]) { $txtParts += "[$($ci["type"])]" }
+                } else { $txtParts += [string]$ci }
+            }
+        }
+    }
+    $outStr = if ($txtParts.Count -gt 0) { $txtParts -join "`n" } else { ConvertTo-JsonLarge -InputObject $rObj }
+    return @{ ok = (-not $isErr); output = $outStr }
+}
+
+# ==============================================================================
+# LIGHTWEIGHT LOCAL RAG / DOC SEARCH (OLLAMA EMBEDDINGS + BM25 FALLBACK)
+# ==============================================================================
+function global:Get-OllamaEmbeddingModel {
+    param([string]$Preferred = "")
+    if ($Preferred) { return $Preferred.Trim() }
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/tags")
+        $req.Timeout = 2000; $req.ReadWriteTimeout = 2000
+        $resp = $req.GetResponse()
+        $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try {
+            $raw = $rdr.ReadToEnd()
+            $j = ConvertFrom-JsonLarge -JsonText $raw
+            $names = @($j["models"] | ForEach-Object { [string]$_["name"] } | Where-Object { $_ })
+            foreach ($pref in @("nomic-embed-text", "mxbai-embed-large", "bge-m3", "embeddinggemma", "snowflake-arctic-embed", "qwen3-embedding", "all-minilm")) {
+                $hit = $names | Where-Object { $_ -match ('^' + [regex]::Escape($pref) + '(?::|$)') } | Select-Object -First 1
+                if ($hit) { return [string]$hit }
+            }
+            $any = $names | Where-Object { $_ -match 'embed|bge-|e5-' } | Select-Object -First 1
+            if ($any) { return [string]$any }
+        } finally { $rdr.Close(); $resp.Close() }
+    } catch {}
+    return ""
+}
+
+function global:Invoke-OllamaEmbedBatch {
+    param([string]$ModelName, [string[]]$Inputs, [int]$TimeoutMs = 20000)
+    if (-not $ModelName -or -not $Inputs -or $Inputs.Count -eq 0) { return $null }
+    $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ model = $ModelName; input = @($Inputs) }))
+    $req = $null; $resp = $null; $rdr = $null
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/embed")
+        $req.Method = "POST"; $req.ContentType = "application/json; charset=utf-8"
+        $req.Timeout = $TimeoutMs; $req.ReadWriteTimeout = $TimeoutMs
+        $rs = $req.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
+        $resp = $req.GetResponse()
+        $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $raw = $rdr.ReadToEnd()
+        $parsed = ConvertFrom-JsonLarge -JsonText $raw
+        if ($parsed -and $parsed["embeddings"]) {
+            return @($parsed["embeddings"])
+        }
+    } catch { return $null }
+    finally {
+        if ($rdr) { try { $rdr.Close() } catch {} }
+        if ($resp) { try { $resp.Close() } catch {} }
+        if ($req) { try { $req.Abort() } catch {} }
+    }
+    return $null
+}
+
+function global:Get-RagIndexFilePath {
+    param($State, [string]$FolderPath)
+    if (-not $State -or -not $State.RagIndexDir -or [string]::IsNullOrWhiteSpace($FolderPath)) { return "" }
+    $norm = [System.IO.Path]::GetFullPath($FolderPath).TrimEnd('\', '/').ToLowerInvariant()
+    $hash = (Get-Sha256Hex -Text $norm).Substring(0, 16)
+    return (Join-Path $State.RagIndexDir "$hash.json")
+}
+
+function global:Get-RagLexicalTokens {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $stop = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($sw in @("the","and","for","that","this","with","from","are","was","were","will","have","has","not","but","you","your","can","into","about","what","when","where","how","which","para","com","que","uma","por","dos","das","não","nao","como","mais")) { [void]$stop.Add($sw) }
+    $toks = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($Text.ToLowerInvariant(), '[\p{L}0-9_]{2,}')) {
+        $v = $m.Value
+        if ($v.Length -le 40 -and (-not $stop.Contains($v))) { $toks.Add($v) }
+    }
+    return @($toks.ToArray())
+}
+
+function global:Split-TextIntoRagChunks {
+    param([string]$Text, [int]$ChunkChars = 1000, [int]$OverlapLines = 3)
+    $norm = ($Text -replace "`r`n", "`n" -replace "`r", "`n")
+    $lines = $norm.Split("`n")
+    $chunks = @()
+    $i = 0
+    while ($i -lt $lines.Length -and $chunks.Count -lt 80) {
+        $startIdx = $i
+        $sb = New-Object System.Text.StringBuilder
+        while ($i -lt $lines.Length) {
+            $ln = $lines[$i]
+            if ($sb.Length -gt 0 -and ($sb.Length + $ln.Length + 1) -gt $ChunkChars) { break }
+            if ($sb.Length -gt 0) { [void]$sb.Append("`n") }
+            [void]$sb.Append($ln)
+            $i++
+        }
+        $txt = $sb.ToString().Trim()
+        if ($txt.Length -ge 12) {
+            if ($txt.Length -gt ($ChunkChars + 400)) { $txt = $txt.Substring(0, $ChunkChars + 400) }
+            $chunks += @{ startLine = ($startIdx + 1); endLine = $i; text = $txt }
+        }
+        if ($i -ge $lines.Length) { break }
+        $nextI = [Math]::Max($startIdx + 1, $i - $OverlapLines)
+        $i = $nextI
+    }
+    return @($chunks)
+}
+
+function global:Get-RagVectorCosine {
+    param([array]$A, [array]$B)
+    if (-not $A -or -not $B -or $A.Count -eq 0 -or $A.Count -ne $B.Count) { return 0.0 }
+    [double]$dot = 0.0; [double]$na = 0.0; [double]$nb = 0.0
+    for ($i = 0; $i -lt $A.Count; $i++) {
+        [double]$va = $A[$i]; [double]$vb = $B[$i]
+        $dot += ($va * $vb); $na += ($va * $va); $nb += ($vb * $vb)
+    }
+    if ($na -le 0 -or $nb -le 0) { return 0.0 }
+    return ($dot / ([Math]::Sqrt($na) * [Math]::Sqrt($nb)))
+}
+
+function global:Get-RagIndexStatus {
+    param($State, [string]$FolderPath)
+    $embedModel = Get-OllamaEmbeddingModel
+    if ([string]::IsNullOrWhiteSpace($FolderPath) -or -not (Test-Path -LiteralPath $FolderPath -PathType Container)) {
+        return @{ ok = $true; indexed = $false; mode = "none"; files = 0; chunks = 0; embedModel = $embedModel; path = $FolderPath }
+    }
+    $norm = [System.IO.Path]::GetFullPath($FolderPath).TrimEnd('\', '/')
+    $idxPath = Get-RagIndexFilePath -State $State -FolderPath $norm
+    if (-not $idxPath -or -not (Test-Path -LiteralPath $idxPath -PathType Leaf)) {
+        return @{ ok = $true; indexed = $false; mode = "none"; files = 0; chunks = 0; embedModel = $embedModel; path = $norm }
+    }
+    try {
+        $j = ConvertFrom-JsonLarge -JsonText ([System.IO.File]::ReadAllText($idxPath, [System.Text.Encoding]::UTF8))
+        return @{
+            ok = $true; indexed = $true; path = [string]$j["root"]
+            mode = [string]$j["mode"]; files = [int]$j["fileCount"]; chunks = @($j["chunks"]).Count
+            embedModel = $(if ($j["embedModel"]) { [string]$j["embedModel"] } else { $embedModel })
+            indexedEmbedModel = [string]$j["embedModel"]
+            updatedUtc = [string]$j["updatedUtc"]
+        }
+    } catch {
+        return @{ ok = $true; indexed = $false; mode = "none"; files = 0; chunks = 0; embedModel = $embedModel; path = $norm }
+    }
+}
+
+function global:Remove-RagIndexForPath {
+    param($State, [string]$FolderPath)
+    if ([string]::IsNullOrWhiteSpace($FolderPath)) { return @{ ok = $false; error = "Missing folder path." } }
+    $idxPath = Get-RagIndexFilePath -State $State -FolderPath $FolderPath
+    $lk = if ($State.RagLock) { $State.RagLock } else { $State.SettingsLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        if ($idxPath -and (Test-Path -LiteralPath $idxPath -PathType Leaf)) { Remove-Item -LiteralPath $idxPath -Force -ErrorAction SilentlyContinue }
+        return @{ ok = $true }
+    } finally { [System.Threading.Monitor]::Exit($lk) }
+}
+
+function global:Invoke-RagIndexDocs {
+    param($State, [string]$FolderPath, [string]$PreferredModel = "", [bool]$Force = $false)
+    if ([string]::IsNullOrWhiteSpace($FolderPath) -or -not (Test-Path -LiteralPath $FolderPath -PathType Container)) {
+        return @{ ok = $false; output = "Folder not found for indexing: $FolderPath" }
+    }
+    if (-not $State -or -not $State.RagIndexDir) { return @{ ok = $false; output = "RAG index storage unavailable." } }
+    $norm = [System.IO.Path]::GetFullPath($FolderPath).TrimEnd('\', '/')
+    $idxPath = Get-RagIndexFilePath -State $State -FolderPath $norm
+    $embedModel = Get-OllamaEmbeddingModel -Preferred $PreferredModel
+
+    $skipDirs = '(?i)\\(\.git|node_modules|bin|obj|__pycache__|\.venv|venv|data|dist|build|target|\.next|vendor)(\\|$)'
+    $textExts = @(".md",".txt",".ps1",".psm1",".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".cs",".go",".rs",".java",".c",".cpp",".h",".json",".yaml",".yml",".toml",".ini",".csv",".html",".htm",".css",".sql",".xml",".sh",".bat",".cmd")
+    $files = @(Get-ChildItem -LiteralPath $norm -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -notmatch $skipDirs -and $_.Length -gt 0 -and $_.Length -le 524288 -and ($textExts -contains $_.Extension.ToLowerInvariant()) } |
+        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 200)
+
+    # Load prior index for incremental SHA-256 reuse
+    $prevHashes = @{}; $prevChunksByPath = @{}; $prevEmbed = ""
+    if ((-not $Force) -and (Test-Path -LiteralPath $idxPath -PathType Leaf)) {
+        try {
+            $oldJ = ConvertFrom-JsonLarge -JsonText ([System.IO.File]::ReadAllText($idxPath, [System.Text.Encoding]::UTF8))
+            $prevEmbed = [string]$oldJ["embedModel"]
+            if ($oldJ["fileHashes"] -is [System.Collections.IDictionary]) {
+                foreach ($fk in $oldJ["fileHashes"].Keys) { $prevHashes[[string]$fk] = [string]$oldJ["fileHashes"][$fk] }
+            }
+            if ($prevEmbed -eq $embedModel) {
+                foreach ($oc in @($oldJ["chunks"])) {
+                    $cp = [string]$oc["path"]
+                    if (-not $prevChunksByPath.ContainsKey($cp)) { $prevChunksByPath[$cp] = New-Object System.Collections.ArrayList }
+                    [void]$prevChunksByPath[$cp].Add($oc)
+                }
+            }
+        } catch {}
+    }
+
+    $newHashes = @{}
+    $allChunks = New-Object System.Collections.ArrayList
+    $toEmbedIdx = New-Object System.Collections.Generic.List[int]
+    $toEmbedTexts = New-Object System.Collections.Generic.List[string]
+    $reusedFiles = 0; $newFiles = 0; $skippedBin = 0
+
+    foreach ($f in $files) {
+        if ($allChunks.Count -ge 2000) { break }
+        $rel = $f.FullName.Substring($norm.Length).TrimStart('\', '/')
+        try {
+            $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
+            $isBin = $false
+            for ($bi = 0; $bi -lt [Math]::Min(512, $bytes.Length); $bi++) { if ($bytes[$bi] -eq 0) { $isBin = $true; break } }
+            if ($isBin) { $skippedBin++; continue }
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try { $fHash = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant().Substring(0, 16) } finally { $sha.Dispose() }
+            $newHashes[$rel] = $fHash
+
+            if ((-not $Force) -and $prevHashes.ContainsKey($rel) -and $prevHashes[$rel] -eq $fHash -and $prevChunksByPath.ContainsKey($rel) -and $prevEmbed -eq $embedModel) {
+                foreach ($rc in $prevChunksByPath[$rel]) {
+                    if ($allChunks.Count -ge 2000) { break }
+                    [void]$allChunks.Add($rc)
+                }
+                $reusedFiles++
+                continue
+            }
+            $txt = [System.Text.Encoding]::UTF8.GetString($bytes) -replace "^\uFEFF", ""
+            $fChunks = @(Split-TextIntoRagChunks -Text $txt -ChunkChars 1000 -OverlapLines 3)
+            foreach ($fc in $fChunks) {
+                if ($allChunks.Count -ge 2000) { break }
+                $idxPos = $allChunks.Count
+                $rec = @{ path = $rel; startLine = [int]$fc.startLine; endLine = [int]$fc.endLine; text = [string]$fc.text }
+                [void]$allChunks.Add($rec)
+                if ($embedModel) {
+                    $toEmbedIdx.Add($idxPos)
+                    $toEmbedTexts.Add("$rel`n$($fc.text)")
+                }
+            }
+            $newFiles++
+        } catch {}
+    }
+
+    $usedMode = "lexical"
+    $finalEmbedModel = ""
+    if ($embedModel -and $allChunks.Count -gt 0) {
+        $embedFailed = $false
+        if ($toEmbedTexts.Count -gt 0) {
+            for ($bi = 0; $bi -lt $toEmbedTexts.Count; $bi += 32) {
+                $take = [Math]::Min(32, $toEmbedTexts.Count - $bi)
+                $batch = @($toEmbedTexts.GetRange($bi, $take))
+                $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000
+                if (-not $vecs -or $vecs.Count -ne $take) { $embedFailed = $true; break }
+                for ($vi = 0; $vi -lt $take; $vi++) {
+                    $cIdx = $toEmbedIdx[$bi + $vi]
+                    $allChunks[$cIdx]["vec"] = @($vecs[$vi] | ForEach-Object { [Math]::Round([double]$_, 5) })
+                }
+            }
+        }
+        $hasVec = ($allChunks[0].ContainsKey("vec") -and @($allChunks[0]["vec"]).Count -gt 0)
+        if ((-not $embedFailed) -and $hasVec) {
+            $usedMode = "hybrid"
+            $finalEmbedModel = $embedModel
+        }
+    }
+
+    $lk = if ($State.RagLock) { $State.RagLock } else { $State.SettingsLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        if (-not (Test-Path -LiteralPath $State.RagIndexDir)) { New-Item -ItemType Directory -Path $State.RagIndexDir -Force | Out-Null }
+        $doc = @{
+            root = $norm; mode = $usedMode; embedModel = $finalEmbedModel
+            fileCount = $newHashes.Count; chunkCount = $allChunks.Count
+            updatedUtc = [DateTime]::UtcNow.ToString("o")
+            fileHashes = $newHashes; chunks = @($allChunks.ToArray())
+        }
+        $tmp = "$idxPath.tmp.$([guid]::NewGuid().ToString('N').Substring(0, 6))"
+        [System.IO.File]::WriteAllText($tmp, (ConvertTo-JsonLarge -InputObject $doc), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $idxPath -Force
+    } finally { [System.Threading.Monitor]::Exit($lk) }
+
+    $tip = if ($usedMode -eq "lexical") { " (BM25 lexical mode — install e.g. 'nomic-embed-text' in Ollama to auto-enable hybrid vector embeddings)" } else { " (embedding model: $finalEmbedModel)" }
+    return @{
+        ok = $true; mode = $usedMode; files = $newHashes.Count; chunks = $allChunks.Count; embedModel = $finalEmbedModel
+        output = "Indexed '$norm': $($newHashes.Count) file(s) ($newFiles updated, $reusedFiles cached, $skippedBin binary skipped), $($allChunks.Count) chunk(s), mode=$usedMode$tip."
+    }
+}
+
+function global:Invoke-RagSearchDocs {
+    param($State, [string]$FolderPath, [string]$Query, [int]$TopK = 5)
+    if ([string]::IsNullOrWhiteSpace($Query)) { return @{ ok = $false; validationError = $true; output = "Missing 'query' parameter." } }
+    if ([string]::IsNullOrWhiteSpace($FolderPath) -or -not (Test-Path -LiteralPath $FolderPath -PathType Container)) {
+        return @{ ok = $false; output = "Folder not found: $FolderPath" }
+    }
+    $norm = [System.IO.Path]::GetFullPath($FolderPath).TrimEnd('\', '/')
+    $idxPath = Get-RagIndexFilePath -State $State -FolderPath $norm
+    if (-not $idxPath -or -not (Test-Path -LiteralPath $idxPath -PathType Leaf)) {
+        $auto = Invoke-RagIndexDocs -State $State -FolderPath $norm
+        if (-not $auto.ok) { return $auto }
+    }
+    $doc = $null
+    try { $doc = ConvertFrom-JsonLarge -JsonText ([System.IO.File]::ReadAllText($idxPath, [System.Text.Encoding]::UTF8)) } catch {}
+    $chunks = if ($doc -and $doc["chunks"]) { @($doc["chunks"]) } else { @() }
+    if ($chunks.Count -eq 0) { return @{ ok = $true; output = "search_docs '$Query' in '$norm': index is empty (no indexable text files found)." } }
+
+    $qToks = @(Get-RagLexicalTokens -Text $Query)
+    $qSet = New-Object 'System.Collections.Generic.HashSet[string]'
+    foreach ($qt in $qToks) { [void]$qSet.Add($qt) }
+
+    # Compute BM25 stats across chunks
+    $N = $chunks.Count
+    $df = @{}; $chunkToks = New-Object 'object[]' $N; $totalLen = 0.0
+    for ($i = 0; $i -lt $N; $i++) {
+        $toks = @(Get-RagLexicalTokens -Text ("$($chunks[$i]['path']) $($chunks[$i]['text'])"))
+        $chunkToks[$i] = $toks
+        $totalLen += $toks.Length
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]'
+        foreach ($tk in $toks) {
+            if ($qSet.Contains($tk) -and $seen.Add($tk)) {
+                $df[$tk] = if ($df.ContainsKey($tk)) { $df[$tk] + 1 } else { 1 }
+            }
+        }
+    }
+    $avgLen = if ($N -gt 0 -and $totalLen -gt 0) { $totalLen / $N } else { 1.0 }
+
+    # Optional vector query if index was built with embeddings
+    $qVec = $null
+    $useVec = ([string]$doc["mode"] -eq "hybrid" -and [string]$doc["embedModel"])
+    if ($useVec) {
+        $qvArr = Invoke-OllamaEmbedBatch -ModelName ([string]$doc["embedModel"]) -Inputs @($Query) -TimeoutMs 10000
+        if ($qvArr -and $qvArr.Count -ge 1) { $qVec = @($qvArr[0]) } else { $useVec = $false }
+    }
+
+    $scores = New-Object 'System.Collections.Generic.List[object]'
+    [double]$k1 = 1.5; [double]$b = 0.75
+    for ($i = 0; $i -lt $N; $i++) {
+        $toks = $chunkToks[$i]
+        $tf = @{}
+        foreach ($tk in $toks) { if ($qSet.Contains($tk)) { $tf[$tk] = if ($tf.ContainsKey($tk)) { $tf[$tk] + 1 } else { 1 } } }
+        [double]$bm25 = 0.0
+        foreach ($qt in $qSet) {
+            if (-not $tf.ContainsKey($qt)) { continue }
+            $dfv = if ($df.ContainsKey($qt)) { $df[$qt] } else { 0 }
+            $idf = [Math]::Log((($N - $dfv + 0.5) / ($dfv + 0.5)) + 1.0)
+            $tfv = [double]$tf[$qt]
+            $bm25 += $idf * (($tfv * ($k1 + 1.0)) / ($tfv + $k1 * (1.0 - $b + $b * ($toks.Length / $avgLen))))
+        }
+        [double]$cos = 0.0
+        if ($useVec -and $chunks[$i]["vec"]) {
+            $cos = [Math]::Max(0.0, (Get-RagVectorCosine -A $qVec -B @($chunks[$i]["vec"])))
+        }
+        [double]$final = if ($useVec) { ($cos * 0.68) + ([Math]::Min(1.0, $bm25 / 6.0) * 0.32) } else { $bm25 }
+        if ($final -gt 0.01) {
+            $scores.Add(@{ score = $final; bm25 = $bm25; cos = $cos; chunk = $chunks[$i] })
+        }
+    }
+    $cap = [Math]::Max(1, [Math]::Min(10, $TopK))
+    $top = @($scores | Sort-Object { $_.score } -Descending | Select-Object -First $cap)
+    $modeLbl = if ($useVec) { "hybrid ($($doc['embedModel']))" } else { "lexical BM25" }
+    if ($top.Count -eq 0) {
+        return @{ ok = $true; mode = $modeLbl; output = "search_docs '$Query' [$modeLbl] -> 0 matching chunks in '$norm'." }
+    }
+    $outLines = @("search_docs '$Query' ($($top.Count) hit(s), $modeLbl):")
+    foreach ($hit in $top) {
+        $ch = $hit.chunk
+        $snip = ([string]$ch["text"]).Trim()
+        if ($snip.Length -gt 700) { $snip = $snip.Substring(0, 700) + "`n..." }
+        $outLines += "`n--- $($ch['path']):$($ch['startLine'])-$($ch['endLine']) (score=$([Math]::Round($hit.score, 3))) ---`n$snip"
+    }
+    return @{ ok = $true; mode = $modeLbl; output = ($outLines -join "`n") }
+}
+
 function global:Get-DynamicAgentSystemPromptV2 {
-    param($State, [string]$AgentMode = "confirm", [bool]$UseNativeTools = $true, [int]$Step = 1, [int]$MaxSteps = 25)
-    $workDir = if ($State -and $State.RootDir) { $State.RootDir } else { [Environment]::GetFolderPath("Desktop") }
+    param($State, [string]$AgentMode = "confirm", [bool]$UseNativeTools = $true, [int]$Step = 1, [int]$MaxSteps = 25, [string]$WorkDirOverride = "", [bool]$LockToWorkDir = $false, [string]$ChatId = "default")
+    $hasValidOverride = ($WorkDirOverride -and (Test-Path -LiteralPath $WorkDirOverride -PathType Container))
+    $workDir = if ($hasValidOverride) { [System.IO.Path]::GetFullPath($WorkDirOverride) }
+               elseif ($State -and $State.RootDir) { $State.RootDir }
+               else { [Environment]::GetFolderPath("Desktop") }
     $desktopDir = [Environment]::GetFolderPath("Desktop")
     $sys = Get-SystemHardwareProfile -State $State
 
@@ -233,7 +1739,7 @@ function global:Get-DynamicAgentSystemPromptV2 {
     $missing = @()
     foreach ($tool in @(
         @{ Name = "Python"; Cmd = "python" }, @{ Name = "Node.js"; Cmd = "node" },
-        @{ Name = "Git"; Cmd = "git" }, @{ Name = "winget"; Cmd = "winget" },
+        @{ Name = "Git"; Cmd = "git" }, @{ Name = "ripgrep (rg)"; Cmd = "rg" }, @{ Name = "winget"; Cmd = "winget" },
         @{ Name = "Ollama"; Cmd = "ollama" }, @{ Name = "Tailscale"; Cmd = "tailscale" }
     )) {
         if (Get-Command $tool.Cmd -ErrorAction SilentlyContinue) { $installed += $tool.Name } else { $missing += $tool.Name }
@@ -250,6 +1756,7 @@ function global:Get-DynamicAgentSystemPromptV2 {
         "`n- On-demand skills (call load_skill): " + (($skills | ForEach-Object { "$($_.name)" }) -join ", ")
     } else { "" }
     $missingLine = if ($missing.Count -gt 0) { "`n- Not on PATH: $($missing -join ', ')" } else { "" }
+    $lockLine = if ($hasValidOverride -and $LockToWorkDir) { "`n- Folder Lock: ENABLED — file write/edit/move/delete/export_pdf are strictly fenced inside '$workDir' (note: PowerShell itself runs on the host)." } else { "" }
     $nowStr = (Get-Date).ToString("yyyy-MM-dd HH:mm")
     $envBlock = @"
 ENVIRONMENT:
@@ -257,9 +1764,22 @@ ENVIRONMENT:
 - OS: $($sys.os) (PowerShell 5.1 / .NET Framework 4.8)
 - Hardware: $($sys.cpu) ($($sys.cpuCores) threads), $($sys.ramGb) GB RAM, $($sys.shortLabel)
 - Desktop: $desktopDir
-- Working Directory: $workDir
+- Working Directory: $workDir$lockLine
 - Available Tools: $($installed -join ', ')$missingLine$pdfHintLine$skillsLine
 "@
+
+    $extraBlocks = New-Object System.Collections.Generic.List[string]
+    if ($hasValidOverride) {
+        $instr = Get-ProjectInstructionsBlock -WorkDir $workDir
+        if ($instr) { $extraBlocks.Add($instr) }
+        $repoMap = Get-CompactRepoMap -State $State -WorkDir $workDir
+        if ($repoMap) { $extraBlocks.Add($repoMap) }
+    }
+    $notesTxt = Get-AgentNotesText -State $State -ChatId $ChatId
+    if ($notesTxt) {
+        $extraBlocks.Add("PINNED TASK SCRATCHPAD (survives compaction):`n$notesTxt")
+    }
+    $extraText = if ($extraBlocks.Count -gt 0) { "`n`n" + ($extraBlocks -join "`n`n") } else { "" }
 
     $modeNorm = ($AgentMode -replace '\s+', '').ToLowerInvariant()
     $stateBlock = switch ($modeNorm) {
@@ -277,10 +1797,10 @@ ENVIRONMENT:
     }
 
     $formatNote = if (-not $UseNativeTools) {
-        "`nFALLBACK FORMAT: Output ONLY <agent_tool>{`"action`": `"name`", ...}</agent_tool> with double-escaped \\\\ paths. Actions: list_dir(path), glob_files(path,pattern), grep_search(path,pattern), read_file(path,start_line,end_line), write_file(path,content), patch_file(path,target,replacement), multi_edit(path,edits), move_file(source,destination), delete_file(path), run_powershell(command,timeout_sec), export_pdf(html_path,pdf_path), update_plan(steps), web_search(query), fetch_webpage(url)."
+        "`nFALLBACK FORMAT: Output ONLY <agent_tool>{`"action`": `"name`", ...}</agent_tool> with double-escaped \\\\ paths. Actions: list_dir(path), glob_files(path,pattern), grep_search(path,pattern), read_file(path,start_line,end_line), write_file(path,content), patch_file(path,target,replacement), multi_edit(path,edits), move_file(source,destination), delete_file(path), run_powershell(command,timeout_sec), start_background(command,label), list_jobs(), read_job_log(job_id), stop_job(job_id), git_status(), git_diff(), git_checkpoint(op,message,ref), index_docs(path), search_docs(query,path,top_k), update_notes(content,mode), export_pdf(html_path,pdf_path), update_plan(steps), web_search(query), fetch_webpage(url)."
     } else { "" }
 
-    return "$($global:StrictAgentPromptV2)`n`n$envBlock`n`n$stateBlock$budgetNote$formatNote"
+    return "$($global:StrictAgentPromptV2)`n`n$envBlock$extraText`n`n$stateBlock$budgetNote$formatNote"
 }
 
 # ==============================================================================
@@ -900,13 +2420,63 @@ function global:Invoke-GlobFiles {
     return @{ ok = $true; output = ($lines -join "`n") }
 }
 
+function global:Find-RipgrepExe {
+    param($State = $null)
+    if ($State -and $State.ContainsKey("RgPathCache") -and $null -ne $State.RgPathCache) {
+        return $(if ($State.RgPathCache -eq "NONE") { "" } else { [string]$State.RgPathCache })
+    }
+    $rgCmd = Get-Command rg -ErrorAction SilentlyContinue
+    $found = if ($rgCmd -and $rgCmd.Source) { [string]$rgCmd.Source } else { "" }
+    if (-not $found -and $env:LOCALAPPDATA) {
+        $wgPkgRoot = Join-Path $env:LOCALAPPDATA "Microsoft\WinGet\Packages"
+        if (Test-Path -LiteralPath $wgPkgRoot -PathType Container) {
+            $wgHit = Get-ChildItem -LiteralPath $wgPkgRoot -Filter "rg.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wgHit) { $found = [string]$wgHit.FullName }
+        }
+    }
+    if ($State) { $State.RgPathCache = if ($found) { $found } else { "NONE" } }
+    return $found
+}
+
 function global:Invoke-GrepSearch {
-    param([string]$RootPath, [string]$Pattern, [string]$Filter = "*", [bool]$CaseSensitive = $false, [bool]$Literal = $false, [int]$MaxResults = 60)
+    param([string]$RootPath, [string]$Pattern, [string]$Filter = "*", [bool]$CaseSensitive = $false, [bool]$Literal = $false, [int]$MaxResults = 60, $State = $null)
     if ([string]::IsNullOrWhiteSpace($RootPath) -or -not (Test-Path -LiteralPath $RootPath)) {
         return @{ ok = $false; output = "Path not found: $RootPath" }
     }
     if ([string]::IsNullOrEmpty($Pattern)) { return @{ ok = $false; output = "Missing 'pattern' parameter." } }
     $cap = [Math]::Max(1, [Math]::Min($MaxResults, 120))
+
+    # Fast path: auto-use ripgrep (rg) if installed on PATH or via WinGet (shared cache across runspaces)
+    $rgExe = Find-RipgrepExe -State $State
+    if ($rgExe) {
+        $rgArgs = @("--line-number", "--no-heading", "--color=never", "--max-count", "$cap", "--max-filesize", "2M",
+                    "--glob", "!.git", "--glob", "!node_modules", "--glob", "!bin", "--glob", "!obj", "--glob", "!__pycache__")
+        if ($Literal) { $rgArgs += "-F" }
+        if ($CaseSensitive) { $rgArgs += "-s" } else { $rgArgs += "-i" }
+        if ($Filter -and $Filter -ne "*") { $rgArgs += @("--glob", $Filter) }
+        $rgArgs += @("--", $Pattern, $RootPath)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $rgExe
+        $psi.Arguments = (($rgArgs | ForEach-Object { Quote-WinArg ([string]$_) }) -join ' ')
+        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8; $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+        $p = $null
+        try {
+            $p = [System.Diagnostics.Process]::Start($psi)
+            $outT = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($p.StandardOutput, 262144) } else { $p.StandardOutput.ReadToEndAsync() }
+            $errT = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($p.StandardError, 32768) } else { $p.StandardError.ReadToEndAsync() }
+            if ($p.WaitForExit(5000)) {
+                [void]$outT.Wait(500); [void]$errT.Wait(500)
+                if ($p.ExitCode -eq 1) { return @{ ok = $true; output = "grep_search '$Pattern' in $RootPath -> 0 matches [via rg]." } }
+                if ($p.ExitCode -eq 0) {
+                    $rgLines = @((($outT.Result -replace "`r`n", "`n").TrimEnd()).Split("`n") | Where-Object { $_ } | Select-Object -First $cap | ForEach-Object { if ($_.Length -gt 280) { $_.Substring(0, 280) + "..." } else { $_ } })
+                    return @{ ok = $true; output = ("grep_search '$Pattern' ($($rgLines.Count) match(es)) [via rg]:`n" + ($rgLines -join "`n")) }
+                }
+            } else { Stop-ProcessTree -Process $p }
+        } catch {} finally { if ($p) { try { $p.Dispose() } catch {} } }
+    }
+
     $skipRe = '(?i)\\(\.git|node_modules|bin|obj|__pycache__|\.venv|venv)(\\|$)'
     $binExts = @(".png",".jpg",".jpeg",".gif",".webp",".ico",".pdf",".zip",".gz",".exe",".dll",".pfx",".gguf",".bin",".woff",".woff2",".ttf",".mp4",".mp3")
     $regexOpts = if ($CaseSensitive) { [System.Text.RegularExpressions.RegexOptions]::None } else { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase }
@@ -1046,7 +2616,9 @@ function global:Invoke-AgentToolV2 {
         [string]$AgentMode = "confirm",
         [string]$ChatId = "default",
         [int]$ContextLimit = 12288,
-        $RunContext = $null
+        $RunContext = $null,
+        $McpToolMap = $null,
+        [string]$CallId = ""
     )
     $savedPin = Get-StudioPin -State $State
     if (-not ($IsLocal -or $IsSessionAuthenticated)) {
@@ -1062,11 +2634,20 @@ function global:Invoke-AgentToolV2 {
 
     $action = ([string]$Payload.action).Trim()
     $modeNorm = ($AgentMode -replace '\s+', '').ToLowerInvariant()
+    $baseWorkDir = ""
+    $lockWorkDir = $false
+    if ($RunContext -and $RunContext.WorkDir -and (Test-Path -LiteralPath ([string]$RunContext.WorkDir) -PathType Container)) {
+        $baseWorkDir = [System.IO.Path]::GetFullPath([string]$RunContext.WorkDir)
+        $lockWorkDir = [bool]$RunContext.LockToWorkDir
+    }
+    $effDefaultDir = if ($baseWorkDir) { $baseWorkDir }
+                     elseif ($State.RootDir -and (Test-Path -LiteralPath $State.RootDir)) { $State.RootDir }
+                     else { [Environment]::GetFolderPath("Desktop") }
     $targetDesc = if ($Payload.command) { [string]$Payload.command } elseif ($Payload.path) { [string]$Payload.path } elseif ($Payload.source) { [string]$Payload.source } elseif ($Payload.query) { [string]$Payload.query } else { $action }
 
     # Plan Mode safety enforcement (strict read-only!)
     if ($modeNorm -eq "plan") {
-        if ($action -in @("write_file","patch_file","multi_edit","append_to_file","move_file","delete_file","undo_last_edit","export_pdf","open_path")) {
+        if ($action -in @("write_file","patch_file","multi_edit","append_to_file","move_file","delete_file","undo_last_edit","export_pdf","open_path","start_background","stop_job","git_checkpoint") -or $action.StartsWith("mcp_")) {
             return @{ ok = $false; blockedByPlan = $true; output = "Plan mode (read-only) blocked '$action'. Continue investigating with read-only tools and record the planned edit in update_plan." }
         }
         if ($action -eq "run_powershell" -and (-not (Test-IsReadOnlyPowerShell -CommandText ([string]$Payload.command)))) {
@@ -1074,18 +2655,95 @@ function global:Invoke-AgentToolV2 {
         }
     }
 
+    function Test-FenceOrError([string]$CheckPath, [string]$ActName) {
+        if ($lockWorkDir -and $baseWorkDir -and (-not (Test-PathWithinWorkDir -TargetPath $CheckPath -WorkDir $baseWorkDir))) {
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action "FOLDER_LOCK_BLOCKED" -Target "$ActName -> $CheckPath" -Ok $false
+            return "Folder lock blocked '$ActName': '$CheckPath' is outside the chat's working folder '$baseWorkDir'. Use a path inside that folder or turn off 'Lock edits to folder'."
+        }
+        return ""
+    }
+
     $snapId = ""
     $res = $null
     try {
-        if ($action -eq "glob_files") {
-            $res = Invoke-GlobFiles -RootPath ([string]$Payload.path) -Pattern ([string]$Payload.pattern) -MaxResults $(if ($Payload.max_results) { [int]$Payload.max_results } else { 80 })
-            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$($Payload.path) | $($Payload.pattern)" -Ok $res.ok
+        if ($action.StartsWith("mcp_")) {
+            $effMap = if ($McpToolMap) { $McpToolMap } else { (Get-McpActiveToolMap -State $State).Map }
+            if ($effMap -and $effMap.ContainsKey($action)) {
+                $res = Invoke-McpCallTool -State $State -Entry $effMap[$action] -Payload $Payload
+                Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $effMap[$action].Server.name -Ok ([bool]$res.ok)
+            } else {
+                $res = @{ ok = $false; output = "MCP tool not found or server offline: $action" }
+            }
+        }
+        elseif ($action -eq "update_notes") {
+            $nc = if ($null -ne $Payload.content) { [string]$Payload.content } else { "" }
+            $nm = if ($Payload.mode -eq "append") { "append" } else { "replace" }
+            $res = Save-AgentNotesText -State $State -ChatId $ChatId -Content $nc -Mode $nm
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$ChatId ($nm)" -Ok ([bool]$res.ok)
+        }
+        elseif ($action -eq "start_background") {
+            $cwdArg = if ($Payload.cwd) { Resolve-AgentToolPath -RawPath ([string]$Payload.cwd) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $res = Start-BackgroundAgentJob -State $State -Command ([string]$Payload.command) -Label ([string]$Payload.label) -WorkDir $cwdArg -ChatId $ChatId
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target ([string]$Payload.command) -Ok ([bool]$res.ok)
+        }
+        elseif ($action -eq "list_jobs") {
+            $jobs = @(Get-BackgroundAgentJobsList -State $State)
+            if ($jobs.Count -eq 0) { $res = @{ ok = $true; output = "No background jobs tracked." } }
+            else {
+                $lines = @("Background jobs ($($jobs.Count)):")
+                foreach ($jb in $jobs) {
+                    $ec = if ($null -ne $jb.exitCode) { " exit=$($jb.exitCode)" } else { "" }
+                    $lines += "- $($jb.id) | $($jb.status)$ec | PID=$($jb.pid) | $($jb.uptimeSec)s | $($jb.logBytes) B | $($jb.label)"
+                }
+                $res = @{ ok = $true; jobs = $jobs; output = ($lines -join "`n") }
+            }
+        }
+        elseif ($action -eq "read_job_log") {
+            $tl = if ($Payload.tail_lines) { [int]$Payload.tail_lines } else { 60 }
+            $res = Read-BackgroundAgentJobLog -State $State -JobId ([string]$Payload.job_id) -TailLines $tl
+        }
+        elseif ($action -eq "stop_job") {
+            $res = Stop-BackgroundAgentJob -State $State -JobId ([string]$Payload.job_id)
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target ([string]$Payload.job_id) -Ok ([bool]$res.ok)
+        }
+        elseif ($action -eq "git_status") {
+            $gd = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $res = Invoke-GitStatusTool -Dir $gd
+        }
+        elseif ($action -eq "git_diff") {
+            $gd = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $res = Invoke-GitDiffTool -Dir $gd -Staged ([bool]$Payload.staged) -File ([string]$Payload.file)
+        }
+        elseif ($action -eq "git_checkpoint") {
+            $gd = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $gcOp = if ($Payload.op) { [string]$Payload.op } elseif ($Payload.action_type) { [string]$Payload.action_type } elseif ($Payload._arg_action) { [string]$Payload._arg_action } else { "" }
+            if ($lockWorkDir -and $baseWorkDir -and ($gcOp -eq "restore")) {
+                $fErr = Test-FenceOrError -CheckPath $gd -ActName $action
+                if ($fErr) { return @{ ok = $false; output = $fErr } }
+            }
+            $res = Invoke-GitCheckpointTool -Dir $gd -Action $gcOp -Message ([string]$Payload.message) -Ref ([string]$Payload.ref)
+        }
+        elseif ($action -eq "index_docs") {
+            $rd = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $res = Invoke-RagIndexDocs -State $State -FolderPath $rd -PreferredModel ([string]$Payload.model) -Force ([bool]$Payload.force)
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$rd ($($res.mode))" -Ok ([bool]$res.ok)
+        }
+        elseif ($action -eq "search_docs") {
+            $rd = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $tk = if ($Payload.top_k) { [int]$Payload.top_k } else { 5 }
+            $res = Invoke-RagSearchDocs -State $State -FolderPath $rd -Query ([string]$Payload.query) -TopK $tk
+        }
+        elseif ($action -eq "glob_files") {
+            $rp = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+            $res = Invoke-GlobFiles -RootPath $rp -Pattern ([string]$Payload.pattern) -MaxResults $(if ($Payload.max_results) { [int]$Payload.max_results } else { 80 })
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$rp | $($Payload.pattern)" -Ok $res.ok
         }
         elseif ($action -eq "grep_search") {
+            $rp = if ($Payload.path) { Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
             $flt = if ($Payload.filter) { [string]$Payload.filter } else { "*" }
             $maxR = if ($Payload.max_results) { [int]$Payload.max_results } else { 60 }
-            $res = Invoke-GrepSearch -RootPath ([string]$Payload.path) -Pattern ([string]$Payload.pattern) -Filter $flt -CaseSensitive ([bool]$Payload.case_sensitive) -Literal ([bool]$Payload.literal) -MaxResults $maxR
-            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$($Payload.path) | $($Payload.pattern)" -Ok $res.ok
+            $res = Invoke-GrepSearch -RootPath $rp -Pattern ([string]$Payload.pattern) -Filter $flt -CaseSensitive ([bool]$Payload.case_sensitive) -Literal ([bool]$Payload.literal) -MaxResults $maxR -State $State
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$rp | $($Payload.pattern)" -Ok $res.ok
         }
         elseif ($action -eq "load_skill") {
             $res = Invoke-LoadSkill -State $State -SkillName ([string]$Payload.name)
@@ -1104,18 +2762,23 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; planSteps = $steps; output = "Plan updated ($doneCnt/$($steps.Count) done)." }
         }
         elseif ($action -eq "read_file") {
-            $p = [string]$Payload.path
+            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for read_file." } }
-            $res = Invoke-AgentTool -State $State -Payload $Payload -IsLocal $IsLocal -RemoteIp $RemoteIp -IsSessionAuthenticated $true
+            $effP = @{ action = "read_file"; path = $p }
+            if ($null -ne $Payload.start_line) { $effP.start_line = $Payload.start_line }
+            if ($null -ne $Payload.end_line) { $effP.end_line = $Payload.end_line }
+            $res = Invoke-AgentTool -State $State -Payload $effP -IsLocal $IsLocal -RemoteIp $RemoteIp -IsSessionAuthenticated $true
         }
         elseif ($action -eq "write_file") {
-            $p = [string]$Payload.path
+            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             $hasContent = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("content")) -or ($null -ne $Payload.PSObject.Properties["content"])
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter." } }
+            $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not $hasContent -or $null -eq $Payload.content) { return @{ ok = $false; validationError = $true; output = "Missing required 'content' parameter for write_file (refusing to overwrite with empty content)." } }
             $snapId = Save-AgentSnapshot -State $State -ChatId $ChatId -Action $action -TargetPath $p
             $contentStr = [string]$Payload.content
             Write-FileAtomicSafe -FilePath $p -Content $contentStr -PreserveExistingBom $true
+            if ($State.RepoMapCache -and $baseWorkDir) { $State.RepoMapCache.Remove($baseWorkDir.ToLowerInvariant()) | Out-Null }
             $fi = Get-Item -LiteralPath $p
             $lineCnt = 1 + ([regex]::Matches($contentStr, "`n")).Count
             $lint = Test-CodeSyntaxAfterEdit -FilePath $p
@@ -1123,10 +2786,11 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = $false; output = "Saved: $p ($lineCnt lines, $($fi.Length) bytes).$lint" }
         }
         elseif ($action -eq "patch_file") {
-            $p = [string]$Payload.path
+            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             $hasTgt = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("target")) -or ($null -ne $Payload.PSObject.Properties["target"])
             $hasRep = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("replacement")) -or ($null -ne $Payload.PSObject.Properties["replacement"])
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for patch_file." } }
+            $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
             if (-not $hasTgt -or [string]::IsNullOrEmpty([string]$Payload.target)) { return @{ ok = $false; validationError = $true; output = "Missing required 'target' parameter for patch_file." } }
             if (-not $hasRep -or $null -eq $Payload.replacement) { return @{ ok = $false; validationError = $true; output = "Missing required 'replacement' parameter for patch_file (pass empty string explicitly to delete)." } }
@@ -1151,9 +2815,10 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = [bool]$diff.Truncated; output = "Patched [$($m.Strategy)] in $p ($($fi.Length) bytes).$lint$dupWarn`n$($diff.Text)" }
         }
         elseif ($action -eq "multi_edit") {
-            $p = [string]$Payload.path
+            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             $edits = @($Payload.edits)
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for multi_edit." } }
+            $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
             if (-not $edits -or $edits.Count -eq 0) { return @{ ok = $false; validationError = $true; output = "Missing non-empty 'edits' array." } }
             $orig = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
@@ -1185,9 +2850,10 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = [bool]$diff.Truncated; output = "Applied $($edits.Count) edits atomically [$($strategies -join ', ')] in $p ($($fi.Length) bytes).$lint$dupWarn`n$($diff.Text)" }
         }
         elseif ($action -eq "append_to_file") {
-            $p = [string]$Payload.path
+            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             $hasContent = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("content")) -or ($null -ne $Payload.PSObject.Properties["content"])
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing 'path' parameter." } }
+            $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not $hasContent -or $null -eq $Payload.content) { return @{ ok = $false; validationError = $true; output = "Missing 'content' parameter." } }
             $snapId = Save-AgentSnapshot -State $State -ChatId $ChatId -Action $action -TargetPath $p
             $existing = if (Test-Path -LiteralPath $p -PathType Leaf) { [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8) } else { "" }
@@ -1199,9 +2865,12 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; output = "Appended +$($c.Length) chars to $p (total $($fi.Length) bytes).$lint" }
         }
         elseif ($action -eq "move_file") {
-            $src = [string]$Payload.source; $dst = [string]$Payload.destination
+            $src = Resolve-AgentToolPath -RawPath ([string]$Payload.source) -BaseDir $effDefaultDir
+            $dst = Resolve-AgentToolPath -RawPath ([string]$Payload.destination) -BaseDir $effDefaultDir
             if ([string]::IsNullOrWhiteSpace($src) -or -not (Test-Path -LiteralPath $src -PathType Leaf)) { return @{ ok = $false; output = "Source file not found: $src" } }
             if ([string]::IsNullOrWhiteSpace($dst)) { return @{ ok = $false; validationError = $true; output = "Missing 'destination' parameter." } }
+            $fErr1 = Test-FenceOrError -CheckPath $src -ActName $action; if ($fErr1) { return @{ ok = $false; output = $fErr1 } }
+            $fErr2 = Test-FenceOrError -CheckPath $dst -ActName $action; if ($fErr2) { return @{ ok = $false; output = $fErr2 } }
             # If destination is an existing directory, resolve exact leaf file path so Undo never moves the whole folder!
             if (Test-Path -LiteralPath $dst -PathType Container) {
                 $dst = Join-Path $dst (Split-Path -Leaf $src)
@@ -1210,19 +2879,29 @@ function global:Invoke-AgentToolV2 {
             $parent = Split-Path -Parent $dst
             if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
             Move-Item -LiteralPath $src -Destination $dst -Force
+            if ($State.RepoMapCache -and $baseWorkDir) { $State.RepoMapCache.Remove($baseWorkDir.ToLowerInvariant()) | Out-Null }
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$src -> $dst" -Ok $true
             $res = @{ ok = $true; snapshotId = $snapId; path = $src; output = "Moved: $src -> $dst" }
         }
         elseif ($action -eq "delete_file") {
-            $p = [string]$Payload.path
+            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
+            $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             $snapId = Save-AgentSnapshot -State $State -ChatId $ChatId -Action $action -TargetPath $p
             Remove-Item -LiteralPath $p -Force
+            if ($State.RepoMapCache -and $baseWorkDir) { $State.RepoMapCache.Remove($baseWorkDir.ToLowerInvariant()) | Out-Null }
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $true
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; output = "Deleted (undo snapshot saved): $p" }
         }
         elseif ($action -eq "undo_last_edit") {
             $reqSnap = if ($Payload.snapshot_id) { ([string]$Payload.snapshot_id).Trim() } elseif ($Payload.snapshotId) { ([string]$Payload.snapshotId).Trim() } else { "" }
+            if ($lockWorkDir -and $baseWorkDir) {
+                $snaps = @(Get-AgentSnapshots -State $State -ChatId $ChatId -Limit 40)
+                $targetSnap = if ($reqSnap) { $snaps | Where-Object { $_.snapshotId -eq $reqSnap } | Select-Object -First 1 } else { $snaps | Where-Object { -not $_.undone } | Select-Object -First 1 }
+                if ($targetSnap -and $targetSnap.path) {
+                    $fErr = Test-FenceOrError -CheckPath ([string]$targetSnap.path) -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
+                }
+            }
             $ur = Restore-AgentSnapshot -State $State -ChatId $ChatId -SnapshotId $reqSnap
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$($ur.snapshotId) ($($ur.path))" -Ok ([bool]$ur.ok)
             $res = @{ ok = [bool]$ur.ok; output = $(if ($ur.ok) { [string]$ur.message } else { [string]$ur.error }) }
@@ -1237,7 +2916,7 @@ function global:Invoke-AgentToolV2 {
             }
             $timeoutSec = 60
             if ($null -ne $Payload.timeout_sec) { $tVal = [int]$Payload.timeout_sec; if ($tVal -ge 5 -and $tVal -le 120) { $timeoutSec = $tVal } }
-            $defaultDir = if ($State.RootDir -and (Test-Path -LiteralPath $State.RootDir)) { $State.RootDir } else { [Environment]::GetFolderPath("Desktop") }
+            $defaultDir = $effDefaultDir
             $sessId = if ($Payload.session_id) { ([string]$Payload.session_id).Trim() } else { "" }
             if ($sessId -and [bool]$Payload.reset) { Save-ShellSessionCwd -State $State -SessionId $sessId -Cwd $defaultDir }
             $workDir = if ($sessId) { Get-ShellSessionCwd -State $State -SessionId $sessId -DefaultDir $defaultDir } else { $defaultDir }
@@ -1261,27 +2940,55 @@ function global:Invoke-AgentToolV2 {
             $psi.WorkingDirectory = $workDir
 
             $proc = $null
+            $jobObj = $null
+            $liveToolId = if ($CallId) { $CallId } else { "ps_" + [guid]::NewGuid().ToString("N").Substring(0, 6) }
+            $startedMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             try {
                 $proc = [System.Diagnostics.Process]::Start($psi)
-                # Bounded incremental native CLR async readers cap RAM at 4 MB stdout / 1 MB stderr (chatbox pattern)
-                $outTask = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($proc.StandardOutput, 4194304) } else { $proc.StandardOutput.ReadToEndAsync() }
-                $errTask = if ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($proc.StandardError, 1048576) } else { $proc.StandardError.ReadToEndAsync() }
+                # Supervise child + ALL grandchildren via Win32 Job Object (kill-on-close + 2 GB memory cap)
+                if ('OnyxWinJobObject' -as [type]) {
+                    $jobObj = [OnyxWinJobObject]::new([uint64]2147483648)
+                    [void]$jobObj.AssignProcess($proc)
+                }
+                # Live incremental CLR async readers stream output safely without touching StreamReader from 2 threads
+                $hasLive = ('OnyxLiveStreamReader' -as [type]) -ne $null
+                $outLive = if ($hasLive) { [OnyxLiveStreamReader]::new($proc.StandardOutput, 4194304) } else { $null }
+                $errLive = if ($hasLive) { [OnyxLiveStreamReader]::new($proc.StandardError, 1048576) } else { $null }
+                $outTask = if ($hasLive) { $outLive.Task } elseif ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($proc.StandardOutput, 4194304) } else { $proc.StandardOutput.ReadToEndAsync() }
+                $errTask = if ($hasLive) { $errLive.Task } elseif ('OnyxBoundedStreamReader' -as [type]) { [OnyxBoundedStreamReader]::ReadAsync($proc.StandardError, 1048576) } else { $proc.StandardError.ReadToEndAsync() }
 
                 $deadline = [DateTime]::UtcNow.AddSeconds($timeoutSec)
                 $cancelledMidRun = $false
                 $exited = $false
+                $lastLivePush = [DateTime]::MinValue
                 while ([DateTime]::UtcNow -lt $deadline) {
-                    if ($proc.WaitForExit(200)) { $exited = $true; break }
+                    if ($proc.WaitForExit(140)) { $exited = $true; break }
                     if ($RunContext -and $RunContext.CancelRequested) { $cancelledMidRun = $true; break }
+                    if ($RunContext -and $hasLive -and (([DateTime]::UtcNow - $lastLivePush).TotalMilliseconds -ge 160)) {
+                        $lastLivePush = [DateTime]::UtcNow
+                        $tailOut = $outLive.SnapshotTail(3600)
+                        $tailErr = $errLive.SnapshotTail(1200)
+                        $liveCombined = $tailOut
+                        if ($tailErr) {
+                            $ceLive = if (Get-Command Format-StderrText -ErrorAction SilentlyContinue) { Format-StderrText -ErrText $tailErr } else { $tailErr }
+                            if ($ceLive) { $liveCombined = ($liveCombined + "`n[STDERR]:`n" + $ceLive).Trim() }
+                        }
+                        if ($liveCombined -or (([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - $startedMs) -ge 450)) {
+                            $RunContext.LiveToolOutput = @{ id = $liveToolId; action = "run_powershell"; command = $cmd; output = $liveCombined; startedMs = $startedMs }
+                        }
+                    }
                 }
+                if ($RunContext) { $RunContext.LiveToolOutput = $null }
 
                 if ($cancelledMidRun) {
+                    if ($jobObj) { $jobObj.Terminate(1) }
                     Stop-ProcessTree -Process $proc
                     Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$cmd (CANCELLED)" -Ok $false
                     $res = @{ ok = $false; exitCode = -1; cancelled = $true; output = "[Cancelled by user — process tree terminated]" }
                 } elseif (-not $exited) {
+                    if ($jobObj) { $jobObj.Terminate(1) }
                     Stop-ProcessTree -Process $proc
-                    $partialOut = if ($outTask.Wait(400)) { $outTask.Result } else { "" }
+                    $partialOut = if ($outTask.Wait(400)) { $outTask.Result } elseif ($outLive) { $outLive.SnapshotTail(8000) } else { "" }
                     Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $cmd -Ok $false
                     $res = @{ ok = $false; exitCode = -1; output = ($partialOut + "`n[TIMEOUT after ${timeoutSec}s — process tree terminated]").Trim() }
                 } else {
@@ -1312,6 +3019,8 @@ function global:Invoke-AgentToolV2 {
                     $res = @{ ok = $ok; exitCode = $proc.ExitCode; hasStderr = $hasStderr; output = "$hdr`n$($combined.Trim())" }
                 }
             } finally {
+                if ($RunContext) { $RunContext.LiveToolOutput = $null }
+                if ($jobObj) { try { $jobObj.Dispose() } catch {} }
                 if ($proc) { try { $proc.Dispose() } catch {} }
             }
         }
@@ -1327,8 +3036,28 @@ function global:Invoke-AgentToolV2 {
             }
         }
         else {
-            # Delegate remaining read/utility actions (list_dir, read_file, export_pdf, web_search, fetch_webpage, open_path)
-            $res = Invoke-AgentTool -State $State -Payload $Payload -IsLocal $IsLocal -RemoteIp $RemoteIp -IsSessionAuthenticated $true
+            # Resolve relative paths for list_dir/export_pdf/open_path & enforce folder lock on export_pdf output!
+            $effDel = @{ action = $action }
+            if ($Payload -is [System.Collections.IDictionary]) {
+                foreach ($pk in $Payload.Keys) { $effDel[[string]$pk] = $Payload[$pk] }
+            } elseif ($Payload) {
+                foreach ($pp in $Payload.PSObject.Properties) { $effDel[$pp.Name] = $pp.Value }
+            }
+            if ($action -eq "list_dir") {
+                $lp = if ($effDel.path) { Resolve-AgentToolPath -RawPath ([string]$effDel.path) -BaseDir $effDefaultDir } else { $effDefaultDir }
+                $effDel.path = $lp
+            } elseif ($action -eq "export_pdf") {
+                if ($effDel.html_path) { $effDel.html_path = Resolve-AgentToolPath -RawPath ([string]$effDel.html_path) -BaseDir $effDefaultDir }
+                if ($effDel.pdf_path) { $effDel.pdf_path = Resolve-AgentToolPath -RawPath ([string]$effDel.pdf_path) -BaseDir $effDefaultDir }
+                elseif ($effDel.html_path) { $effDel.pdf_path = [System.IO.Path]::ChangeExtension([string]$effDel.html_path, ".pdf") }
+                if ($effDel.pdf_path) {
+                    $fErr = Test-FenceOrError -CheckPath ([string]$effDel.pdf_path) -ActName $action
+                    if ($fErr) { return @{ ok = $false; output = $fErr } }
+                }
+            } elseif ($action -eq "open_path" -and $effDel.path -and ($effDel.path -notmatch '^https?://')) {
+                $effDel.path = Resolve-AgentToolPath -RawPath ([string]$effDel.path) -BaseDir $effDefaultDir
+            }
+            $res = Invoke-AgentTool -State $State -Payload $effDel -IsLocal $IsLocal -RemoteIp $RemoteIp -IsSessionAuthenticated $true
         }
     } catch {
         Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $targetDesc -Ok $false
@@ -1517,7 +3246,7 @@ function global:Invoke-ExtractTextToolCalls {
     # When native tools are supported, only extract fenced/raw JSON if the whole response is predominantly a JSON tool block (avoid prose examples!)
     $trimmed = $Text.Trim()
     if ($NativeToolsEnabled -and (-not ($trimmed.StartsWith('{') -or $trimmed.StartsWith('```')))) { return $null }
-    $toolNamesRe = '(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot)'
+    $toolNamesRe = '(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|update_notes|start_background|list_jobs|read_job_log|stop_job|git_status|git_diff|git_checkpoint|index_docs|search_docs|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot|mcp_[a-zA-Z0-9_-]+)'
     $fencePat = '```(?:json)?\s*(\{\s*"action"\s*:\s*"' + $toolNamesRe + '"[\s\S]*?\})\s*```'
     if ($Text -match $fencePat) { return $Matches[1].Trim() }
     # Balanced-brace extraction prevents greedy [\s\S]*\} from swallowing trailing prose braces
@@ -1614,7 +3343,18 @@ function global:Invoke-ExecuteServerAgentLoop {
     $dirtyExecFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $verifyNudged = $false
     $forceTextToolsOnce = $false
+    $escalateThinkOnce = $false
+    $escalateThinkCooldown = 0
     $allowInSession = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+    # Load optional enabled HTTP MCP servers once per run (never hangs if offline)
+    $mcpBundle = Get-McpActiveToolMap -State $State
+    $mcpToolMap = $mcpBundle.Map
+    $combinedTools = @($global:AgentToolsSchemaV2)
+    if ($mcpBundle.Schemas -and $mcpBundle.Schemas.Count -gt 0) { $combinedTools += @($mcpBundle.Schemas) }
+    foreach ($mn in @($mcpBundle.Notices)) {
+        Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = [string]$mn }
+    }
 
     try {
         for ($step = 1; $step -le $maxSteps; $step++) {
@@ -1646,7 +3386,7 @@ function global:Invoke-ExecuteServerAgentLoop {
             }
 
             # Build per-step dynamic system prompt + boundary-aligned compaction
-            $dynPrompt = Get-DynamicAgentSystemPromptV2 -State $State -AgentMode $modeNorm -UseNativeTools $stepToolsOk -Step $step -MaxSteps $maxSteps
+            $dynPrompt = Get-DynamicAgentSystemPromptV2 -State $State -AgentMode $modeNorm -UseNativeTools $stepToolsOk -Step $step -MaxSteps $maxSteps -WorkDirOverride ([string]$Run.WorkDir) -LockToWorkDir ([bool]$Run.LockToWorkDir) -ChatId $chatId
             $reqMsgs = New-Object System.Collections.ArrayList
             $userSys = if ($Run.UserSystemPrompt) { [string]$Run.UserSystemPrompt } else { "" }
             $fullSys = if ($userSys) { "$userSys`n`n$dynPrompt" } else { $dynPrompt }
@@ -1654,21 +3394,26 @@ function global:Invoke-ExecuteServerAgentLoop {
             foreach ($mm in $messages) { if ($mm.role -ne "system") { [void]$reqMsgs.Add($mm) } }
             $preparedMsgs = @(Invoke-CompactAgentMessages -Messages (Repair-ConversationToolSequence -Messages $reqMsgs.ToArray()) -ContextLimit $modelCtxLimit -ReserveTokens ([int]($modelCtxLimit * 0.20)))
 
+            # Auto-escalate thinking mode for 1 retry step after 2 consecutive failures
+            $stepWantThink = ($stepThinkOk -and ($wantThink -or $escalateThinkOnce))
+            $usedEscalationThisStep = $escalateThinkOnce
+            $escalateThinkOnce = $false
+
             # Build Ollama /api/chat streaming payload (counting both content & tool_calls JSON in prompt estimate!)
             $promptChars = 0
             foreach ($pm in $preparedMsgs) {
                 $promptChars += ([string]$pm.content).Length
                 if ($pm.tool_calls) { try { $promptChars += (ConvertTo-JsonLarge -InputObject $pm.tool_calls).Length } catch { $promptChars += 256 } }
             }
-            $estTok = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsOk) { 1900 } else { 400 })
+            $estTok = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsOk) { 1900 + ($mcpBundle.Schemas.Count * 140) } else { 400 })
             $safeNumPred = [Math]::Max(1024, [Math]::Min($(if ($modelCtxLimit -le 12288) { 6144 } else { 8192 }), $modelCtxLimit - $estTok - 256))
             $opts = @{ num_ctx = $modelCtxLimit; num_predict = $safeNumPred }
-            if ((-not $wantThink) -and ($stepModel -match 'qwen3')) { $opts.temperature = 0.7; $opts.top_p = 0.8; $opts.top_k = 20; $opts.repeat_penalty = 1.0 }
+            if ((-not $stepWantThink) -and ($stepModel -match 'qwen3')) { $opts.temperature = 0.7; $opts.top_p = 0.8; $opts.top_k = 20; $opts.repeat_penalty = 1.0 }
             if ($Run.Temperature -ne $null) { $opts.temperature = [double]$Run.Temperature }
 
             $olPayload = @{ model = $stepModel; messages = $preparedMsgs; options = $opts; stream = $true }
-            if ($stepThinkOk) { $olPayload.think = if ($stepModel -match 'gpt-oss') { if ($wantThink) { $true } else { "low" } } else { $wantThink } }
-            if ($stepToolsOk) { $olPayload.tools = $global:AgentToolsSchemaV2 }
+            if ($stepThinkOk) { $olPayload.think = if ($stepModel -match 'gpt-oss') { if ($stepWantThink) { $true } else { "low" } } else { $stepWantThink } }
+            if ($stepToolsOk) { $olPayload.tools = $combinedTools }
 
             $reqId = "run_$($Run.Id)_s$step"
             $cancelledBeforeStart = $false
@@ -1699,14 +3444,14 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $gotAnyChunk = $false
                 try {
                     if ($stepAttempts -gt 1) {
-                        $estTokR = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsCur) { 1900 } else { 400 })
+                        $estTokR = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsCur) { 1900 + ($mcpBundle.Schemas.Count * 140) } else { 400 })
                         $safePredR = [Math]::Max(512, [Math]::Min($(if ($stepCtxCur -le 12288) { 4096 } else { 6144 }), $stepCtxCur - $estTokR - 256))
                         $optsR = @{ num_ctx = $stepCtxCur; num_predict = $safePredR }
-                        if ((-not $wantThink) -and ($stepModel -match 'qwen3')) { $optsR.temperature = 0.7; $optsR.top_p = 0.8; $optsR.top_k = 20; $optsR.repeat_penalty = 1.0 }
+                        if ((-not $stepWantThink) -and ($stepModel -match 'qwen3')) { $optsR.temperature = 0.7; $optsR.top_p = 0.8; $optsR.top_k = 20; $optsR.repeat_penalty = 1.0 }
                         if ($Run.Temperature -ne $null) { $optsR.temperature = [double]$Run.Temperature }
                         $olPayloadR = @{ model = $stepModel; messages = $preparedMsgs; options = $optsR; stream = $true }
-                        if ($stepThinkOk) { $olPayloadR.think = if ($stepModel -match 'gpt-oss') { if ($wantThink) { $true } else { "low" } } else { $wantThink } }
-                        if ($stepToolsCur) { $olPayloadR.tools = $global:AgentToolsSchemaV2 }
+                        if ($stepThinkOk) { $olPayloadR.think = if ($stepModel -match 'gpt-oss') { if ($stepWantThink) { $true } else { "low" } } else { $stepWantThink } }
+                        if ($stepToolsCur) { $olPayloadR.tools = $combinedTools }
                         $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olPayloadR))
                     }
                     $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
@@ -1886,9 +3631,14 @@ function global:Invoke-ExecuteServerAgentLoop {
                     }
                     $pay = @{ action = $fnName }
                     if ($argsObj -is [System.Collections.IDictionary]) {
-                        foreach ($ak in $argsObj.Keys) { $pay[[string]$ak] = $argsObj[$ak] }
+                        foreach ($ak in $argsObj.Keys) {
+                            $kStr = [string]$ak
+                            if ($kStr -eq "action") { $pay["_arg_action"] = $argsObj[$ak] } else { $pay[$kStr] = $argsObj[$ak] }
+                        }
                     } elseif ($argsObj) {
-                        foreach ($prop in $argsObj.PSObject.Properties) { $pay[$prop.Name] = $prop.Value }
+                        foreach ($prop in $argsObj.PSObject.Properties) {
+                            if ($prop.Name -eq "action") { $pay["_arg_action"] = $prop.Value } else { $pay[$prop.Name] = $prop.Value }
+                        }
                     }
                     [void]$parsedCalls.Add(@{ id = $tcId; payload = $pay; rawTc = $tc })
                 }
@@ -1960,43 +3710,111 @@ function global:Invoke-ExecuteServerAgentLoop {
             }
             [void]$messages.Add($asstMsg)
 
-            # Execute each tool call (with Confirm-mode confirmId verification, loop hashing, ValidationLoop, and mistake limit)
-            foreach ($pc in $parsedCalls) {
+            # Execute tool calls (parallelize consecutive pure read-only batches of 2+ on $State.ToolPool!)
+            $batchResults = New-Object System.Collections.Generic.List[object]
+            $pci = 0
+            while ($pci -lt $parsedCalls.Count) {
                 if ($Run.CancelRequested) { break }
+                $curPc = $parsedCalls[$pci]
+                $curName = [string]$curPc.payload.action
+                $canParallelBatch = ($State.ToolPool -ne $null) -and $global:ParallelSafeReadTools.Contains($curName)
+                if ($canParallelBatch) {
+                    $runEnd = $pci
+                    while (($runEnd + 1) -lt $parsedCalls.Count -and $global:ParallelSafeReadTools.Contains([string]$parsedCalls[$runEnd + 1].payload.action)) {
+                        $runEnd++
+                    }
+                    $batchLen = ($runEnd - $pci + 1)
+                    if ($batchLen -ge 2) {
+                        $subTasks = New-Object System.Collections.Generic.List[object]
+                        for ($bi = $pci; $bi -le $runEnd; $bi++) {
+                            $bPc = $parsedCalls[$bi]
+                            $psW = [powershell]::Create()
+                            $psW.RunspacePool = $State.ToolPool
+                            [void]$psW.AddScript({
+                                param($St, $Pay, [bool]$IsLoc, [string]$Ip, [string]$Mode, [string]$CId, [int]$CtxLim, $Rn, $McpMap)
+                                if (-not $global:_toolWorkerLoaded) {
+                                    Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
+                                    . $St.LibPath
+                                    . $St.AgentEnginePath
+                                    $global:_toolWorkerLoaded = $true
+                                }
+                                return (Invoke-AgentToolV2 -State $St -Payload $Pay -IsLocal $IsLoc -RemoteIp $Ip -IsSessionAuthenticated $true -AgentMode $Mode -ChatId $CId -ContextLimit $CtxLim -RunContext $Rn -McpToolMap $McpMap)
+                            }).AddArgument($State).AddArgument($bPc.payload).AddArgument($isLocal).AddArgument($remoteIp).AddArgument($modeNorm).AddArgument($chatId).AddArgument($modelCtxLimit).AddArgument($Run).AddArgument($mcpToolMap)
+                            $hW = $psW.BeginInvoke()
+                            $subTasks.Add(@{ PC = $bPc; PS = $psW; Handle = $hW })
+                        }
+                        # Wait cleanly in bounded loop respecting cancel
+                        foreach ($st in $subTasks) {
+                            while (-not $st.Handle.IsCompleted) {
+                                if ($Run.CancelRequested) { break }
+                                Start-Sleep -Milliseconds 30
+                            }
+                        }
+                        foreach ($st in $subTasks) {
+                            $erOut = $null
+                            try {
+                                if ($st.Handle.IsCompleted) {
+                                    $arr = $st.PS.EndInvoke($st.Handle)
+                                    $erOut = if ($arr -and $arr.Count -gt 0) { $arr[$arr.Count - 1] } else { @{ ok = $false; output = "Empty parallel tool result." } }
+                                } else {
+                                    $st.PS.Stop()
+                                    $erOut = @{ ok = $false; cancelled = $true; output = "[Cancelled by user]" }
+                                }
+                            } catch {
+                                $erOut = @{ ok = $false; output = "Parallel tool error: $($_.Exception.Message)" }
+                            } finally {
+                                try { $st.PS.Dispose() } catch {}
+                            }
+                            $batchResults.Add(@{ PC = $st.PC; Exec = $erOut; Parallel = $true })
+                        }
+                        $pci = $runEnd + 1
+                        continue
+                    }
+                }
+                $batchResults.Add(@{ PC = $curPc; Exec = $null; Parallel = $false })
+                $pci++
+            }
+
+            foreach ($br in $batchResults) {
+                if ($Run.CancelRequested) { break }
+                $pc = $br.PC
                 $tp = $pc.payload
                 $tName = [string]$tp.action
-                $needsConfirm = ($modeNorm -eq "confirm") -and (-not (Test-IsReadOnlyTool -ToolName $tName)) -and (-not $allowInSession.Contains($tName))
-                if ($needsConfirm) {
-                    [System.Threading.Monitor]::Enter($State.AgentRunsLock)
-                    try {
-                        $Run.ConfirmDecision = ""
-                        $Run.PendingConfirm = @{ id = $pc.id; action = $tName; payload = $tp }
-                        $Run.Status = "waiting_confirm"
-                    } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
-                    Add-AgentRunEvent -State $State -Run $Run -Type "confirm_request" -Data @{ id = $pc.id; action = $tName; payload = $tp; step = $step }
-                    # Wait up to 10 minutes for user decision (Run / Allow in session / Cancel)
-                    $deadline = [DateTime]::UtcNow.AddMinutes(10)
-                    while ([DateTime]::UtcNow -lt $deadline -and (-not $Run.CancelRequested) -and (-not $Run.ConfirmDecision)) {
-                        Start-Sleep -Milliseconds 150
+                $execData = $br.Exec
+                if ($null -eq $execData) {
+                    $needsConfirm = ($modeNorm -eq "confirm") -and (-not (Test-IsReadOnlyTool -ToolName $tName)) -and (-not $allowInSession.Contains($tName))
+                    if ($needsConfirm) {
+                        [System.Threading.Monitor]::Enter($State.AgentRunsLock)
+                        try {
+                            $Run.ConfirmDecision = ""
+                            $Run.PendingConfirm = @{ id = $pc.id; action = $tName; payload = $tp }
+                            $Run.Status = "waiting_confirm"
+                        } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+                        Add-AgentRunEvent -State $State -Run $Run -Type "confirm_request" -Data @{ id = $pc.id; action = $tName; payload = $tp; step = $step }
+                        # Wait up to 10 minutes for user decision (Run / Allow in session / Cancel)
+                        $deadline = [DateTime]::UtcNow.AddMinutes(10)
+                        while ([DateTime]::UtcNow -lt $deadline -and (-not $Run.CancelRequested) -and (-not $Run.ConfirmDecision)) {
+                            Start-Sleep -Milliseconds 150
+                        }
+                        $dec = ""
+                        [System.Threading.Monitor]::Enter($State.AgentRunsLock)
+                        try {
+                            $dec = [string]$Run.ConfirmDecision
+                            $Run.PendingConfirm = $null
+                            $Run.ConfirmDecision = ""
+                        } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+                        if ($Run.CancelRequested -or $dec -eq "cancel" -or -not $dec) {
+                            $Run.Status = "cancelled"
+                            Add-AgentRunEvent -State $State -Run $Run -Type "tool_result" -Data @{ id = $pc.id; action = $tName; ok = $false; output = "Cancelled by user."; payload = $tp }
+                            Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled at confirmation prompt." }
+                            return
+                        }
+                        if ($dec -eq "allow_session") { [void]$allowInSession.Add($tName) }
+                        $Run.Status = "running"
                     }
-                    $dec = ""
-                    [System.Threading.Monitor]::Enter($State.AgentRunsLock)
-                    try {
-                        $dec = [string]$Run.ConfirmDecision
-                        $Run.PendingConfirm = $null
-                        $Run.ConfirmDecision = ""
-                    } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
-                    if ($Run.CancelRequested -or $dec -eq "cancel" -or -not $dec) {
-                        $Run.Status = "cancelled"
-                        Add-AgentRunEvent -State $State -Run $Run -Type "tool_result" -Data @{ id = $pc.id; action = $tName; ok = $false; output = "Cancelled by user."; payload = $tp }
-                        Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled at confirmation prompt." }
-                        return
-                    }
-                    if ($dec -eq "allow_session") { [void]$allowInSession.Add($tName) }
-                    $Run.Status = "running"
-                }
 
-                $execData = Invoke-AgentToolV2 -State $State -Payload $tp -IsLocal $isLocal -RemoteIp $remoteIp -IsSessionAuthenticated $true -AgentMode $modeNorm -ChatId $chatId -ContextLimit $modelCtxLimit -RunContext $Run
+                    $execData = Invoke-AgentToolV2 -State $State -Payload $tp -IsLocal $isLocal -RemoteIp $remoteIp -IsSessionAuthenticated $true -AgentMode $modeNorm -ChatId $chatId -ContextLimit $modelCtxLimit -RunContext $Run -McpToolMap $mcpToolMap -CallId ([string]$pc.id)
+                }
                 if ($execData.cancelled -or $Run.CancelRequested) {
                     $Run.Status = "cancelled"
                     Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled by user." }
@@ -2014,9 +3832,17 @@ function global:Invoke-ExecuteServerAgentLoop {
                 if (-not $execData.ok) {
                     $consecutiveMistakes++
                     if ($execData.validationError) { $validationRetries++ }
+                    if ($escalateThinkCooldown -gt 0) { $escalateThinkCooldown-- }
+                    if ($consecutiveMistakes -ge 2 -and $stepThinkOk -and (-not $wantThink) -and (-not $usedEscalationThisStep) -and $escalateThinkCooldown -eq 0) {
+                        $escalateThinkOnce = $true
+                        $escalateThinkCooldown = 2
+                        Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "2 consecutive tool errors — enabling thinking mode for 1 retry step..." }
+                    }
                 } else {
                     $consecutiveMistakes = 0
                     $validationRetries = 0
+                    $escalateThinkOnce = $false
+                    $escalateThinkCooldown = 0
                 }
 
                 $loopHint = ""
@@ -2061,6 +3887,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                     imageUrl = [string]$execData.imageUrl
                     imageHash = [string]$execData.imageHash
                     planSteps = $execData.planSteps
+                    parallel = [bool]$br.Parallel
                     step = $step
                 }
 
@@ -2137,11 +3964,20 @@ function global:Start-ServerAgentRun {
     if ($Payload.maxSteps) {
         try { $parsedMaxSteps = [Math]::Max(5, [Math]::Min(150, [int]$Payload.maxSteps)) } catch { $parsedMaxSteps = 25 }
     }
+    $resolvedWorkDir = ""
+    if ($Payload.workDir -and -not [string]::IsNullOrWhiteSpace([string]$Payload.workDir)) {
+        try {
+            $candWd = [System.IO.Path]::GetFullPath(([string]$Payload.workDir).Trim())
+            if (Test-Path -LiteralPath $candWd -PathType Container) { $resolvedWorkDir = $candWd }
+        } catch {}
+    }
     $run = [hashtable]::Synchronized(@{
         Id = $runId
         ChatId = if ($Payload.chatId) { [string]$Payload.chatId } else { "default" }
         Model = [string]$Payload.model
         AgentMode = if ($Payload.agentMode) { [string]$Payload.agentMode } else { "confirm" }
+        WorkDir = $resolvedWorkDir
+        LockToWorkDir = ($resolvedWorkDir -ne "" -and [bool]$Payload.lockToWorkDir)
         ThinkMode = if ($Payload.thinkMode) { [string]$Payload.thinkMode } else { "off" }
         ThinkEnabled = [bool]$Payload.thinkEnabled
         Temperature = if ($Payload.options -and $null -ne $Payload.options.temperature) { [double]$Payload.options.temperature } else { $null }
@@ -2154,6 +3990,7 @@ function global:Start-ServerAgentRun {
         Status = "running"
         CancelRequested = $false
         ActiveRequestId = ""
+        LiveToolOutput = $null
         PendingConfirm = $null
         ConfirmDecision = ""
         Events = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
@@ -2227,6 +4064,7 @@ function global:Get-ServerAgentRunSnapshot {
             ok = $true; runId = $run.Id; chatId = $run.ChatId; status = $run.Status
             pendingConfirm = $run.PendingConfirm; planSteps = @($run.PlanSteps)
             nextSeq = $run.Events.Count; events = $evs; liveStep = [int]$run.LiveStep
+            liveTool = $run.LiveToolOutput
             thinking = $run.FinalThinking; content = $run.FinalContent; speed = $run.LastSpeed; error = $run.Error
         }
     } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }

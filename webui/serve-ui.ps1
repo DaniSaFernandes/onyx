@@ -27,10 +27,14 @@ $updatesDir = Join-Path $dataDir "updates"
 $blobsDir = Join-Path $dataDir "blobs"
 $snapshotsDir = Join-Path $dataDir "agent_snapshots"
 $shellSessionsDir = Join-Path $dataDir "shell_sessions"
+$agentNotesDir = Join-Path $dataDir "agent_notes"
+$bgJobsDir = Join-Path $dataDir "bg_jobs"
+$ragIndexDir = Join-Path $dataDir "rag_index"
+$mcpConfigFile = Join-Path $dataDir "mcp_servers.json"
 $skillsDir = Join-Path $baseDir "skills"
 $agentEnginePath = Join-Path $baseDir "agent-engine.ps1"
 $updaterScriptPath = Join-Path $baseDir "updater.ps1"
-foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir)) {
+foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir, $agentNotesDir, $bgJobsDir, $ragIndexDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
@@ -66,6 +70,21 @@ try {
         }
     }
     Get-ChildItem -Path $blobsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 30) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $agentNotesDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 30) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $bgJobsDir -File -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 3) {
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $ragIndexDir -File -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 30) {
             Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
         }
@@ -131,6 +150,9 @@ if (-not (Test-Path $sessionsFile)) {
 if (-not (Test-Path $updateConfigFile)) {
     [System.IO.File]::WriteAllText($updateConfigFile, '{"autoUpdate":false,"checkOnStartup":true,"lastCheckedUtc":"","skippedVersion":"","lastResult":"","lastUpdatedFrom":"","lastUpdatedUtc":""}', $utf8NoBom)
 }
+if (-not (Test-Path $mcpConfigFile)) {
+    [System.IO.File]::WriteAllText($mcpConfigFile, '[]', $utf8NoBom)
+}
 if (-not (Test-Path $pinFile)) {
     $initialPin = New-RandomDigits -Length 6
     [System.IO.File]::WriteAllText($pinFile, $initialPin, $utf8NoBom)
@@ -155,7 +177,7 @@ function Protect-PrivateFileAcl([string]$FilePath) {
         [System.IO.File]::SetAccessControl($FilePath, $acl)
     } catch {}
 }
-foreach ($secFile in @($pinFile, $guestConfigFile, $sessionsFile, $pfxPassFile, $pfxPath)) {
+foreach ($secFile in @($pinFile, $guestConfigFile, $sessionsFile, $pfxPassFile, $pfxPath, $mcpConfigFile)) {
     Protect-PrivateFileAcl $secFile
 }
 
@@ -256,6 +278,10 @@ $SharedState = [hashtable]::Synchronized(@{
     BlobsDir = $blobsDir
     SnapshotsDir = $snapshotsDir
     ShellSessionsDir = $shellSessionsDir
+    AgentNotesDir = $agentNotesDir
+    BgJobsDir = $bgJobsDir
+    RagIndexDir = $ragIndexDir
+    McpConfigFile = $mcpConfigFile
     ChatsFile = $chatsFile
     ChatsDir = $chatsDir
     SessionsFile = $sessionsFile
@@ -271,7 +297,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.5.4"
+    AppVersion = "1.5.5"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -292,6 +318,10 @@ $SharedState = [hashtable]::Synchronized(@{
     AgentRunsLock = [object]::new()
     SnapshotsLock = [object]::new()
     ShellSessionLock = [object]::new()
+    AgentNotesLock = [object]::new()
+    BgJobsLock = [object]::new()
+    RagLock = [object]::new()
+    McpLock = [object]::new()
     BlobLock = [object]::new()
 
     Sessions = @{}
@@ -304,8 +334,13 @@ $SharedState = [hashtable]::Synchronized(@{
     ModelLoadOutcomes = @{}
     AssetCache = @{}
     AgentRuns = @{}
+    BgJobs = [hashtable]::Synchronized(@{})
+    RepoMapCache = [hashtable]::Synchronized(@{})
+    McpToolsCache = [hashtable]::Synchronized(@{})
+    McpStdioSessions = [hashtable]::Synchronized(@{})
     ActiveAgentWorkers = [System.Collections.ArrayList]::Synchronized((New-Object System.Collections.ArrayList))
     AgentPool = $null
+    ToolPool = $null
     CachedAdminPin = ""
     CachedGuestPin = ""
     UpdateCache = $null
@@ -360,6 +395,11 @@ $pool.Open()
 $agentPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 4)
 $agentPool.Open()
 $SharedState.AgentPool = $agentPool
+
+# Dedicated bounded RunspacePool for parallel read-only tool calls (prevents deadlocking AgentPool)
+$toolPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 4)
+$toolPool.Open()
+$SharedState.ToolPool = $toolPool
 
 $workerScript = [scriptblock]::Create({
     param($State, $Client, [bool]$UseTls)
@@ -484,6 +524,47 @@ try {
     } finally { [System.Threading.Monitor]::Exit($SharedState.AgentRunsLock) }
 } catch {}
 
+try {
+    [System.Threading.Monitor]::Enter($SharedState.BgJobsLock)
+    try {
+        foreach ($jk in @($SharedState.BgJobs.Keys)) {
+            $jb = $SharedState.BgJobs[$jk]
+            if ($jb -and $jb.Pid -and (-not $jb.Stopped)) {
+                $jpid = [int]$jb.Pid
+                try {
+                    if ($jb.Process -and (-not $jb.Process.HasExited)) {
+                        & taskkill.exe /PID $jpid /T /F 2>$null | Out-Null
+                    }
+                } catch {
+                    try { Stop-Process -Id $jpid -Force -ErrorAction SilentlyContinue } catch {}
+                }
+                $jb.Stopped = $true
+            }
+            if ($jb -and $jb.JobObject) { try { $jb.JobObject.TerminateAndDispose() } catch {} }
+            if ($jb -and $jb.Process) { try { $jb.Process.Dispose() } catch {} }
+        }
+    } finally { [System.Threading.Monitor]::Exit($SharedState.BgJobsLock) }
+} catch {}
+
+try {
+    [System.Threading.Monitor]::Enter($SharedState.McpLock)
+    try {
+        foreach ($mk in @($SharedState.McpStdioSessions.Keys)) {
+            $ms = $SharedState.McpStdioSessions[$mk]
+            if ($ms) {
+                try { if ($ms.JobObject) { $ms.JobObject.TerminateAndDispose() } } catch {}
+                try {
+                    if ($ms.Process -and (-not $ms.Process.HasExited)) {
+                        & taskkill.exe /PID ([int]$ms.Process.Id) /T /F 2>$null | Out-Null
+                    }
+                } catch {}
+                try { if ($ms.Process) { $ms.Process.Dispose() } } catch {}
+            }
+        }
+        $SharedState.McpStdioSessions.Clear()
+    } finally { [System.Threading.Monitor]::Exit($SharedState.McpLock) }
+} catch {}
+
 if (-not $SharedState.RestartForUpdate) {
     try {
         Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -522,6 +603,7 @@ while ([DateTime]::UtcNow -lt $drainDeadline -and ($activeWorkers.Count -gt 0 -o
     Start-Sleep -Milliseconds 50
 }
 
+try { $toolPool.BeginClose($null, $null) | Out-Null } catch {}
 try { $agentPool.BeginClose($null, $null) | Out-Null } catch {}
 try { $pool.BeginClose($null, $null) | Out-Null } catch {}
 

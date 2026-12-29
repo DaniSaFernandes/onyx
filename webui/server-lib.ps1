@@ -2083,6 +2083,7 @@ function global:Remove-SingleChatLocked {
         Ensure-ChatsMigratedLocked -State $State
         $dest = Join-Path $State.ChatsDir (Get-SafeChatFileName -ChatId $ChatId)
         if (Test-Path $dest) { Remove-Item -Path $dest -Force -ErrorAction SilentlyContinue }
+        if (Get-Command Remove-AgentNotesFile -ErrorAction SilentlyContinue) { Remove-AgentNotesFile -State $State -ChatId $ChatId }
         return $true
     } finally {
         [System.Threading.Monitor]::Exit($State.ChatsLock)
@@ -2212,7 +2213,15 @@ function global:Invoke-AgentTool {
         }
         elseif ($action -eq "read_file") {
             $p = [string]$Payload.path
-            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) {
+            if ([string]::IsNullOrWhiteSpace($p)) {
+                Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $false
+                return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for read_file." }
+            }
+            if (Test-Path -LiteralPath $p -PathType Container) {
+                Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $false
+                return @{ ok = $false; output = "Path is a directory, not a file. Use list_dir instead: $p" }
+            }
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) {
                 Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $false
                 return @{ ok = $false; output = "File not found: $p" }
             }
@@ -4906,6 +4915,258 @@ function global:Invoke-HandleClientConnection {
                 }
             }
         }
+        elseif ($path -eq "/api/agent/validate-dir") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $desktopDir = [Environment]::GetFolderPath("Desktop")
+                $docsDir = [Environment]::GetFolderPath("MyDocuments")
+                $presets = @()
+                foreach ($cand in @(
+                    @{ label = "Desktop"; path = $desktopDir },
+                    @{ label = "Apps"; path = $(if ($desktopDir) { Join-Path $desktopDir "Apps" } else { "" }) },
+                    @{ label = "Documents"; path = $docsDir },
+                    @{ label = "Onyx"; path = [string]$State.RootDir }
+                )) {
+                    if ($cand.path -and (Test-Path -LiteralPath $cand.path -PathType Container)) {
+                        $normP = [System.IO.Path]::GetFullPath($cand.path)
+                        if (-not ($presets | Where-Object { $_.path -ieq $normP })) { $presets += @{ label = $cand.label; path = $normP } }
+                    }
+                }
+                if ($method -eq "GET") {
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; presets = $presets } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+                } elseif ($method -eq "POST") {
+                    $dp = $null; try { $dp = $bodyStr | ConvertFrom-Json } catch {}
+                    $rawP = if ($dp -and $dp.path) { ([string]$dp.path).Trim() } else { "" }
+                    if (-not $rawP) {
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; exists = $false; path = ""; hasGit = $false; hasInstructions = $false; instructionFile = ""; presets = $presets } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+                    } else {
+                        $fullP = $rawP
+                        if ($fullP -eq "~" -or $fullP.StartsWith("~\") -or $fullP.StartsWith("~/")) {
+                            $hp = [Environment]::GetFolderPath("UserProfile")
+                            $fullP = if ($fullP.Length -le 2) { $hp } else { Join-Path $hp $fullP.Substring(2) }
+                        }
+                        try { $fullP = [System.IO.Path]::GetFullPath($fullP) } catch {}
+                        $exists = (Test-Path -LiteralPath $fullP -PathType Container)
+                        $hasGit = $false; $instFile = ""
+                        if ($exists) {
+                            $hasGit = (Test-Path -LiteralPath (Join-Path $fullP ".git"))
+                            foreach ($ic in @("ONYX.md", "AGENTS.md", ".onyx\rules.md")) {
+                                if (Test-Path -LiteralPath (Join-Path $fullP $ic) -PathType Leaf) { $instFile = $ic; break }
+                            }
+                        }
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; exists = $exists; path = $fullP; hasGit = $hasGit; hasInstructions = ($instFile -ne ""); instructionFile = $instFile; presets = $presets } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+                    }
+                } else {
+                    Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/agent/notes") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $cid = Get-QueryParamValue -QueryString $queryStr -Key "chatId"
+                if (-not $cid) { $cid = "default" }
+                if ($method -eq "GET") {
+                    $nt = if (Get-Command Get-AgentNotesText -ErrorAction SilentlyContinue) { Get-AgentNotesText -State $State -ChatId $cid } else { "" }
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; chatId = $cid; content = $nt } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                } elseif ($method -eq "DELETE") {
+                    if (Get-Command Remove-AgentNotesFile -ErrorAction SilentlyContinue) { Remove-AgentNotesFile -State $State -ChatId $cid }
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')) -IsHttps $isHttpsOrigin
+                } else {
+                    Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/agent/jobs") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $jobs = if (Get-Command Get-BackgroundAgentJobsList -ErrorAction SilentlyContinue) { @(Get-BackgroundAgentJobsList -State $State) } else { @() }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; jobs = $jobs } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/agent/jobs/log") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $jid = Get-QueryParamValue -QueryString $queryStr -Key "id"
+                $tailRaw = Get-QueryParamValue -QueryString $queryStr -Key "tail"
+                $tailN = 80; if ($tailRaw) { try { $tailN = [int]$tailRaw } catch {} }
+                $lr = Read-BackgroundAgentJobLog -State $State -JobId $jid -TailLines $tailN
+                Send-HttpResponse -Stream $stream -StatusCode $(if ($lr.ok) { 200 } else { 404 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($lr | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/agent/jobs/stop") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $jp = $null; try { $jp = $bodyStr | ConvertFrom-Json } catch {}
+                $jid = if ($jp -and $jp.jobId) { ([string]$jp.jobId).Trim() } else { "" }
+                $sr = Stop-BackgroundAgentJob -State $State -JobId $jid
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "STOP_BG_JOB" -Target $jid -Ok ([bool]$sr.ok)
+                Send-HttpResponse -Stream $stream -StatusCode $(if ($sr.ok) { 200 } else { 404 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($sr | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/system/tools") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rgExeNow = if (Get-Command Find-RipgrepExe -ErrorAction SilentlyContinue) { Find-RipgrepExe -State $State } else { "" }
+                $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+                $wgCmd = Get-Command winget -ErrorAction SilentlyContinue
+                $embModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel } else { "" }
+                $outT = @{
+                    ok = $true
+                    rg = @{ installed = ($rgExeNow -ne ""); path = $rgExeNow }
+                    git = @{ installed = ($null -ne $gitCmd); path = $(if ($gitCmd) { [string]$gitCmd.Source } else { "" }) }
+                    winget = @{ installed = ($null -ne $wgCmd); path = $(if ($wgCmd) { [string]$wgCmd.Source } else { "" }) }
+                    embedModel = $embModel
+                    jobObjects = (('OnyxWinJobObject' -as [type]) -ne $null)
+                }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outT | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/system/install-rg") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rgNow = Get-Command rg -ErrorAction SilentlyContinue
+                if ($rgNow) {
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; installed = $true; path = [string]$rgNow.Source; output = "ripgrep is already installed." } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                } else {
+                    $wgCmd = Get-Command winget -ErrorAction SilentlyContinue
+                    if (-not $wgCmd) {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"winget is not available on this PC."}')) -IsHttps $isHttpsOrigin
+                    } else {
+                        $psi = New-Object System.Diagnostics.ProcessStartInfo
+                        $psi.FileName = $wgCmd.Source
+                        $psi.Arguments = "install --id BurntSushi.ripgrep.MSVC --exact --silent --accept-package-agreements --accept-source-agreements"
+                        $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                        $p = $null; $outTxt = ""; $ec = -1
+                        try {
+                            $p = [System.Diagnostics.Process]::Start($psi)
+                            $oT = $p.StandardOutput.ReadToEndAsync()
+                            $eT = $p.StandardError.ReadToEndAsync()
+                            if ($p.WaitForExit(90000)) {
+                                [void]$oT.Wait(1000); [void]$eT.Wait(1000)
+                                $ec = $p.ExitCode
+                                $outTxt = ($oT.Result + "`n" + $eT.Result).Trim()
+                            } else {
+                                Stop-ProcessTree -Process $p
+                                $outTxt = "winget timed out after 90s."
+                            }
+                        } finally { if ($p) { try { $p.Dispose() } catch {} } }
+                        $State.RgPathCache = $null
+                        $rgAfterPath = if (Get-Command Find-RipgrepExe -ErrorAction SilentlyContinue) { Find-RipgrepExe -State $State } else { "" }
+                        $okInst = ($ec -eq 0 -or $rgAfterPath -ne "")
+                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "INSTALL_RG" -Target "exit=$ec" -Ok $okInst
+                        if ($outTxt.Length -gt 600) { $outTxt = $outTxt.Substring(0, 600) }
+                        Send-HttpResponse -Stream $stream -StatusCode $(if ($okInst) { 200 } else { 500 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $okInst; installed = ($rgAfterPath -ne ""); path = $rgAfterPath; exitCode = $ec; output = $outTxt } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    }
+                }
+            }
+        }
+        elseif ($path -eq "/api/rag/status") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rp = Get-QueryParamValue -QueryString $queryStr -Key "path"
+                if (-not $rp) { $rp = [string]$State.RootDir }
+                $rs = Get-RagIndexStatus -State $State -FolderPath $rp
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($rs | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/rag/index") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "POST") {
+                $rpObj = $null; try { $rpObj = $bodyStr | ConvertFrom-Json } catch {}
+                $fp = if ($rpObj -and $rpObj.path) { ([string]$rpObj.path).Trim() } else { [string]$State.RootDir }
+                $fm = if ($rpObj -and $rpObj.model) { ([string]$rpObj.model).Trim() } else { "" }
+                $frc = [bool]($rpObj -and $rpObj.force)
+                $ir = Invoke-RagIndexDocs -State $State -FolderPath $fp -PreferredModel $fm -Force $frc
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "RAG_INDEX" -Target "$fp ($($ir.mode))" -Ok ([bool]$ir.ok)
+                Send-HttpResponse -Stream $stream -StatusCode $(if ($ir.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($ir | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "DELETE") {
+                $rp = Get-QueryParamValue -QueryString $queryStr -Key "path"
+                if (-not $rp) { $rp = [string]$State.RootDir }
+                $dr = Remove-RagIndexForPath -State $State -FolderPath $rp
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($dr | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/mcp/servers") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $srvs = @(Get-McpServersConfig -State $State -MaskSecrets $true)
+                $enriched = @($srvs | ForEach-Object {
+                    $ce = if ($State.McpToolsCache -and $State.McpToolsCache.ContainsKey($_.id)) { $State.McpToolsCache[$_.id] } else { $null }
+                    @{
+                        id = $_.id; name = $_.name; transport = $_.transport
+                        url = $_.url; command = $_.command; args = @($_.args)
+                        enabled = [bool]$_.enabled; headers = $_.headers; env = $_.env
+                        lastOk = $(if ($ce) { [bool]$ce.ok } else { $null })
+                        toolCount = $(if ($ce -and $ce.res -and $ce.res.tools) { @($ce.res.tools).Count } else { 0 })
+                        lastError = $(if ($ce -and (-not $ce.ok) -and $ce.res) { [string]$ce.res.error } else { "" })
+                    }
+                })
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ ok = $true; servers = $enriched }))) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "POST") {
+                $mp = $null; try { $mp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                if (-not $mp -or (-not ($mp.ContainsKey("servers")))) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Missing servers array."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $svRes = Save-McpServersConfig -State $State -Servers @($mp["servers"])
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "MCP_SAVE_SERVERS" -Target "count=$($svRes.count)" -Ok ([bool]$svRes.ok)
+                    Send-HttpResponse -Stream $stream -StatusCode $(if ($svRes.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($svRes | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                }
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/mcp/test") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $tp = $null; try { $tp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $targetSrv = $null
+                if ($tp -and $tp["id"]) {
+                    $targetSrv = @(Get-McpServersConfig -State $State -MaskSecrets $false) | Where-Object { $_.id -eq [string]$tp["id"] } | Select-Object -First 1
+                } elseif ($tp -and ($tp["url"] -or $tp["command"])) {
+                    $trp = if ($tp["transport"] -eq "stdio") { "stdio" } else { "http" }
+                    $hdrObj = if ($tp["headers"] -is [System.Collections.IDictionary]) { $tp["headers"] } else { @{} }
+                    $envObj = if ($tp["env"] -is [System.Collections.IDictionary]) { $tp["env"] } else { @{} }
+                    $argArr = if ($tp["args"]) { @($tp["args"]) } else { @() }
+                    $targetSrv = @{ id = "test"; name = $(if ($tp["name"]) { [string]$tp["name"] } else { "test" }); transport = $trp; url = ([string]$tp["url"]).Trim(); command = ([string]$tp["command"]).Trim(); args = $argArr; enabled = $true; headers = $hdrObj; env = $envObj }
+                }
+                if (-not $targetSrv) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Server id, url, or command required."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $tr = Get-McpServerSessionAndTools -State $State -Server $targetSrv -TimeoutMs 10000
+                    if ($targetSrv.id -ne "test" -and $State.McpToolsCache) {
+                        $State.McpToolsCache[$targetSrv.id] = @{ ok = $tr.ok; res = $tr; at = [DateTime]::UtcNow }
+                    }
+                    $tNames = @($tr.tools | ForEach-Object { if ($_ -is [System.Collections.IDictionary]) { [string]$_["name"] } })
+                    $outM = @{ ok = [bool]$tr.ok; ms = [int]$tr.ms; toolCount = $tNames.Count; tools = $tNames; error = [string]$tr.error }
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outM | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
         elseif ($path -eq "/api/agent/snapshots") {
             if (-not $isAdmin) {
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
@@ -5129,7 +5390,7 @@ function global:Invoke-HandleClientConnection {
                 $chatsArr = @(Get-AllChatsLocked -State $State)
                 if ($queryStr -match '(?:^|&)meta=1(?:&|$)') {
                     $metaArr = @($chatsArr | ForEach-Object {
-                        @{ id = [string]$_["id"]; title = [string]$_["title"]; model = [string]$_["model"]; pinned = [bool]$_["pinned"]; updatedAt = [string]$_["updatedAt"]; updatedTs = $_["updatedTs"]; messageCount = $(if ($_["messages"]) { @($_["messages"]).Count } else { 0 }) }
+                        @{ id = [string]$_["id"]; title = [string]$_["title"]; model = [string]$_["model"]; pinned = [bool]$_["pinned"]; workDir = [string]$_["workDir"]; lockToWorkDir = [bool]$_["lockToWorkDir"]; updatedAt = [string]$_["updatedAt"]; updatedTs = $_["updatedTs"]; messageCount = $(if ($_["messages"]) { @($_["messages"]).Count } else { 0 }) }
                     })
                     $json = if ($metaArr.Count -eq 0) { "[]" } else { ConvertTo-JsonLarge -InputObject $metaArr }
                 } else {
@@ -5152,6 +5413,9 @@ function global:Invoke-HandleClientConnection {
             } elseif ($method -eq "DELETE") {
                 [System.Threading.Monitor]::Enter($State.ChatsLock)
                 try { Write-ChatsFileAtomic -State $State -ChatsArray @() } finally { [System.Threading.Monitor]::Exit($State.ChatsLock) }
+                if ($State.AgentNotesDir -and (Test-Path -LiteralPath $State.AgentNotesDir)) {
+                    Get-ChildItem -LiteralPath $State.AgentNotesDir -Filter "*.md" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                }
                 Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "CLEAR_ALL_CHATS" -Target "All conversations deleted" -Ok $true
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')) -IsHttps $isHttpsOrigin
             } else {

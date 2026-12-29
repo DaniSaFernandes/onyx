@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Zero-Docker, hardware-aware local AI studio for Windows &amp; Ollama.</strong><br/>
-  Matte-obsidian chat UI · 1-click recommended models · Remote Tailscale + iOS PWA · Isolated Guest access · Optional 19-tool PC Agent
+  Matte-obsidian chat UI · 1-click recommended models · Remote Tailscale + iOS PWA · Isolated Guest access · Optional 29-tool PC Agent + MCP
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
 | **Hardware-Tiered Model Picker** | Built-in + 1-click pull | Manual | Built-in | Manual |
 | **Tailscale / iOS Standalone PWA** | Built-in HTTPS + SAN cert | Extra reverse proxy | LAN only | No UI |
 | **Chat-Only Guest PIN Mode** | Built-in (`403` RBAC) | Multi-user DB | No | No |
-| **PC Agent (Undo + AST Plan Mode)** | **19 tools, optional** | Via plugins/tools | MCP clients | No |
+| **PC Agent (Undo + AST Plan Mode)** | **29 tools + MCP, optional** | Via plugins/tools | MCP clients | No |
 
 ## Key Features
 
@@ -60,7 +60,8 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
   - DNS Rebinding guard (loopback-only `Host` check for passwordless local Admin), rightmost `X-Forwarded-For` + `CF-Ray` anti-spoofing, fail-closed CSRF `Origin` checks, `Content-Security-Policy` headers, `DOMPurify` sanitization on persisted HTML, constant-time SHA-256 PIN checks, persistent SHA-256-hashed sessions (`data/sessions.json`), brute-force lockout, rolling-bucket rate limits (`429`), `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) cookies, and an **Admin Recent Activity** audit viewer with smart secret redaction & 2 MB rotation.
 - **Optional PC Agent Mode v2** *(off by default — Admin/local only)*
   - Switch between `Chat`, `Plan` (strict read-only investigation + hardened PowerShell AST safety guard), `Confirm` (read-only tools auto-run; mutating calls ask **Run** / **Allow in session** / **Cancel** with `confirmId` anti-race checks), and `Turbo` (autonomous).
-  - **19 native tools**: `list_dir`, `glob_files`, `grep_search`, `read_file`, `write_file`, `patch_file` (6-pass matching: `exact`, `trim_end`, `trim_both`, `unicode_norm`, `relative_indent`, `whitespace_ignored` with BOM/CRLF preservation), `multi_edit` (atomic), `append_to_file`, `move_file` (dual undo backup), `delete_file`, `undo_last_edit`, `run_powershell` (persistent `session_id`, UTF-8 defaults, bounded native 4 MB stdout / 1 MB stderr capture, mid-execution cancel & process-tree timeout kill), `update_plan` (live checklist UI), `load_skill` (on-demand Markdown skills in `webui/skills/`), `export_pdf`, `web_search`, `fetch_webpage`, `open_path`, and `screenshot` (SHA-256 blob offload).
+  - **29 native tools** + optional **HTTP/SSE & local `stdio` MCP**: `list_dir`, `glob_files`, `grep_search` (auto-uses `rg` when installed), `read_file`, `write_file`, `patch_file` (6-pass matching: `exact`, `trim_end`, `trim_both`, `unicode_norm`, `relative_indent`, `whitespace_ignored` with BOM/CRLF preservation), `multi_edit` (atomic), `append_to_file`, `move_file` (dual undo backup), `delete_file`, `undo_last_edit`, `run_powershell` (persistent `session_id`, live streaming output, Win32 Job Object supervision, UTF-8 defaults, bounded 4 MB stdout / 1 MB stderr capture, mid-execution cancel & timeout kill), `start_background`, `list_jobs`, `read_job_log`, `stop_job`, `git_status`, `git_diff`, `git_checkpoint` (non-destructive `refs/onyx-checkpoints/*`), `index_docs` & `search_docs` (local RAG: hybrid Ollama embeddings + BM25 fallback), `update_plan` (live checklist UI), `update_notes` (pinned scratchpad surviving compaction), `load_skill` (on-demand Markdown skills in `webui/skills/`), `export_pdf`, `web_search`, `fetch_webpage`, `open_path`, and `screenshot` (SHA-256 blob offload).
+  - **Per-chat Working Folder, Repo Map & Project Rules**: Choose a project directory per chat (with optional folder lock fencing mutating file tools), auto-inject `ONYX.md` / `AGENTS.md` + a compact directory/symbol map, run consecutive read-only tool batches in parallel, and auto-escalate thinking mode for 1 retry step after 2 consecutive tool failures.
   - **Automatic snapshots & 1-click Undo** before every mutating edit/move/delete, plus **automatic syntax validation** after editing `.ps1`, `.json`, `.js`, `.py`, and `.html` files.
   - **Durable background execution & reliability harness**: Runs server-side in a bounded worker pool (`POST /api/agent/run`, up to 3 concurrent runs) so tasks survive phone lock or page reload. Includes SHA-256 doom-loop detection, text & thinking repetition loop breakers, truncated `done_reason === "length"` rejection, `tool_call_id` pairing, index-0 boundary-aligned context compaction, and `ReDoS`-guarded `grep_search`.
   - Dynamically reports your real OS, hardware, and installed CLI tools (`python`, `node`, `git`, `winget`, `ollama`, `tailscale`) to the model.
@@ -122,10 +123,10 @@ powershell -ExecutionPolicy Bypass -File .\install-autostart.ps1 -Uninstall
 Running unsigned `.bat` / `.ps1` scripts on Windows understandably calls for scrutiny. **Every single line of Onyx is plain, readable PowerShell and vanilla JS** with no compiled binaries or obfuscation:
 
 - **What `Start-Onyx.bat` / `start-onyx.ps1` does**: Sets scoped `OLLAMA_ORIGINS`, ensures Ollama is running on `127.0.0.1:11434`, and launches `webui/serve-ui.ps1` (HTTP `8080` / HTTPS `8443`). It does **not** touch the Windows Registry, install system drivers, download models automatically, or add startup entries (autostart is strictly opt-in via `install-autostart.ps1`).
-- **What gets written on disk**: Only runtime state inside `webui/data/` (gitignored) — `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed tokens), `onyx-ssl.pfx` + `ssl_pass.txt`, `audit.log`, `update_config.json`, `chats/*.json`, `blobs/`, `agent_snapshots/`, and `shell_sessions/` — plus short-lived temp artifacts in `%TEMP%\onyx_*` that are automatically swept on startup.
+- **What gets written on disk**: Only runtime state inside `webui/data/` (gitignored) — `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed tokens), `onyx-ssl.pfx` + `ssl_pass.txt`, `audit.log`, `update_config.json`, `settings.json`, `mcp_servers.json` (optional), `chats/*.json`, `blobs/`, `agent_snapshots/`, `agent_notes/`, `bg_jobs/`, `rag_index/`, and `shell_sessions/` — plus short-lived temp artifacts in `%TEMP%\onyx_*` that are automatically swept on startup.
 - **Why Windows SmartScreen may warn**: Because releases are not code-signed with a paid EV certificate. You can verify the downloaded archive matches the SHA-256 digest published on the release page:
   ```powershell
-  Get-FileHash .\Onyx-v1.5.4-Windows.zip -Algorithm SHA256
+  Get-FileHash .\Onyx-v1.5.5-Windows.zip -Algorithm SHA256
   ```
 - **PC Agent safety**: Agent mode is **OFF by default**, blocked (`403`) for Guests, and includes a strict read-only `Plan` mode (AST-checked) plus automatic Undo snapshots before any edit. Only enable `Turbo` mode for prompts and models you trust.
 - **Remote security**: Localhost (`127.0.0.1`) skips PIN login; every remote LAN/Tailscale/proxied request requires authentication. Change your Admin PIN before exposing Onyx through a public tunnel such as `tailscale funnel`.
@@ -140,7 +141,7 @@ onyx/
 ├── webui/
 │   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert
 │   ├── server-lib.ps1       # Hardware detection, RBAC, updater, model pull proxy, chat storage
-│   ├── agent-engine.ps1     # Agent Engine v2 (19 tools, fuzzy patch, undo, Plan mode, durable runner)
+│   ├── agent-engine.ps1     # Agent Engine v2 (29 tools, fuzzy patch, undo, RAG, Job Objects, MCP)
 │   ├── skills/              # On-demand Markdown workflow skills loaded via load_skill
 │   ├── updater.ps1          # Detached SHA-256-verified self-updater with backup & auto-rollback
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA
