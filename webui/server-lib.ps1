@@ -2622,6 +2622,392 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
 }
 
 # ==============================================================================
+# IN-APP GITHUB RELEASE UPDATER (STRICT ALLOWLIST + SHA-256 + DETACHED HELPER)
+# ==============================================================================
+function global:ConvertTo-OnyxSemVer {
+    param([string]$TagOrVer)
+    if ([string]::IsNullOrWhiteSpace($TagOrVer)) { return $null }
+    $clean = $TagOrVer.Trim()
+    $clean = $clean -replace '^[vV]', ''
+    $clean = ($clean -split '[-+]')[0].Trim()
+    if ($clean -match '^\d+\.\d+$') { $clean = "$clean.0" }
+    if ($clean -notmatch '^\d+\.\d+\.\d+(?:\.\d+)?$') { return $null }
+    try { return [version]$clean } catch { return $null }
+}
+
+function global:Test-IsNewerOnyxVersion {
+    param([string]$Current, [string]$Candidate)
+    $cv = ConvertTo-OnyxSemVer $Current
+    $nv = ConvertTo-OnyxSemVer $Candidate
+    if ($null -eq $cv -or $null -eq $nv) { return $false }
+    return ($nv -gt $cv)
+}
+
+function global:Test-AllowedUpdateUrl {
+    param([string]$Url, [string]$RepoSlug = "DaniSaFernandes/onyx")
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $false }
+    $uri = $null
+    try { $uri = [uri]$Url } catch { return $false }
+    if ($uri.Scheme -ne "https") { return $false }
+    if (-not [string]::IsNullOrEmpty($uri.UserInfo)) { return $false }
+    $h = $uri.DnsSafeHost.TrimEnd('.').ToLowerInvariant()
+    if ($h -eq "github.com") {
+        $expectedPrefix = "/" + $RepoSlug.Trim('/').ToLowerInvariant() + "/releases/"
+        return $uri.AbsolutePath.ToLowerInvariant().StartsWith($expectedPrefix)
+    }
+    if ($h -eq "objects.githubusercontent.com" -or $h -eq "release-assets.githubusercontent.com" -or $h.EndsWith(".githubusercontent.com")) {
+        return $true
+    }
+    return $false
+}
+
+function global:Get-UpdateConfig {
+    param($State)
+    $def = @{
+        autoUpdate = $false
+        checkOnStartup = $true
+        lastCheckedUtc = ""
+        skippedVersion = ""
+        lastResult = ""
+        lastUpdatedFrom = ""
+        lastUpdatedUtc = ""
+    }
+    if (-not $State -or -not $State.UpdateConfigFile -or -not (Test-Path $State.UpdateConfigFile)) { return $def }
+    [System.Threading.Monitor]::Enter($State.UpdateLock)
+    try {
+        $raw = ([System.IO.File]::ReadAllText($State.UpdateConfigFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+        if (-not $raw) { return $def }
+        $p = $raw | ConvertFrom-Json
+        if ($null -ne $p.autoUpdate) { $def.autoUpdate = [bool]$p.autoUpdate }
+        if ($null -ne $p.checkOnStartup) { $def.checkOnStartup = [bool]$p.checkOnStartup }
+        if ($p.lastCheckedUtc) { $def.lastCheckedUtc = [string]$p.lastCheckedUtc }
+        if ($p.skippedVersion) { $def.skippedVersion = [string]$p.skippedVersion }
+        if ($p.lastResult) { $def.lastResult = [string]$p.lastResult }
+        if ($p.lastUpdatedFrom) { $def.lastUpdatedFrom = [string]$p.lastUpdatedFrom }
+        if ($p.lastUpdatedUtc) { $def.lastUpdatedUtc = [string]$p.lastUpdatedUtc }
+        return $def
+    } catch {
+        return $def
+    } finally {
+        [System.Threading.Monitor]::Exit($State.UpdateLock)
+    }
+}
+
+function global:Save-UpdateConfig {
+    param($State, $Cfg)
+    if (-not $State -or -not $State.UpdateConfigFile) { return $Cfg }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.Threading.Monitor]::Enter($State.UpdateLock)
+    try {
+        $tmp = "$($State.UpdateConfigFile).tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
+        [System.IO.File]::WriteAllText($tmp, ($Cfg | ConvertTo-Json -Compress), $utf8NoBom)
+        Move-Item -Path $tmp -Destination $State.UpdateConfigFile -Force
+    } finally {
+        [System.Threading.Monitor]::Exit($State.UpdateLock)
+    }
+    return $Cfg
+}
+
+function global:Get-OnyxUpdateStatus {
+    param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.3.0" }
+    $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
+    $cfg = Get-UpdateConfig -State $State
+
+    $cached = $null
+    $shouldFetch = $false
+    [System.Threading.Monitor]::Enter($State.UpdateLock)
+    try {
+        $cached = $State.UpdateCache
+        $ageMin = if ($State.LastUpdateCheck -gt [DateTime]::MinValue) { ([DateTime]::UtcNow - $State.LastUpdateCheck).TotalMinutes } else { 9999 }
+        if ($AllowNetwork -and ($ForceCheck -or (-not $cached) -or $ageMin -ge 15)) {
+            $shouldFetch = $true
+        }
+    } finally {
+        [System.Threading.Monitor]::Exit($State.UpdateLock)
+    }
+
+    $fetchErr = ""
+    if ($shouldFetch) {
+        try {
+            $apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+            $req = [System.Net.HttpWebRequest]::Create($apiUrl)
+            $req.Method = "GET"
+            $req.UserAgent = "Onyx-Updater/$curVer"
+            $req.Accept = "application/vnd.github+json"
+            $req.Timeout = 8000
+            $req.ReadWriteTimeout = 8000
+            $resp = $req.GetResponse()
+            try {
+                $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                $rawJson = $sr.ReadToEnd()
+                $sr.Close()
+            } finally {
+                $resp.Close()
+            }
+            $rel = $rawJson | ConvertFrom-Json
+            $tag = ([string]$rel.tag_name).Trim()
+            $cleanLatest = ($tag -replace '^[vV]', '').Trim()
+            $asset = $null
+            if ($rel.assets) {
+                $asset = @($rel.assets) | Where-Object { [string]$_.name -match '(?i)windows.*\.zip$' } | Select-Object -First 1
+                if (-not $asset) {
+                    $asset = @($rel.assets) | Where-Object { [string]$_.name -match '(?i)\.zip$' } | Select-Object -First 1
+                }
+            }
+            $assetUrl = if ($asset -and $asset.browser_download_url) { [string]$asset.browser_download_url } else { "" }
+            if ($assetUrl -and (-not (Test-AllowedUpdateUrl -Url $assetUrl -RepoSlug $repo))) { $assetUrl = "" }
+            $assetSha = if ($asset -and $asset.digest) { ([string]$asset.digest).Trim() } else { "" }
+            $notes = if ($rel.body) { [string]$rel.body } else { "" }
+            if ($notes.Length -gt 2200) { $notes = $notes.Substring(0, 2200) + "`n..." }
+
+            $fresh = @{
+                latestVersion = $cleanLatest
+                releaseTag = $tag
+                releaseName = if ($rel.name) { [string]$rel.name } else { "Onyx $tag" }
+                releaseUrl = if ($rel.html_url) { [string]$rel.html_url } else { "https://github.com/$repo/releases" }
+                publishedAt = if ($rel.published_at) { [string]$rel.published_at } else { "" }
+                releaseNotes = $notes
+                assetName = if ($asset -and $asset.name) { [string]$asset.name } else { "" }
+                assetSize = if ($asset -and $asset.size) { [int64]$asset.size } else { 0 }
+                assetUrl = $assetUrl
+                assetSha256 = $assetSha
+            }
+            $cfg.lastCheckedUtc = [DateTime]::UtcNow.ToString("o")
+            [void](Save-UpdateConfig -State $State -Cfg $cfg)
+
+            [System.Threading.Monitor]::Enter($State.UpdateLock)
+            try {
+                $State.UpdateCache = $fresh
+                $State.LastUpdateCheck = [DateTime]::UtcNow
+                if ($State.UpdateState -eq "error") { $State.UpdateState = "idle"; $State.UpdateError = "" }
+                $cached = $fresh
+            } finally {
+                [System.Threading.Monitor]::Exit($State.UpdateLock)
+            }
+        } catch {
+            $ei = Get-WebExceptionDetails -Exception $_.Exception
+            $fetchErr = $ei.Message
+            if ($ei.StatusCode -eq 403 -and $fetchErr -match 'rate limit') {
+                $fetchErr = "GitHub API rate limit reached. Try again later."
+            }
+        }
+    }
+
+    $latestVer = if ($cached -and $cached.latestVersion) { [string]$cached.latestVersion } else { "" }
+    $updateAvailable = if ($latestVer) { Test-IsNewerOnyxVersion -Current $curVer -Candidate $latestVer } else { $false }
+    $canApply = ($updateAvailable -and $cached -and [bool]$cached.assetUrl -and (Test-Path $State.UpdaterScriptPath))
+    $liveState = ""; $livePct = 0; $liveErr = ""
+    [System.Threading.Monitor]::Enter($State.UpdateLock)
+    try {
+        $liveState = [string]$State.UpdateState
+        $livePct = [int]$State.UpdateProgressPct
+        $liveErr = [string]$State.UpdateError
+    } finally {
+        [System.Threading.Monitor]::Exit($State.UpdateLock)
+    }
+
+    return @{
+        ok = $true
+        currentVersion = $curVer
+        latestVersion = $latestVer
+        updateAvailable = [bool]$updateAvailable
+        canApply = [bool]$canApply
+        releaseTag = if ($cached) { [string]$cached.releaseTag } else { "" }
+        releaseName = if ($cached) { [string]$cached.releaseName } else { "" }
+        releaseUrl = if ($cached) { [string]$cached.releaseUrl } else { "https://github.com/$repo/releases" }
+        publishedAt = if ($cached) { [string]$cached.publishedAt } else { "" }
+        releaseNotes = if ($cached) { [string]$cached.releaseNotes } else { "" }
+        assetName = if ($cached) { [string]$cached.assetName } else { "" }
+        assetSize = if ($cached) { [int64]$cached.assetSize } else { 0 }
+        assetSha256 = if ($cached) { [string]$cached.assetSha256 } else { "" }
+        autoUpdate = [bool]$cfg.autoUpdate
+        checkOnStartup = [bool]$cfg.checkOnStartup
+        lastCheckedUtc = [string]$cfg.lastCheckedUtc
+        skippedVersion = [string]$cfg.skippedVersion
+        lastResult = [string]$cfg.lastResult
+        lastUpdatedFrom = [string]$cfg.lastUpdatedFrom
+        lastUpdatedUtc = [string]$cfg.lastUpdatedUtc
+        state = $liveState
+        progressPct = $livePct
+        error = if ($fetchErr) { $fetchErr } else { $liveErr }
+        checkError = $fetchErr
+    }
+}
+
+function global:Invoke-StartOnyxUpdate {
+    param($State, [string]$RemoteIp = "local")
+    $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.3.0" }
+
+    # Ensure fresh release metadata
+    $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
+    if (-not $status.updateAvailable) {
+        return @{ ok = $false; statusCode = 409; error = "Onyx is already up to date (v$curVer)." }
+    }
+    if (-not $status.canApply) {
+        return @{ ok = $false; statusCode = 400; error = "Release package is not available for automatic install." }
+    }
+
+    [System.Threading.Monitor]::Enter($State.UpdateLock)
+    try {
+        if ($State.UpdateInProgress) {
+            return @{ ok = $false; statusCode = 409; error = "An update is already in progress." }
+        }
+        $State.UpdateInProgress = $true
+        $State.UpdateState = "downloading"
+        $State.UpdateProgressPct = 5
+        $State.UpdateError = ""
+        $assetUrl = [string]$State.UpdateCache.assetUrl
+        $assetSha = [string]$State.UpdateCache.assetSha256
+        $targetVer = [string]$State.UpdateCache.latestVersion
+    } finally {
+        [System.Threading.Monitor]::Exit($State.UpdateLock)
+    }
+
+    $zipPath = ""
+    $tempUpdater = ""
+    try {
+        if (-not (Test-AllowedUpdateUrl -Url $assetUrl -RepoSlug $repo)) {
+            throw "Blocked non-allowlisted update URL."
+        }
+        if (-not (Test-Path $State.UpdatesDir)) {
+            New-Item -ItemType Directory -Path $State.UpdatesDir -Force | Out-Null
+        }
+        $freeGb = Get-FreeDiskGbForPath -TargetPath $State.UpdatesDir
+        if ($freeGb -ge 0 -and $freeGb -lt 0.25) {
+            throw "Not enough free disk space to download update ($freeGb GB available)."
+        }
+
+        $safeTag = ($targetVer -replace '[^a-zA-Z0-9._-]', '_')
+        $zipPath = Join-Path $State.UpdatesDir "Onyx-v$safeTag.zip"
+
+        # Download with manual redirect validation (every hop must stay on GitHub HTTPS domains)
+        $currentUrl = $assetUrl
+        $resp = $null
+        for ($hop = 0; $hop -le 6; $hop++) {
+            if (-not (Test-AllowedUpdateUrl -Url $currentUrl -RepoSlug $repo)) {
+                throw "Redirect to non-allowlisted host blocked."
+            }
+            $req = [System.Net.HttpWebRequest]::Create($currentUrl)
+            $req.Method = "GET"
+            $req.UserAgent = "Onyx-Updater/$curVer"
+            $req.AllowAutoRedirect = $false
+            $req.Timeout = 60000
+            $req.ReadWriteTimeout = 60000
+            try {
+                $rTmp = $req.GetResponse()
+                $code = [int]$rTmp.StatusCode
+                if ($code -in @(301, 302, 303, 307, 308)) {
+                    $loc = [string]$rTmp.Headers["Location"]
+                    $rTmp.Close()
+                    if (-not $loc) { throw "Redirect missing Location header." }
+                    $currentUrl = (New-Object System.Uri([uri]$currentUrl, $loc)).AbsoluteUri
+                    continue
+                }
+                $resp = $rTmp
+                break
+            } catch [System.Net.WebException] {
+                if ($_.Exception.Response) {
+                    $re = [System.Net.HttpWebResponse]$_.Exception.Response
+                    $ce = [int]$re.StatusCode
+                    if ($ce -in @(301, 302, 303, 307, 308)) {
+                        $loc = [string]$re.Headers["Location"]
+                        $re.Close()
+                        if (-not $loc) { throw "Redirect missing Location header." }
+                        $currentUrl = (New-Object System.Uri([uri]$currentUrl, $loc)).AbsoluteUri
+                        continue
+                    }
+                    $re.Close()
+                }
+                throw
+            }
+        }
+        if (-not $resp) { throw "Too many redirects while downloading update." }
+
+        $maxBytes = 262144000 # 250 MB safety cap
+        $totalLen = $resp.ContentLength
+        $inStream = $resp.GetResponseStream()
+        $outStream = [System.IO.File]::Create($zipPath)
+        try {
+            $buf = New-Object byte[] 32768
+            [int64]$received = 0
+            while ($true) {
+                $n = $inStream.Read($buf, 0, $buf.Length)
+                if ($n -le 0) { break }
+                $received += $n
+                if ($received -gt $maxBytes) { throw "Update package exceeds safety size limit." }
+                $outStream.Write($buf, 0, $n)
+                if ($totalLen -gt 0) {
+                    $pct = [int][Math]::Min(92, [Math]::Max(5, [Math]::Floor(($received * 92.0) / $totalLen)))
+                    [System.Threading.Monitor]::Enter($State.UpdateLock)
+                    try { $State.UpdateProgressPct = $pct } finally { [System.Threading.Monitor]::Exit($State.UpdateLock) }
+                }
+            }
+        } finally {
+            $outStream.Close(); $outStream.Dispose()
+            $inStream.Close(); $resp.Close()
+        }
+
+        [System.Threading.Monitor]::Enter($State.UpdateLock)
+        try { $State.UpdateState = "verifying"; $State.UpdateProgressPct = 95 } finally { [System.Threading.Monitor]::Exit($State.UpdateLock) }
+
+        # Verify SHA-256 digest from GitHub release metadata when present
+        if ($assetSha) {
+            $expHex = ($assetSha -replace '^sha256:', '').Trim().ToLowerInvariant()
+            $actualHex = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expHex -and $actualHex -ne $expHex) {
+                throw "SHA-256 verification failed for downloaded update."
+            }
+        }
+
+        # Copy updater.ps1 to %TEMP% so the live updater.ps1 inside RootDir can also be replaced safely
+        $tempUpdater = Join-Path $env:TEMP ("onyx_apply_update_" + [guid]::NewGuid().ToString("N").Substring(0, 8) + ".ps1")
+        Copy-Item -Path $State.UpdaterScriptPath -Destination $tempUpdater -Force
+
+        # Spawn detached updater helper
+        $argsList = @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+            "-File", "`"$tempUpdater`"",
+            "-OldPid", "$($State.ServerPid)",
+            "-RootDir", "`"$($State.RootDir)`"",
+            "-ZipPath", "`"$zipPath`"",
+            "-TargetVersion", "`"$targetVer`"",
+            "-OldVersion", "`"$curVer`"",
+            "-HttpPort", "$($State.HttpPort)",
+            "-HttpsPort", "$($State.HttpsPort)"
+        )
+        if ($assetSha) { $argsList += @("-ExpectedSha256", "`"$assetSha`"") }
+        Start-Process -FilePath "powershell.exe" -ArgumentList $argsList -WindowStyle Hidden | Out-Null
+
+        [System.Threading.Monitor]::Enter($State.UpdateLock)
+        try {
+            $State.UpdateState = "restarting"
+            $State.UpdateProgressPct = 100
+        } finally {
+            [System.Threading.Monitor]::Exit($State.UpdateLock)
+        }
+        Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action "UPDATE_START" -Target "$curVer -> $targetVer" -Ok $true
+        return @{ ok = $true; statusCode = 200; state = "restarting"; targetVersion = $targetVer; currentVersion = $curVer }
+    } catch {
+        $ei = Get-WebExceptionDetails -Exception $_.Exception
+        if ($zipPath -and (Test-Path $zipPath)) { Remove-Item -Path $zipPath -Force -ErrorAction SilentlyContinue }
+        if ($tempUpdater -and (Test-Path $tempUpdater)) { Remove-Item -Path $tempUpdater -Force -ErrorAction SilentlyContinue }
+        [System.Threading.Monitor]::Enter($State.UpdateLock)
+        try {
+            $State.UpdateInProgress = $false
+            $State.UpdateState = "error"
+            $State.UpdateProgressPct = 0
+            $State.UpdateError = $ei.Message
+        } finally {
+            [System.Threading.Monitor]::Exit($State.UpdateLock)
+        }
+        Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action "UPDATE_FAILED" -Target $ei.Message -Ok $false
+        return @{ ok = $false; statusCode = 500; error = $ei.Message }
+    }
+}
+
+# ==============================================================================
 # HTTP RESPONSE & CLIENT REQUEST ROUTER
 # ==============================================================================
 function global:Send-HttpResponse {
@@ -2645,7 +3031,9 @@ function global:Send-HttpResponse {
         403 { "Forbidden" }
         404 { "Not Found" }
         405 { "Method Not Allowed" }
+        409 { "Conflict" }
         429 { "Too Many Requests" }
+        502 { "Bad Gateway" }
         503 { "Service Unavailable" }
         default { "Internal Server Error" }
     }
@@ -3251,6 +3639,13 @@ function global:Invoke-HandleClientConnection {
                     try {
                         $delBody = (@{ name = $mTag } | ConvertTo-Json -Compress)
                         Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/delete" -Method DELETE -Body ([System.Text.Encoding]::UTF8.GetBytes($delBody)) -ContentType "application/json; charset=utf-8" -TimeoutSec 10 | Out-Null
+                        if ($State.ShowCacheLock) {
+                            [System.Threading.Monitor]::Enter($State.ShowCacheLock)
+                            try {
+                                $delKeys = @($State.ModelShowCache.Keys | Where-Object { $_ -like "$mTag|*" })
+                                foreach ($dk in $delKeys) { $State.ModelShowCache.Remove($dk) | Out-Null }
+                            } finally { [System.Threading.Monitor]::Exit($State.ShowCacheLock) }
+                        }
                         Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "MODEL_DELETE" -Target $mTag -Ok $true
                         Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":true}')) -IsHttps $isHttpsOrigin
                     } catch {
@@ -3258,6 +3653,68 @@ function global:Invoke-HandleClientConnection {
                         $ej = (@{ ok = $false; error = $ei.Message } | ConvertTo-Json -Compress)
                         Send-HttpResponse -Stream $stream -StatusCode 500 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($ej)) -IsHttps $isHttpsOrigin
                     }
+                }
+            }
+        }
+        elseif ($path -eq "/api/update/status") {
+            if ($method -ne "GET") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $forceUpd = ($queryStr -match '(?:^|&)force=1(?:&|$)')
+                $cachedOnly = ($queryStr -match '(?:^|&)cached=1(?:&|$)')
+                $stUpd = Get-OnyxUpdateStatus -State $State -ForceCheck $forceUpd -AllowNetwork (-not $cachedOnly)
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($stUpd | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/update/check") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $stUpd = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($stUpd | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/update/config") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $up = $null
+                try { $up = $bodyStr | ConvertFrom-Json } catch {}
+                $cfg = Get-UpdateConfig -State $State
+                if ($up) {
+                    if ($null -ne $up.autoUpdate) { $cfg.autoUpdate = [bool]$up.autoUpdate }
+                    if ($null -ne $up.checkOnStartup) { $cfg.checkOnStartup = [bool]$up.checkOnStartup }
+                    if ($null -ne $up.skippedVersion) { $cfg.skippedVersion = ([string]$up.skippedVersion).Trim() }
+                }
+                [void](Save-UpdateConfig -State $State -Cfg $cfg)
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "UPDATE_CONFIG" -Target "autoUpdate=$($cfg.autoUpdate) checkOnStartup=$($cfg.checkOnStartup) skipped=$($cfg.skippedVersion)" -Ok $true
+                $outCfg = Get-OnyxUpdateStatus -State $State -ForceCheck $false -AllowNetwork $false
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outCfg | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/update/apply") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "GUEST_BLOCKED_UPDATE" -Target "403 Forbidden" -Ok $false
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required to update Onyx."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $uRes = Invoke-StartOnyxUpdate -State $State -RemoteIp $rateLimitIp
+                $uCode = if ($uRes.statusCode) { [int]$uRes.statusCode } else { 200 }
+                $uJson = (@{ ok = [bool]$uRes.ok; state = [string]$uRes.state; targetVersion = [string]$uRes.targetVersion; currentVersion = [string]$uRes.currentVersion; error = [string]$uRes.error } | ConvertTo-Json -Compress)
+                Send-HttpResponse -Stream $stream -StatusCode $uCode -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($uJson)) -IsHttps $isHttpsOrigin
+                if ($uRes.ok) {
+                    try { $Client.Close() } catch {}
+                    $State.RestartForUpdate = $true
+                    $State.ShutdownRequestedAt = [DateTime]::UtcNow
+                    $State.ShutdownRequested = $true
+                    return
                 }
             }
         }

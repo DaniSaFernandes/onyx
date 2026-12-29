@@ -55,6 +55,10 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
   - Supports `list_dir`, `read_file`, `write_file`, `patch_file`, `append_to_file`, `run_powershell`, `export_pdf` (headless Edge/Chrome), `web_search`, `fetch_webpage`, `open_path`, and `screenshot`.
   - Dynamically reports your real OS, hardware, and installed CLI tools (`python`, `node`, `git`, `winget`, `ollama`, `tailscale`) to the model.
   - Full SSRF protection on `fetch_webpage` (blocks loopback, private, link-local, metadata IPs, and unsafe redirects), process-tree kill on `run_powershell` timeout (`taskkill /T /F`), PS 5.1 UTF-8 output defaults, and temp-file spill for large command output (`> 7,000` chars).
+- **Built-In Auto-Updater (GitHub Releases)**
+  - Notifies you with a dismissible banner and Settings badge whenever a newer Onyx release is published, with a release notes preview and **Skip** option.
+  - Optional **Auto-update automatically** toggle in **Settings → General** (off by default) and **Check on startup** toggle (on by default).
+  - Verifies **SHA-256** checksums against GitHub release digests, enforces a strict GitHub HTTPS host allowlist and zip-slip protection, backs up the previous install, preserves `webui/data/` completely, restarts Onyx without stopping Ollama, and **rolls back automatically** if the health check fails.
 - **v1.2 Reliability, Storage & OpenAI-Compatible API**
   - Explicit upstream stream cancellation (`POST /api/chat-cancel` with 30s tombstones) + idle-chunk watchdogs (`60s` chat / `90s` pull) so **Stop** immediately frees your GPU.
   - Per-chat atomic storage (`data/chats/<id>.json`) with automatic migration from legacy `chats.json`, tool-sequence repair (`Repair-ConversationToolSequence`), and upstream context compaction (`> 80%`) without mutating saved history.
@@ -117,7 +121,8 @@ onyx/
 ├── install-autostart.ps1    # Optional Windows Startup VBS installer
 ├── webui/
 │   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert
-│   ├── server-lib.ps1       # Hardware detection, RBAC, model pull proxy, agent tools, chat storage
+│   ├── server-lib.ps1       # Hardware detection, RBAC, updater, model pull proxy, agent tools, chat storage
+│   ├── updater.ps1          # Detached SHA-256-verified self-updater with backup & auto-rollback
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA
 │   ├── i18n.js              # Multi-language UI dictionary & PC locale resolver (10 languages, English first)
 │   ├── manifest.webmanifest # PWA manifest

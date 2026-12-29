@@ -18,6 +18,13 @@ if (-not (Test-Path $chatsDir)) {
     New-Item -ItemType Directory -Path $chatsDir -Force | Out-Null
 }
 
+$updateConfigFile = Join-Path $dataDir "update_config.json"
+$updatesDir = Join-Path $dataDir "updates"
+$updaterScriptPath = Join-Path $baseDir "updater.ps1"
+if (-not (Test-Path $updatesDir)) {
+    New-Item -ItemType Directory -Path $updatesDir -Force | Out-Null
+}
+
 # Startup sweep for stale Onyx-owned temp artifacts (PDF profiles >10m, command output captures >24h)
 try {
     $nowUtc = [DateTime]::UtcNow
@@ -29,6 +36,11 @@ try {
     Get-ChildItem -Path $env:TEMP -File -Filter "onyx_cmd_*.txt" -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalHours -gt 24) {
             Remove-Item -Path $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $updatesDir -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalHours -gt 24) {
+            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 } catch {}
@@ -88,6 +100,9 @@ if (-not (Test-Path $guestConfigFile)) {
 }
 if (-not (Test-Path $sessionsFile)) {
     [System.IO.File]::WriteAllText($sessionsFile, '{}', $utf8NoBom)
+}
+if (-not (Test-Path $updateConfigFile)) {
+    [System.IO.File]::WriteAllText($updateConfigFile, '{"autoUpdate":false,"checkOnStartup":true,"lastCheckedUtc":"","skippedVersion":"","lastResult":"","lastUpdatedFrom":"","lastUpdatedUtc":""}', $utf8NoBom)
 }
 if (-not (Test-Path $pinFile)) {
     $initialPin = New-RandomDigits -Length 6
@@ -193,13 +208,18 @@ $SharedState = [hashtable]::Synchronized(@{
     ChatsFile = $chatsFile
     ChatsDir = $chatsDir
     SessionsFile = $sessionsFile
+    UpdateConfigFile = $updateConfigFile
+    UpdatesDir = $updatesDir
+    UpdaterScriptPath = $updaterScriptPath
+    UpdateRepo = "DaniSaFernandes/onyx"
+    ServerPid = [System.Diagnostics.Process]::GetCurrentProcess().Id
     PinFile = $pinFile
     GuestConfigFile = $guestConfigFile
     AuditLogFile = $auditLogFile
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.2.0"
+    AppVersion = "1.3.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -214,6 +234,7 @@ $SharedState = [hashtable]::Synchronized(@{
     RateLock = [object]::new()
     LoadOutcomeLock = [object]::new()
     AssetCacheLock = [object]::new()
+    UpdateLock = [object]::new()
 
     Sessions = @{}
     AuthFailures = @{}
@@ -223,6 +244,12 @@ $SharedState = [hashtable]::Synchronized(@{
     ModelShowCache = @{}
     ModelLoadOutcomes = @{}
     AssetCache = @{}
+    UpdateCache = $null
+    LastUpdateCheck = [DateTime]::MinValue
+    UpdateState = "idle"
+    UpdateProgressPct = 0
+    UpdateError = ""
+    UpdateInProgress = $false
     GpuCache = $null
     LastGpuCheck = [DateTime]::MinValue
     NetCache = $null
@@ -231,6 +258,7 @@ $SharedState = [hashtable]::Synchronized(@{
     StartedAt = [DateTime]::UtcNow
     ShutdownRequested = $false
     ShutdownRequestedAt = [DateTime]::MinValue
+    RestartForUpdate = $false
 })
 
 # Load persisted hashed sessions (survives server restarts without storing plaintext tokens on disk)
@@ -304,7 +332,7 @@ function Dispatch-TcpClient($TcpClient, [bool]$UseTls) {
 }
 
 $httpsNote = if ($httpsListener) { " and HTTPS (0.0.0.0:$HttpsPort)" } else { "" }
-Write-Host "Onyx v1.2.0 listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
+Write-Host "Onyx v$($SharedState.AppVersion) listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
 
 while ($true) {
     try {
@@ -345,28 +373,30 @@ while ($true) {
     }
 }
 
-# Graceful shutdown: listeners, Ollama processes, optional Tailscale Funnel
+# Graceful shutdown: stop listeners; only stop Ollama & Funnel on full shutdown (NOT update restarts)
 try { if ($httpListener) { $httpListener.Stop() } } catch {}
 try { if ($httpsListener) { $httpsListener.Stop() } } catch {}
 
-try {
-    Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 150
-    Get-Process -ErrorAction SilentlyContinue | Where-Object {
-        ($_.ProcessName -in @("ollama", "ollama app", "ollama_llama_server")) -or
-        ($_.Path -and ($_.Path -like "*\Programs\Ollama\*"))
-    } | Stop-Process -Force -ErrorAction SilentlyContinue
-} catch {}
+if (-not $SharedState.RestartForUpdate) {
+    try {
+        Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 150
+        Get-Process -ErrorAction SilentlyContinue | Where-Object {
+            ($_.ProcessName -in @("ollama", "ollama app", "ollama_llama_server")) -or
+            ($_.Path -and ($_.Path -like "*\Programs\Ollama\*"))
+        } | Stop-Process -Force -ErrorAction SilentlyContinue
+    } catch {}
 
-try {
-    $tsExe = Find-TailscaleExe
-    if ($tsExe) {
-        $fStatus = (& $tsExe funnel status 2>$null) -join "`n"
-        if ($fStatus -and ($fStatus -match "$HttpPort|$HttpsPort")) {
-            & $tsExe funnel off 2>$null | Out-Null
+    try {
+        $tsExe = Find-TailscaleExe
+        if ($tsExe) {
+            $fStatus = (& $tsExe funnel status 2>$null) -join "`n"
+            if ($fStatus -and ($fStatus -match "$HttpPort|$HttpsPort")) {
+                & $tsExe funnel off 2>$null | Out-Null
+            }
         }
-    }
-} catch {}
+    } catch {}
+}
 
 try {
     $pool.Close()
