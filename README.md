@@ -38,6 +38,9 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
   - Reads NVIDIA VRAM/temp/power/load via `nvidia-smi`, AMD/Intel VRAM via WMI + 64-bit registry fallback, or CPU + system RAM.
   - Recommends verified official Ollama models matched to your tier — with 1-click streaming install (`POST /api/models/pull`), custom tag pull, and delete.
   - Automatically routes attached images to an installed vision-capable model when your active model is text-only.
+- **Multi-Language UI (Auto-Detected from Your PC)**
+  - Automatically matches your Windows PC language (or browser locale for remote phones/guests) across **10 languages**: English, Português (Portugal), Português (Brasil), Español, Français, Deutsch, Italiano, Nederlands, 简体中文, and 日本語.
+  - **English is always listed first** in the sidebar footer switcher, login overlay, and **Settings → General** for instant 1-click switching.
 - **Calm, Native-Feeling Interface & iOS PWA**
   - Matte-obsidian UI with pinned & time-grouped conversations, inline rename, `Ctrl+K` Command Palette, IDE-style code block headers with copy buttons, toast notifications, and thinking-block scroll preservation.
   - Ready for **iOS Safari → Share → Add to Home Screen** with opaque `180×180` icon, `manifest.webmanifest`, `viewport-fit=cover`, and full notch/Home Indicator safe-area insets.
@@ -109,6 +112,7 @@ onyx/
 │   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert
 │   ├── server-lib.ps1       # Hardware detection, RBAC, model pull proxy, agent tools, chat storage
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA
+│   ├── i18n.js              # Multi-language UI dictionary & PC locale resolver (10 languages, English first)
 │   ├── manifest.webmanifest # PWA manifest
 │   ├── icons/               # Full-bleed PNG & SVG app icons
 │   ├── vendor/              # Offline marked, DOMPurify, highlight.js

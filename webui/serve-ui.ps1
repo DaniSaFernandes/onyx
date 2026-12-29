@@ -174,7 +174,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.0.1"
+    AppVersion = "1.1.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -240,7 +240,7 @@ function Dispatch-TcpClient($TcpClient, [bool]$UseTls) {
 }
 
 $httpsNote = if ($httpsListener) { " and HTTPS (0.0.0.0:$HttpsPort)" } else { "" }
-Write-Host "Onyx v1.0.1 listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
+Write-Host "Onyx v1.1.0 listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
 
 while ($true) {
     try {

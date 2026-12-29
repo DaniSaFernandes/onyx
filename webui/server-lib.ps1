@@ -405,6 +405,18 @@ function global:Get-RecommendedModelsForTier {
     }
 }
 
+function global:Get-SystemLocaleCode {
+    try {
+        $ui = [System.Globalization.CultureInfo]::CurrentUICulture.Name
+        if ($ui -and $ui.Trim()) { return $ui.Trim() }
+    } catch {}
+    try {
+        $winLoc = (Get-WinSystemLocale -ErrorAction SilentlyContinue).Name
+        if ($winLoc -and $winLoc.Trim()) { return $winLoc.Trim() }
+    } catch {}
+    return "en-US"
+}
+
 function global:Get-SystemHardwareProfile {
     param($State)
     [System.Threading.Monitor]::Enter($State.SysLock)
@@ -539,6 +551,7 @@ function global:Get-SystemHardwareProfile {
 
         $shortLabel = if ($hasDedicatedGpu -and $vramGb -gt 0) { "$gpuName · ${vramGb} GB" } else { "CPU · ${ramGb} GB RAM" }
 
+        $sysLocale = Get-SystemLocaleCode
         $profile = @{
             os = $osName
             cpu = $cpuName
@@ -554,6 +567,7 @@ function global:Get-SystemHardwareProfile {
             tierLabel = $tierLabel
             effectiveMemGb = [int]$effectiveMemGb
             shortLabel = $shortLabel
+            systemLocale = $sysLocale
             defaultCtx = switch ($tier) { "ultra" { 32768 } "high" { 24576 } "mid" { 12288 } "entry" { 8192 } default { 4096 } }
         }
         $State.SystemProfileCache = $profile
@@ -2064,6 +2078,12 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -ContentType "application/manifest+json; charset=utf-8" -BodyBytes ([System.IO.File]::ReadAllBytes($manifestPath)) -CacheControl "public, max-age=86400"
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Manifest not found")) }
         }
+        elseif ($path -eq "/i18n.js") {
+            $i18nPath = Join-Path $State.BaseDir "i18n.js"
+            if (Test-Path $i18nPath) {
+                Send-HttpResponse -Stream $stream -ContentType "application/javascript; charset=utf-8" -BodyBytes ([System.IO.File]::ReadAllBytes($i18nPath)) -CacheControl "public, max-age=3600"
+            } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("i18n.js not found")) }
+        }
         elseif ($path -match '^/vendor/([a-zA-Z0-9._-]+)$') {
             $fileName = $Matches[1]
             $allowed = @{
@@ -2081,7 +2101,7 @@ function global:Invoke-HandleClientConnection {
         }
         elseif ($path -eq "/api/auth/status") {
             $lockSecs = if (-not $isLocal) { Test-RemoteLockout -State $State -RemoteIp $rateLimitIp } else { 0 }
-            $respObj = @{ isLocal = $isLocal; authenticated = $isAuthorized; role = $sessionRole; lockedOutSeconds = $lockSecs }
+            $respObj = @{ isLocal = $isLocal; authenticated = $isAuthorized; role = $sessionRole; lockedOutSeconds = $lockSecs; systemLocale = (Get-SystemLocaleCode) }
             if ($isAdmin) {
                 $respObj.isLocalPinRevealable = $isLocal
                 if ($isLocal) { $respObj.adminPin = Get-StudioPin -State $State }
@@ -2213,8 +2233,10 @@ function global:Invoke-HandleClientConnection {
                     gpuName = $sys.gpuName
                     vramGb = $sys.vramGb
                     hasDedicatedGpu = $sys.hasDedicatedGpu
+                    tier = $sys.tier
                     tierLabel = $sys.tierLabel
                     shortLabel = $sys.shortLabel
+                    systemLocale = $sys.systemLocale
                 } | ConvertTo-Json -Compress)
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($safeSys))
             } else {

@@ -15,6 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
+  <script src="/i18n.js"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -344,14 +345,16 @@
       border-top: 1px solid #1b1b1b;
       padding-top: 6px;
       display: flex;
-      flex-direction: column;
-      gap: 2px;
+      align-items: center;
+      gap: 6px;
+      position: relative;
     }
     .sidebar-footer-btn {
       display: flex;
       align-items: center;
       gap: 9px;
-      width: 100%;
+      flex: 1;
+      min-width: 0;
       background: transparent;
       border: none;
       color: var(--text-secondary);
@@ -365,6 +368,87 @@
       transition: background 0.12s, color 0.12s;
     }
     .sidebar-footer-btn:hover { background: var(--bg-elevated); color: var(--text-primary); }
+    .lang-trigger-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 7px 8px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-family: inherit;
+      flex-shrink: 0;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+    .lang-trigger-btn:hover { background: var(--bg-elevated); color: var(--text-primary); border-color: #2b2b2b; }
+    .lang-popover {
+      position: absolute;
+      bottom: calc(100% + 6px);
+      left: 0;
+      right: 0;
+      background: #141414;
+      border: 1px solid #2e2e2e;
+      border-radius: 10px;
+      padding: 5px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+      display: none;
+      flex-direction: column;
+      gap: 1px;
+      max-height: 380px;
+      overflow-y: auto;
+      z-index: 120;
+    }
+    .lang-popover.open { display: flex; }
+    .lang-opt-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-family: inherit;
+      padding: 7px 9px;
+      border-radius: 7px;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.1s, color 0.1s;
+    }
+    .lang-opt-btn:hover { background: #222; color: var(--text-primary); }
+    .lang-opt-btn.active { background: #252525; color: var(--text-primary); font-weight: 600; }
+    .lang-opt-btn.lang-top-en { border-bottom: 1px solid #242424; border-radius: 7px 7px 0 0; margin-bottom: 3px; padding-bottom: 8px; }
+    .lang-select {
+      width: 100%;
+      background: #0e0e0e;
+      border: 1px solid #2a2a2a;
+      color: var(--text-primary);
+      font-size: 13px;
+      font-family: inherit;
+      border-radius: 8px;
+      padding: 8px 10px;
+      outline: none;
+      cursor: pointer;
+    }
+    .lang-select:focus { border-color: #4a4a4a; }
+    .auth-lang-select {
+      margin-left: auto;
+      background: #101010;
+      border: 1px solid #2b2b2b;
+      color: var(--text-secondary);
+      font-size: 11.5px;
+      font-family: inherit;
+      border-radius: 7px;
+      padding: 4px 7px;
+      cursor: pointer;
+      outline: none;
+      max-width: 132px;
+    }
 
     /* Main Canvas */
     .main {
@@ -1627,48 +1711,53 @@
         </span>
         <span>Onyx</span>
       </div>
-      <button type="button" class="icon-btn desktop-collapse-btn" onclick="toggleDesktopSidebar()" title="Collapse sidebar">
+      <button type="button" class="icon-btn desktop-collapse-btn" onclick="toggleDesktopSidebar()" title="Collapse sidebar" data-i18n-title="sidebar.collapse">
         <svg class="svg-ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
       </button>
     </div>
 
     <button type="button" class="new-chat-btn" onclick="createNewChat(false); toggleMobileSidebar(false);">
-      <span>+ New Chat</span>
+      <span data-i18n="sidebar.newChat">+ New Chat</span>
       <span class="kbd-hint">Alt+N</span>
     </button>
 
     <div class="search-wrap">
-      <input type="text" class="search-chats" id="search-chats" placeholder="Filter chats..." oninput="renderChatList()" />
-      <button type="button" class="cmd-k-trigger" onclick="openCommandPalette()" title="Command palette (Ctrl+K)">Ctrl+K</button>
+      <input type="text" class="search-chats" id="search-chats" placeholder="Filter chats..." data-i18n-placeholder="sidebar.filterPlaceholder" oninput="renderChatList()" />
+      <button type="button" class="cmd-k-trigger" onclick="openCommandPalette()" title="Command palette (Ctrl+K)" data-i18n-title="sidebar.cmdPaletteTitle">Ctrl+K</button>
     </div>
 
     <div class="sidebar-section-label">
-      <span>Conversations</span>
+      <span data-i18n="sidebar.conversations">Conversations</span>
       <span id="chat-count">0</span>
     </div>
 
     <div class="chats-list" id="chats-list"></div>
 
     <div class="sidebar-footer">
+      <div class="lang-popover" id="lang-popover" onclick="event.stopPropagation()"></div>
       <button type="button" class="sidebar-footer-btn" onclick="openSettingsModal('general')">
         <svg class="svg-ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>Settings</span>
+        <span data-i18n="sidebar.settings">Settings</span>
+      </button>
+      <button type="button" class="lang-trigger-btn" id="lang-trigger-btn" onclick="toggleLangPopover(event)" title="Language" data-i18n-title="sidebar.language">
+        <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+        <span id="lang-trigger-code">EN</span>
       </button>
     </div>
   </aside>
 
   <main class="main" id="drop-zone">
-    <div class="drag-overlay" id="drag-overlay">Drop image or file here</div>
+    <div class="drag-overlay" id="drag-overlay" data-i18n="composer.dragDrop">Drop image or file here</div>
 
     <header class="topbar">
       <div class="topbar-left">
-        <button type="button" class="icon-btn mobile-menu-btn" onclick="toggleMobileSidebar(true)" title="Menu">
+        <button type="button" class="icon-btn mobile-menu-btn" onclick="toggleMobileSidebar(true)" title="Menu" data-i18n-title="sidebar.menu">
           <svg class="svg-ico" viewBox="0 0 24 24"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
         </button>
-        <button type="button" class="icon-btn reopen-sidebar-btn" onclick="toggleDesktopSidebar()" title="Show sidebar">
+        <button type="button" class="icon-btn reopen-sidebar-btn" onclick="toggleDesktopSidebar()" title="Show sidebar" data-i18n-title="sidebar.show">
           <svg class="svg-ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
         </button>
-        <span class="guest-badge" id="guest-mode-badge">Guest · Chat Only</span>
+        <span class="guest-badge" id="guest-mode-badge" data-i18n="topbar.guestBadge">Guest · Chat Only</span>
       </div>
       <div class="topbar-right">
         <div class="telemetry-strip" id="telemetry-strip">
@@ -1679,13 +1768,13 @@
           <span class="telemetry-sep">|</span>
           <span><b id="speed-metric">--</b> t/s</span>
         </div>
-        <button type="button" class="icon-btn" id="export-chat-btn" onclick="exportCurrentChat()" title="Export chat (.md)">
+        <button type="button" class="icon-btn" id="export-chat-btn" onclick="exportCurrentChat()" title="Export chat (.md)" data-i18n-title="topbar.exportChat">
           <svg class="svg-ico" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         </button>
-        <button type="button" class="icon-btn" id="logout-btn" onclick="logoutRemoteSession()" style="display:none;" title="Sign out">
+        <button type="button" class="icon-btn" id="logout-btn" onclick="logoutRemoteSession()" style="display:none;" title="Sign out" data-i18n-title="topbar.signOut">
           <svg class="svg-ico" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
         </button>
-        <button type="button" class="icon-btn danger" id="shutdown-all-btn" onclick="openShutdownModal()" style="display:none;" title="Shut down Ollama and Onyx">
+        <button type="button" class="icon-btn danger" id="shutdown-all-btn" onclick="openShutdownModal()" style="display:none;" title="Shut down Ollama and Onyx" data-i18n-title="topbar.shutdown">
           <svg class="svg-ico" viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/></svg>
         </button>
       </div>
@@ -1695,7 +1784,7 @@
       <div class="chat-inner" id="chat-inner"></div>
     </div>
 
-    <button type="button" class="scroll-bottom-btn" id="scroll-bottom-btn" onclick="scrollChatToBottom(true)" title="Scroll to bottom">
+    <button type="button" class="scroll-bottom-btn" id="scroll-bottom-btn" onclick="scrollChatToBottom(true)" title="Scroll to bottom" data-i18n-title="topbar.scrollBottom">
       <svg class="svg-ico" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
     </button>
 
@@ -1705,43 +1794,43 @@
         <div class="edit-banner" id="edit-banner">
           <span class="edit-banner-label">
             <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-            Editing message
+            <span data-i18n="composer.editing">Editing message</span>
           </span>
-          <button type="button" class="edit-cancel-btn" onclick="cancelEditMessage()">Cancel</button>
+          <button type="button" class="edit-cancel-btn" onclick="cancelEditMessage()" data-i18n="composer.cancel">Cancel</button>
         </div>
         <div class="attachment-preview-bar" id="attachment-bar"></div>
 
         <div class="composer-card" id="input-box">
           <input type="file" id="image-input" accept="image/*,.txt,.md,.csv,.json,.xml,.yaml,.yml,.ps1,.bat,.cmd,.py,.js,.ts,.html,.css,.log,.ini,.conf,.sql,.sh,.cs,.cpp,.c,.h,.java,.go,.rs,.php,.toml,.env" multiple style="display:none" onchange="handleFileSelect(event)" />
-          <textarea id="prompt-input" rows="1" placeholder="Ask anything..." onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
+          <textarea id="prompt-input" rows="1" placeholder="Ask anything..." data-i18n-placeholder="composer.placeholder" onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
 
           <div class="composer-bar">
             <div class="composer-left">
-              <button type="button" class="composer-icon-btn" onclick="document.getElementById('image-input').click()" title="Attach image or file">
+              <button type="button" class="composer-icon-btn" onclick="document.getElementById('image-input').click()" title="Attach image or file" data-i18n-title="composer.attach">
                 <svg class="svg-ico" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               </button>
-              <button type="button" class="composer-pill model-trigger" id="active-model-trigger" onclick="toggleModelPickerPopover(event)" title="Choose model">
+              <button type="button" class="composer-pill model-trigger" id="active-model-trigger" onclick="toggleModelPickerPopover(event)" title="Choose model" data-i18n-title="composer.chooseModel">
                 <span class="model-dot" id="status-dot"></span>
-                <span class="model-trigger-text model-trigger-full" id="current-model-title">Loading models...</span>
-                <span class="model-trigger-text model-trigger-short" id="current-model-short">Models</span>
+                <span class="model-trigger-text model-trigger-full" id="current-model-title" data-i18n="composer.loadingModels">Loading models...</span>
+                <span class="model-trigger-text model-trigger-short" id="current-model-short" data-i18n="composer.models">Models</span>
                 <svg class="svg-ico" style="width:11px;height:11px;color:var(--text-muted);" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
               </button>
-              <button type="button" class="composer-pill" id="think-pill-btn" onclick="toggleThinkButton()" title="Thinking mode (OFF by default for faster answers)">
+              <button type="button" class="composer-pill" id="think-pill-btn" onclick="toggleThinkButton()" title="Thinking mode (OFF by default for faster answers)" data-i18n-title="composer.thinkTitle">
                 <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.1V17h6v-.2c0-.8.4-1.6 1-2.1A7 7 0 0 0 12 2z"/></svg>
                 <span class="pill-label-hide-sm" id="think-state-label">OFF</span>
               </button>
-              <button type="button" class="composer-pill" id="web-pill-btn" onclick="toggleWebButton()" title="Live web search">
+              <button type="button" class="composer-pill" id="web-pill-btn" onclick="toggleWebButton()" title="Live web search" data-i18n-title="composer.webTitle">
                 <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
-                <span class="pill-label-hide-sm" id="web-state-label">Web</span>
+                <span class="pill-label-hide-sm" id="web-state-label" data-i18n="composer.web">Web</span>
               </button>
             </div>
             <div class="composer-right">
-              <button type="button" class="composer-pill" id="agent-pill-btn" onclick="cycleAgentPill()" title="PC Agent mode: Chat → Confirm → Turbo">
+              <button type="button" class="composer-pill" id="agent-pill-btn" onclick="cycleAgentPill()" title="PC Agent mode: Chat → Confirm → Turbo" data-i18n-title="composer.agentTitle">
                 <svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/></svg>
                 <span id="agent-pill-label">Chat</span>
               </button>
-              <button type="button" class="stop-circle-btn" id="stop-btn" onclick="stopGeneration()" title="Stop">■</button>
-              <button type="button" class="send-circle-btn" id="send-btn" onclick="sendMessage()" title="Send">
+              <button type="button" class="stop-circle-btn" id="stop-btn" onclick="stopGeneration()" title="Stop" data-i18n-title="composer.stop">■</button>
+              <button type="button" class="send-circle-btn" id="send-btn" onclick="sendMessage()" title="Send" data-i18n-title="composer.send">
                 <svg class="svg-ico" style="width:15px;height:15px;stroke-width:2.3;" viewBox="0 0 24 24"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/></svg>
               </button>
             </div>
@@ -1755,54 +1844,62 @@
   <div class="modal-overlay" id="settings-modal" onclick="if(event.target===this) closeSettingsModal()">
     <div class="modal-card">
       <div class="modal-header">
-        <h3>Settings</h3>
+        <h3 data-i18n="settings.title">Settings</h3>
         <button type="button" class="icon-btn" onclick="closeSettingsModal()">✕</button>
       </div>
       <div class="settings-tabs">
-        <button type="button" class="settings-tab-btn active" data-tab="general" onclick="switchSettingsTab('general')">General</button>
-        <button type="button" class="settings-tab-btn" id="tab-btn-models" data-tab="models" onclick="switchSettingsTab('models')">Models</button>
-        <button type="button" class="settings-tab-btn" id="tab-btn-access" data-tab="access" onclick="switchSettingsTab('access')">Remote &amp; Guest</button>
-        <button type="button" class="settings-tab-btn" id="tab-btn-system" data-tab="system" onclick="switchSettingsTab('system')">System &amp; GPU</button>
+        <button type="button" class="settings-tab-btn active" data-tab="general" onclick="switchSettingsTab('general')" data-i18n="settings.tabGeneral">General</button>
+        <button type="button" class="settings-tab-btn" id="tab-btn-models" data-tab="models" onclick="switchSettingsTab('models')" data-i18n="settings.tabModels">Models</button>
+        <button type="button" class="settings-tab-btn" id="tab-btn-access" data-tab="access" onclick="switchSettingsTab('access')" data-i18n="settings.tabAccess">Remote &amp; Guest</button>
+        <button type="button" class="settings-tab-btn" id="tab-btn-system" data-tab="system" onclick="switchSettingsTab('system')" data-i18n="settings.tabSystem">System &amp; GPU</button>
       </div>
 
       <div class="settings-pane active" id="pane-general">
         <div class="field-group">
           <label class="field-label">
-            <span>System Prompt (optional — empty by default)</span>
-            <span id="sys-prompt-saved-hint" style="font-size:11px; color:#34d399; opacity:0; transition:opacity 0.2s;">Saved</span>
+            <span data-i18n="settings.languageLabel">Language</span>
+            <button type="button" class="btn-secondary" id="lang-reset-auto-btn" style="padding:2px 8px; font-size:10.5px; display:none;" onclick="resetLanguageToAuto()" data-i18n="settings.resetAuto">Use PC Auto</button>
           </label>
-          <textarea class="field-textarea" id="system-prompt-input" rows="3" placeholder="Leave blank for faster native model responses." oninput="scheduleSaveSettings()"></textarea>
+          <select class="lang-select" id="lang-select" onchange="setLanguage(this.value, true)"></select>
+          <div class="hint-text" id="lang-auto-hint"></div>
         </div>
         <div class="field-group">
           <label class="field-label">
-            <span>Temperature (<span id="temp-val">Auto</span>)</span>
+            <span data-i18n="settings.sysPromptLabel">System Prompt (optional — empty by default)</span>
+            <span id="sys-prompt-saved-hint" style="font-size:11px; color:#34d399; opacity:0; transition:opacity 0.2s;" data-i18n="settings.saved">Saved</span>
+          </label>
+          <textarea class="field-textarea" id="system-prompt-input" rows="3" placeholder="Leave blank for faster native model responses." data-i18n-placeholder="settings.sysPromptPlaceholder" oninput="scheduleSaveSettings()"></textarea>
+        </div>
+        <div class="field-group">
+          <label class="field-label">
+            <span><span data-i18n="settings.temperature">Temperature</span> (<span id="temp-val">Auto</span>)</span>
             <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
-              <input type="checkbox" id="temp-auto-chk" checked onchange="toggleAutoTemp(this.checked)" /> Auto
+              <input type="checkbox" id="temp-auto-chk" checked onchange="toggleAutoTemp(this.checked)" /> <span data-i18n="settings.auto">Auto</span>
             </label>
           </label>
           <input type="range" id="temp-slider" min="0" max="1.5" step="0.1" value="0.7" disabled oninput="document.getElementById('temp-val').textContent=this.value; saveSettings();" />
         </div>
-        <div class="hint-text">Thinking mode starts OFF by default for snappy replies. Toggle the lightbulb icon in the composer when you want step-by-step reasoning.</div>
+        <div class="hint-text" data-i18n="settings.thinkHint">Thinking mode starts OFF by default for snappy replies. Toggle the lightbulb icon in the composer when you want step-by-step reasoning.</div>
         <div class="field-row" id="admin-chats-mgmt-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
-          <button type="button" class="btn-secondary" onclick="exportAllChatsJson()">Export All (.json)</button>
-          <button type="button" class="btn-secondary" style="color:#fca5a5; border-color:rgba(239,68,68,0.35);" onclick="requestClearAllChats()">Clear All Chats</button>
+          <button type="button" class="btn-secondary" onclick="exportAllChatsJson()" data-i18n="settings.exportAll">Export All (.json)</button>
+          <button type="button" class="btn-secondary" style="color:#fca5a5; border-color:rgba(239,68,68,0.35);" onclick="requestClearAllChats()" data-i18n="settings.clearAll">Clear All Chats</button>
         </div>
       </div>
 
       <div class="settings-pane" id="pane-models">
         <div class="field-group">
           <label class="field-label">
-            <span>Recommended for this PC</span>
+            <span data-i18n="models.recommended">Recommended for this PC</span>
             <span class="model-tag-pill" id="models-tier-badge">Detecting...</span>
           </label>
           <div class="hint-text" id="models-hw-hint">Checking your hardware to match the best local Ollama models.</div>
           <div class="model-card-list" id="recommended-models-list"></div>
         </div>
         <div class="field-group" style="border-top:1px solid var(--border); padding-top:12px;">
-          <label class="field-label">Install any Ollama tag</label>
+          <label class="field-label" data-i18n="models.installCustom">Install any Ollama tag</label>
           <div class="field-row">
-            <input type="text" class="field-input" id="custom-model-input" placeholder="e.g. mistral:7b or phi4:latest" onkeydown="if(event.key==='Enter') installCustomModel();" />
-            <button type="button" class="btn-secondary" onclick="installCustomModel()">Install</button>
+            <input type="text" class="field-input" id="custom-model-input" placeholder="e.g. mistral:7b or phi4:latest" data-i18n-placeholder="models.customPlaceholder" onkeydown="if(event.key==='Enter') installCustomModel();" />
+            <button type="button" class="btn-secondary" onclick="installCustomModel()" data-i18n="models.install">Install</button>
           </div>
           <div class="pull-progress-wrap" id="custom-pull-progress">
             <div class="pull-progress-label"><span id="custom-pull-status">Starting...</span><span id="custom-pull-pct">0%</span></div>
@@ -1810,60 +1907,60 @@
           </div>
         </div>
         <div class="field-group" style="border-top:1px solid var(--border); padding-top:12px;">
-          <label class="field-label">Installed Models</label>
+          <label class="field-label" data-i18n="models.installedTitle">Installed Models</label>
           <div class="model-card-list" id="installed-models-list"></div>
         </div>
       </div>
 
       <div class="settings-pane" id="pane-access">
         <div class="field-group" id="pin-admin-section">
-          <label class="field-label">Admin PIN (Full access + PC Agent + Shutdown)</label>
+          <label class="field-label" data-i18n="access.adminPinTitle">Admin PIN (Full access + PC Agent + Shutdown)</label>
           <div class="url-copy-box" id="local-admin-pin-box" style="display:none;">
-            <span>Current PIN: <strong id="local-admin-pin-val">••••••</strong></span>
+            <span><span data-i18n="access.currentPin">Current PIN:</span> <strong id="local-admin-pin-val">••••••</strong></span>
             <div style="display:flex; gap:6px;">
-              <button type="button" class="btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="toggleLocalPinReveal(this)">Show</button>
-              <button type="button" class="btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="copyLocalAdminPin(this)">Copy</button>
+              <button type="button" class="btn-secondary" id="local-pin-reveal-btn" style="padding:3px 8px; font-size:11px;" onclick="toggleLocalPinReveal(this)" data-i18n="access.show">Show</button>
+              <button type="button" class="btn-secondary" style="padding:3px 8px; font-size:11px;" onclick="copyLocalAdminPin(this)" data-i18n="access.copy">Copy</button>
             </div>
           </div>
-          <input type="password" class="field-input" id="current-pin-input" placeholder="Current Admin PIN" style="display:none; margin-bottom:2px;" />
+          <input type="password" class="field-input" id="current-pin-input" placeholder="Current Admin PIN" data-i18n-placeholder="access.curPinPlaceholder" style="display:none; margin-bottom:2px;" />
           <div class="field-row">
-            <input type="password" class="field-input" id="new-pin-input" placeholder="New Admin PIN (4+ chars)" />
-            <button type="button" class="btn-secondary" onclick="changeStudioPin()">Save</button>
+            <input type="password" class="field-input" id="new-pin-input" placeholder="New Admin PIN (4+ chars)" data-i18n-placeholder="access.newPinPlaceholder" />
+            <button type="button" class="btn-secondary" onclick="changeStudioPin()" data-i18n="access.save">Save</button>
           </div>
-          <div class="hint-text">Localhost needs no PIN. Remote LAN/Tailscale sessions authenticate with this Admin PIN or a Guest PIN below.</div>
+          <div class="hint-text" data-i18n="access.adminPinHint">Localhost needs no PIN. Remote LAN/Tailscale sessions authenticate with this Admin PIN or a Guest PIN below.</div>
         </div>
 
         <div class="field-group" id="guest-admin-section" style="border-top:1px solid var(--border); padding-top:12px;">
-          <label class="field-label">Guest Access (Chat Only — zero PC access)</label>
+          <label class="field-label" data-i18n="access.guestTitle">Guest Access (Chat Only — zero PC access)</label>
           <div class="chk-row">
-            <label><input type="checkbox" id="guest-enabled-chk" /> Enabled</label>
-            <label><input type="checkbox" id="guest-uncensored-chk" /> Allow Uncensored</label>
-            <label><input type="checkbox" id="guest-web-chk" /> Allow Web Search</label>
+            <label><input type="checkbox" id="guest-enabled-chk" /> <span data-i18n="access.enabled">Enabled</span></label>
+            <label><input type="checkbox" id="guest-uncensored-chk" /> <span data-i18n="access.allowUncensored">Allow Uncensored</span></label>
+            <label><input type="checkbox" id="guest-web-chk" /> <span data-i18n="access.allowWeb">Allow Web Search</span></label>
           </div>
           <div class="field-row">
-            <input type="password" class="field-input" id="guest-pin-input" placeholder="Guest PIN (must differ from Admin)" />
-            <button type="button" class="btn-secondary" onclick="saveGuestConfig()">Save</button>
+            <input type="password" class="field-input" id="guest-pin-input" placeholder="Guest PIN (must differ from Admin)" data-i18n-placeholder="access.guestPinPlaceholder" />
+            <button type="button" class="btn-secondary" onclick="saveGuestConfig()" data-i18n="access.save">Save</button>
           </div>
-          <div class="hint-text" id="guest-config-status">Guests are strictly isolated on the server and cannot see Agent tools, Admin chats, model installers, or Shutdown.</div>
+          <div class="hint-text" id="guest-config-status" data-i18n="access.guestDefaultHint">Guests are strictly isolated on the server and cannot see Agent tools, Admin chats, model installers, or Shutdown.</div>
         </div>
 
         <div class="field-group" id="remote-links-section" style="border-top:1px solid var(--border); padding-top:12px;">
-          <label class="field-label">Remote Access URLs</label>
+          <label class="field-label" data-i18n="access.remoteUrls">Remote Access URLs</label>
           <div class="url-copy-box" id="ts-https-row" style="display:none;">
             <span id="ts-https-url-text"></span>
-            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('ts-https-url-text').textContent, this)">Copy</button>
+            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('ts-https-url-text').textContent, this)" data-i18n="access.copy">Copy</button>
           </div>
           <div class="url-copy-box" id="ts-http-row" style="display:none;">
             <span id="ts-url-text"></span>
-            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('ts-url-text').textContent, this)">Copy</button>
+            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('ts-url-text').textContent, this)" data-i18n="access.copy">Copy</button>
           </div>
           <div class="url-copy-box" id="lan-url-row" style="display:none;">
             <span id="lan-url-text"></span>
-            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('lan-url-text').textContent, this)">Copy</button>
+            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('lan-url-text').textContent, this)" data-i18n="access.copy">Copy</button>
           </div>
           <div class="url-copy-box" id="funnel-cmd-row" style="display:none;">
             <span id="funnel-cmd-text"></span>
-            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('funnel-cmd-text').textContent, this)">Copy</button>
+            <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('funnel-cmd-text').textContent, this)" data-i18n="access.copy">Copy</button>
           </div>
           <div class="hint-text" id="tailscale-hint">Install Tailscale to reach Onyx securely from your phone anywhere. On iOS Safari: Share → Add to Home Screen.</div>
         </div>
@@ -1871,10 +1968,10 @@
 
       <div class="settings-pane" id="pane-system">
         <div class="hw-specs-grid">
-          <div class="hw-spec-item"><div class="hw-spec-k">GPU / Mode</div><div class="hw-spec-v" id="sys-gpu-name">Detecting...</div></div>
-          <div class="hw-spec-item"><div class="hw-spec-k">Tier</div><div class="hw-spec-v" id="sys-tier-label">--</div></div>
-          <div class="hw-spec-item"><div class="hw-spec-k">CPU</div><div class="hw-spec-v" id="sys-cpu-name">--</div></div>
-          <div class="hw-spec-item"><div class="hw-spec-k">OS &amp; RAM</div><div class="hw-spec-v" id="sys-os-ram">--</div></div>
+          <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.gpuMode">GPU / Mode</div><div class="hw-spec-v" id="sys-gpu-name">Detecting...</div></div>
+          <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.tier">Tier</div><div class="hw-spec-v" id="sys-tier-label">--</div></div>
+          <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.cpu">CPU</div><div class="hw-spec-v" id="sys-cpu-name">--</div></div>
+          <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.osRam">OS &amp; RAM</div><div class="hw-spec-v" id="sys-os-ram">--</div></div>
         </div>
         <div class="field-group">
           <label class="field-label">
@@ -1885,28 +1982,28 @@
         </div>
         <div class="vram-stat-grid">
           <div class="vram-stat-box">
-            <div class="vram-stat-label">Temp</div>
+            <div class="vram-stat-label" data-i18n="system.temp">Temp</div>
             <div class="vram-stat-val" id="gpu-temp">--</div>
           </div>
           <div class="vram-stat-box">
-            <div class="vram-stat-label">Power</div>
+            <div class="vram-stat-label" data-i18n="system.power">Power</div>
             <div class="vram-stat-val" id="gpu-power">--</div>
           </div>
           <div class="vram-stat-box">
-            <div class="vram-stat-label">Context</div>
+            <div class="vram-stat-label" data-i18n="system.context">Context</div>
             <div class="vram-stat-val" id="ctx-metric">0</div>
           </div>
         </div>
         <div class="field-group" id="audit-log-section" style="border-top:1px solid var(--border); padding-top:12px;">
           <label class="field-label">
-            <span>Recent Activity</span>
-            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadAuditLog()">Refresh</button>
+            <span data-i18n="system.recentActivity">Recent Activity</span>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadAuditLog()" data-i18n="system.refresh">Refresh</button>
           </label>
-          <div class="audit-log-box" id="audit-log-box"><div class="audit-empty">Loading...</div></div>
+          <div class="audit-log-box" id="audit-log-box"><div class="audit-empty" data-i18n="system.loading">Loading...</div></div>
         </div>
         <div class="field-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
-          <button type="button" class="btn-secondary" id="unload-vram-btn" onclick="unloadAllModels(this)">Unload VRAM</button>
-          <button type="button" class="btn-danger" onclick="closeSettingsModal(); openShutdownModal();">⏻ Shut Down All</button>
+          <button type="button" class="btn-secondary" id="unload-vram-btn" onclick="unloadAllModels(this)" data-i18n="system.unloadVram">Unload VRAM</button>
+          <button type="button" class="btn-danger" onclick="closeSettingsModal(); openShutdownModal();" data-i18n="system.shutdownAll">⏻ Shut Down All</button>
         </div>
       </div>
     </div>
@@ -1926,14 +2023,15 @@
         </span>
         <div>
           <h3 style="line-height:1.2;">Onyx</h3>
-          <div style="font-size:11px; color:var(--text-muted);">Protected by PIN</div>
+          <div style="font-size:11px; color:var(--text-muted);" data-i18n="auth.protected">Protected by PIN</div>
         </div>
+        <select class="auth-lang-select" id="auth-lang-select" onchange="setLanguage(this.value, true)" title="Language" data-i18n-title="sidebar.language"></select>
       </div>
-      <p class="hint-text" style="margin-bottom:14px;">Enter your Admin PIN (full access) or a Guest PIN (chat only).</p>
+      <p class="hint-text" style="margin-bottom:14px;" data-i18n="auth.hint">Enter your Admin PIN (full access) or a Guest PIN (chat only).</p>
       <div style="display:flex; flex-direction:column; gap:10px;">
-        <input type="password" class="field-input" id="login-pin-input" placeholder="PIN" onkeydown="if(event.key==='Enter') submitRemoteLogin();" />
+        <input type="password" class="field-input" id="login-pin-input" placeholder="PIN" data-i18n-placeholder="auth.pinPlaceholder" onkeydown="if(event.key==='Enter') submitRemoteLogin();" />
         <div id="login-error-msg" style="font-size:12px; color:#f87171; min-height:16px;"></div>
-        <button type="button" class="btn-primary" id="login-submit-btn" onclick="submitRemoteLogin()" style="width:100%;">Sign In</button>
+        <button type="button" class="btn-primary" id="login-submit-btn" onclick="submitRemoteLogin()" style="width:100%;" data-i18n="auth.signIn">Sign In</button>
       </div>
     </div>
   </div>
@@ -1943,7 +2041,7 @@
     <div class="cmd-card">
       <div class="cmd-input-row">
         <svg class="svg-ico" style="color:var(--text-muted);" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input type="text" class="cmd-input" id="cmd-palette-input" placeholder="Search chats, models, or actions..." oninput="renderCommandPalette()" onkeydown="handleCommandPaletteKey(event)" />
+        <input type="text" class="cmd-input" id="cmd-palette-input" placeholder="Search chats, models, or actions..." data-i18n-placeholder="cmd.placeholder" oninput="renderCommandPalette()" onkeydown="handleCommandPaletteKey(event)" />
         <span class="kbd-hint">Esc</span>
       </div>
       <div class="cmd-list" id="cmd-palette-list"></div>
@@ -1953,11 +2051,11 @@
   <!-- Reusable Confirmation Modal -->
   <div class="modal-overlay" id="confirm-modal" style="z-index:330;" onclick="if(event.target===this) closeConfirmModal()">
     <div class="modal-card" style="max-width:400px;">
-      <div class="modal-header"><h3 id="confirm-modal-title">Confirm</h3></div>
+      <div class="modal-header"><h3 id="confirm-modal-title" data-i18n="confirm.title">Confirm</h3></div>
       <p class="hint-text" id="confirm-modal-body" style="color:var(--text-secondary); margin-bottom:16px;"></p>
       <div class="field-row" style="justify-content:flex-end;">
-        <button type="button" class="btn-secondary" onclick="closeConfirmModal()">Cancel</button>
-        <button type="button" class="btn-primary" id="confirm-modal-ok-btn" onclick="acceptConfirmModal()">Confirm</button>
+        <button type="button" class="btn-secondary" onclick="closeConfirmModal()" data-i18n="confirm.cancel">Cancel</button>
+        <button type="button" class="btn-primary" id="confirm-modal-ok-btn" onclick="acceptConfirmModal()" data-i18n="confirm.confirm">Confirm</button>
       </div>
     </div>
   </div>
@@ -1965,15 +2063,15 @@
   <!-- Shutdown Confirmation Modal -->
   <div class="modal-overlay" id="shutdown-modal" style="z-index:320;" onclick="if(event.target===this) closeShutdownModal()">
     <div class="modal-card" style="max-width:400px; border-color:rgba(239,68,68,0.45);">
-      <div class="modal-header"><h3 style="color:#fca5a5;">Shut Down Onyx?</h3></div>
-      <p class="hint-text" id="shutdown-modal-desc" style="margin-bottom:12px; color:var(--text-secondary);">
+      <div class="modal-header"><h3 style="color:#fca5a5;" data-i18n="shutdown.title">Shut Down Onyx?</h3></div>
+      <p class="hint-text" id="shutdown-modal-desc" style="margin-bottom:12px; color:var(--text-secondary);" data-i18n="shutdown.desc">
         This unloads local models from memory, stops Ollama, disables any active Tailscale Funnel, and closes the Onyx server.
       </p>
-      <p class="hint-text" style="margin-bottom:14px;">To start again on your PC, run <code>Start-Onyx.bat</code>.</p>
+      <p class="hint-text" style="margin-bottom:14px;" data-i18n-html="shutdown.restartHint">To start again on your PC, run <code>Start-Onyx.bat</code>.</p>
       <div id="shutdown-error-msg" style="font-size:12px; color:#f87171; min-height:14px; margin-bottom:8px;"></div>
       <div class="field-row" style="justify-content:flex-end;">
-        <button type="button" class="btn-secondary" id="shutdown-cancel-btn" onclick="closeShutdownModal()">Cancel</button>
-        <button type="button" class="btn-danger" id="shutdown-confirm-btn" onclick="confirmShutdownSystem()">⏻ Shut Down</button>
+        <button type="button" class="btn-secondary" id="shutdown-cancel-btn" onclick="closeShutdownModal()" data-i18n="confirm.cancel">Cancel</button>
+        <button type="button" class="btn-danger" id="shutdown-confirm-btn" onclick="confirmShutdownSystem()" data-i18n="shutdown.btn">⏻ Shut Down</button>
       </div>
     </div>
   </div>
@@ -1982,11 +2080,11 @@
   <div class="modal-overlay" id="shutdown-complete-overlay" style="z-index:350;">
     <div class="modal-card" style="max-width:390px; text-align:center;">
       <div style="font-size:30px; margin-bottom:8px;">⏻</div>
-      <h3 style="margin-bottom:8px;">Onyx Stopped</h3>
-      <p class="hint-text" style="color:var(--text-secondary); margin-bottom:10px;">
+      <h3 style="margin-bottom:8px;" data-i18n="shutdown.stoppedTitle">Onyx Stopped</h3>
+      <p class="hint-text" style="color:var(--text-secondary); margin-bottom:10px;" data-i18n="shutdown.stoppedBody">
         Ollama, loaded models, and the Onyx web server have been shut down.
       </p>
-      <p class="hint-text">You can close this tab. Run <code>Start-Onyx.bat</code> on your PC to start again.</p>
+      <p class="hint-text" data-i18n-html="shutdown.stoppedHint">You can close this tab. Run <code>Start-Onyx.bat</code> on your PC to start again.</p>
     </div>
   </div>
 
@@ -2028,6 +2126,157 @@
     let localPinVisible = false;
     let activePulls = new Set();
     let pullProgressMap = new Map();
+    let currentLang = "en";
+    let autoDetectedLang = "en";
+    let systemLocaleRaw = "";
+    let langIsManual = false;
+    let lastGuestEnabledState = null;
+    let lastTailscaleInstalled = null;
+
+    function t(key, vars = null) {
+      if (window.ONYX_I18N) return window.ONYX_I18N.translate(currentLang, key, vars);
+      return key;
+    }
+    function getLangIntl() {
+      return (window.ONYX_I18N ? window.ONYX_I18N.getMeta(currentLang).intl : "en-US");
+    }
+    function localizeTier(tier, fallback) {
+      if (!tier) return fallback || "--";
+      const key = `tier.${tier}`;
+      const val = t(key);
+      return val !== key ? val : (fallback || tier);
+    }
+    function localizeModelReason(model) {
+      if (!model) return "";
+      const id = String(model.id || "").replace(/:latest$/i, "");
+      const byId = t(`mreason.${id}`);
+      if (byId !== `mreason.${id}`) return byId;
+      if (model.uncensored) return t("mreason.uncensored");
+      if (model.vision) return t("mreason.vision");
+      if (/coder|code/i.test(id)) return t("mreason.coding");
+      if (/r1|qwq|think/i.test(id)) return t("mreason.reasoning");
+      return model.reason || t("mreason.local");
+    }
+    function localizeModelDesc(model) {
+      if (!model) return "";
+      const id = String(model.id || "").replace(/:latest$/i, "");
+      const byId = t(`mdesc.${id}`);
+      if (byId !== `mdesc.${id}`) return byId;
+      return model.description || localizeModelReason(model);
+    }
+    function detectAutoLanguage() {
+      if (!window.ONYX_I18N) return "en";
+      const navList = [...(Array.isArray(navigator.languages) ? navigator.languages : []), navigator.language].filter(Boolean);
+      const candidates = isLocalClient
+        ? [systemLocaleRaw, ...navList].filter(Boolean)
+        : [...navList, systemLocaleRaw].filter(Boolean);
+      return window.ONYX_I18N.resolveLocale(candidates);
+    }
+    function populateLanguageSelectors() {
+      if (!window.ONYX_I18N) return;
+      const langs = window.ONYX_I18N.languages;
+      const optsHtml = langs.map(l => `<option value="${escapeHtml(l.code)}">${escapeHtml(l.label)}</option>`).join("");
+      const sel1 = document.getElementById("lang-select");
+      const sel2 = document.getElementById("auth-lang-select");
+      if (sel1) { sel1.innerHTML = optsHtml; sel1.value = currentLang; }
+      if (sel2) { sel2.innerHTML = optsHtml; sel2.value = currentLang; }
+      const pop = document.getElementById("lang-popover");
+      if (pop) {
+        pop.innerHTML = langs.map((l, idx) =>
+          `<button type="button" class="lang-opt-btn ${l.code === currentLang ? 'active' : ''} ${idx === 0 ? 'lang-top-en' : ''}" data-lang-code="${escapeHtml(l.code)}"><span>${escapeHtml(l.label)}</span><span style="font-size:10.5px; color:var(--text-muted);">${l.code === currentLang ? "✓" : escapeHtml(l.short)}</span></button>`
+        ).join("");
+        pop.querySelectorAll("[data-lang-code]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            setLanguage(btn.dataset.langCode, true);
+            closeLangPopover();
+          });
+        });
+      }
+      const codeEl = document.getElementById("lang-trigger-code");
+      if (codeEl) codeEl.textContent = window.ONYX_I18N.getMeta(currentLang).short;
+    }
+    function closeLangPopover() { const p = document.getElementById("lang-popover"); if (p) p.classList.remove("open"); }
+    function toggleLangPopover(ev) {
+      if (ev) ev.stopPropagation();
+      const p = document.getElementById("lang-popover");
+      if (!p) return;
+      if (p.classList.contains("open")) closeLangPopover();
+      else { populateLanguageSelectors(); p.classList.add("open"); }
+    }
+    function applyStaticI18n() {
+      document.documentElement.lang = currentLang;
+      document.title = t("app.title");
+      document.querySelectorAll("[data-i18n]").forEach(el => {
+        el.textContent = t(el.dataset.i18n);
+      });
+      document.querySelectorAll("[data-i18n-html]").forEach(el => {
+        el.innerHTML = t(el.dataset.i18nHtml);
+      });
+      document.querySelectorAll("[data-i18n-placeholder]").forEach(el => {
+        el.placeholder = t(el.dataset.i18nPlaceholder);
+      });
+      document.querySelectorAll("[data-i18n-title]").forEach(el => {
+        el.title = t(el.dataset.i18nTitle);
+      });
+      const revBtn = document.getElementById("local-pin-reveal-btn");
+      if (revBtn) revBtn.textContent = localPinVisible ? t("access.hide") : t("access.show");
+      const autoHint = document.getElementById("lang-auto-hint");
+      const resetBtn = document.getElementById("lang-reset-auto-btn");
+      const autoLabel = window.ONYX_I18N ? window.ONYX_I18N.getMeta(autoDetectedLang).label : "English";
+      if (autoHint) autoHint.textContent = langIsManual ? t("settings.languageHintManual", { lang: autoLabel }) : t("settings.languageHintAuto", { lang: autoLabel });
+      if (resetBtn) resetBtn.style.display = langIsManual ? "inline-flex" : "none";
+      const tempAuto = document.getElementById("temp-auto-chk");
+      const tempValEl = document.getElementById("temp-val");
+      if (tempAuto && tempValEl && tempAuto.checked) tempValEl.textContent = t("settings.auto");
+      const tsHint = document.getElementById("tailscale-hint");
+      if (tsHint && lastTailscaleInstalled !== null) {
+        tsHint.innerHTML = lastTailscaleInstalled ? t("access.tsHintInstalled") : t("access.tsHintMissing");
+      }
+      const gSt = document.getElementById("guest-config-status");
+      if (gSt && lastGuestEnabledState !== null) {
+        gSt.textContent = lastGuestEnabledState ? t("access.guestActive") : t("access.guestDisabled");
+      }
+    }
+    function setLanguage(code, manual = false) {
+      if (!window.ONYX_I18N) return;
+      const valid = window.ONYX_I18N.isSupported(code) ? code : window.ONYX_I18N.resolveLocale(code);
+      currentLang = valid;
+      if (manual) {
+        langIsManual = true;
+        try { localStorage.setItem("onyx_lang_v1", valid); } catch (e) {}
+      }
+      populateLanguageSelectors();
+      applyStaticI18n();
+      applyThinkUI(thinkMode);
+      updateAgentUI();
+      updateOllamaStatusDot(ollamaOnline);
+      updateModelTriggerUI();
+      updateSystemProfileTexts();
+      renderChatList();
+      renderMessages();
+      if (currentRole === "admin") renderModelsManager();
+      if (document.getElementById("model-picker-popover").classList.contains("open")) renderModelPickerPopover();
+      if (document.getElementById("cmd-palette-modal").classList.contains("open")) renderCommandPalette();
+    }
+    function resetLanguageToAuto() {
+      langIsManual = false;
+      try { localStorage.removeItem("onyx_lang_v1"); } catch (e) {}
+      autoDetectedLang = detectAutoLanguage();
+      setLanguage(autoDetectedLang, false);
+    }
+    function initLanguageFromEnv(sysLoc = "") {
+      if (sysLoc) systemLocaleRaw = sysLoc;
+      autoDetectedLang = detectAutoLanguage();
+      let saved = "";
+      try { saved = localStorage.getItem("onyx_lang_v1") || ""; } catch (e) {}
+      if (saved && window.ONYX_I18N && window.ONYX_I18N.isSupported(saved)) {
+        langIsManual = true;
+        setLanguage(saved, false);
+      } else {
+        langIsManual = false;
+        setLanguage(autoDetectedLang, false);
+      }
+    }
 
     function getChatStorageKey() { return currentRole === "guest" ? "onyx_guest_chats_v1" : "onyx_chats_v1"; }
     function getSysPromptStorageKey() { return currentRole === "guest" ? "onyx_guest_sys_prompt" : "onyx_sys_prompt"; }
@@ -2142,11 +2391,11 @@
         const origHtml = btnEl.dataset.origHtml || btnEl.innerHTML;
         btnEl.dataset.origHtml = origHtml;
         btnEl.classList.add("copied");
-        btnEl.innerHTML = `<svg class="svg-ico" style="width:12px;height:12px;" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg><span>Copied</span>`;
+        btnEl.innerHTML = `<svg class="svg-ico" style="width:12px;height:12px;" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg><span>${escapeHtml(t("access.copied"))}</span>`;
         setTimeout(() => { btnEl.innerHTML = origHtml; btnEl.classList.remove("copied"); }, 1500);
       } else {
         const orig = btnEl.textContent;
-        btnEl.textContent = "Copied";
+        btnEl.textContent = t("access.copied");
         setTimeout(() => { btnEl.textContent = orig; }, 1400);
       }
     }
@@ -2211,7 +2460,7 @@
     function toggleLocalPinReveal(btn) {
       localPinVisible = !localPinVisible;
       document.getElementById("local-admin-pin-val").textContent = localPinVisible ? localAdminPinCache : "••••••";
-      btn.textContent = localPinVisible ? "Hide" : "Show";
+      btn.textContent = localPinVisible ? t("access.hide") : t("access.show");
     }
     async function copyLocalAdminPin(btn) {
       if (!localAdminPinCache) return;
@@ -2232,7 +2481,7 @@
       if (btn) btn.disabled = true;
       const tick = () => {
         if (rem <= 0) { clearLockoutCountdown(); if (errEl) errEl.textContent = ""; return; }
-        if (errEl) errEl.textContent = `Locked for ${rem}s due to failed attempts.`;
+        if (errEl) errEl.textContent = t("auth.lockedFor", { s: rem });
         rem--;
       };
       tick();
@@ -2258,7 +2507,7 @@
       const pinVal = document.getElementById("login-pin-input").value;
       const errEl = document.getElementById("login-error-msg");
       if (btn) btn.disabled = true;
-      errEl.textContent = "Verifying...";
+      errEl.textContent = t("auth.verifying");
       try {
         const r = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pin: pinVal }) });
         const d = await r.json();
@@ -2267,17 +2516,17 @@
           currentRole = d.role || "admin";
           guestPermissions = d.guestPermissions || { allowUncensored: false, allowWebSearch: false };
           await bootstrapAuthenticatedApp();
-          showToast(currentRole === "guest" ? "Signed in as Guest." : "Signed in as Admin.", "success");
+          showToast(currentRole === "guest" ? t("auth.signedInGuest") : t("auth.signedInAdmin"), "success");
         } else if (r.status === 429 && d.lockedOutSeconds > 0) {
           startLockoutCountdown(d.lockedOutSeconds);
         } else {
           if (btn) btn.disabled = false;
-          errEl.textContent = d.error || "Incorrect PIN.";
+          errEl.textContent = d.error || t("auth.incorrectPin");
           if (d.remainingAttempts === 0) startLockoutCountdown(60);
         }
       } catch (e) {
         if (btn) btn.disabled = false;
-        errEl.textContent = "Connection error.";
+        errEl.textContent = t("auth.connError");
       }
     }
 
@@ -2286,7 +2535,7 @@
       if (telemetryTimer) { clearInterval(telemetryTimer); telemetryTimer = null; }
       currentRole = "admin";
       closeSettingsModal();
-      showAuthLock("Signed out.");
+      showAuthLock(t("auth.signedOut"));
     }
 
     function openShutdownModal() {
@@ -2294,10 +2543,12 @@
       document.getElementById("shutdown-error-msg").textContent = "";
       const desc = document.getElementById("shutdown-modal-desc");
       if (desc && systemProfile && systemProfile.hasDedicatedGpu) {
-        desc.textContent = `This unloads models from your ${systemProfile.gpuName}, stops Ollama, disables any active Tailscale Funnel, and closes Onyx.`;
+        desc.textContent = t("shutdown.descGpu", { gpu: systemProfile.gpuName });
+      } else if (desc) {
+        desc.textContent = t("shutdown.desc");
       }
       const btn = document.getElementById("shutdown-confirm-btn");
-      btn.disabled = false; btn.textContent = "⏻ Shut Down";
+      btn.disabled = false; btn.textContent = t("shutdown.btn");
       document.getElementById("shutdown-cancel-btn").disabled = false;
       document.getElementById("shutdown-modal").classList.add("open");
     }
@@ -2307,16 +2558,16 @@
       const errEl = document.getElementById("shutdown-error-msg");
       const btn = document.getElementById("shutdown-confirm-btn");
       const cancelBtn = document.getElementById("shutdown-cancel-btn");
-      btn.disabled = true; btn.textContent = "Stopping..."; cancelBtn.disabled = true;
+      btn.disabled = true; btn.textContent = t("shutdown.stopping"); cancelBtn.disabled = true;
       if (isGenerating) stopGeneration();
       if (telemetryTimer) { clearInterval(telemetryTimer); telemetryTimer = null; }
       try {
         const r = await fetch("/api/shutdown", { method: "POST" });
-        if (r.status === 401) { closeShutdownModal(); showAuthLock("Authentication required."); return; }
+        if (r.status === 401) { closeShutdownModal(); showAuthLock(t("auth.authRequired")); return; }
         if (r.status === 403) {
           const d = await r.json().catch(() => ({}));
-          errEl.textContent = d.error || "Forbidden.";
-          btn.disabled = false; btn.textContent = "⏻ Shut Down"; cancelBtn.disabled = false; return;
+          errEl.textContent = d.error || t("shutdown.forbidden");
+          btn.disabled = false; btn.textContent = t("shutdown.btn"); cancelBtn.disabled = false; return;
         }
         closeShutdownModal();
         document.getElementById("shutdown-complete-overlay").classList.add("open");
@@ -2337,8 +2588,9 @@
         document.getElementById("guest-uncensored-chk").checked = !!d.allowUncensored;
         document.getElementById("guest-web-chk").checked = !!d.allowWebSearch;
         document.getElementById("guest-pin-input").value = d.pin || "";
+        lastGuestEnabledState = !!d.enabled;
         const st = document.getElementById("guest-config-status");
-        st.textContent = d.enabled ? "Guest access is ACTIVE (chat only — zero PC access)." : "Guest access is disabled.";
+        st.textContent = d.enabled ? t("access.guestActive") : t("access.guestDisabled");
         st.style.color = d.enabled ? "#34d399" : "var(--text-muted)";
       } catch (e) {}
     }
@@ -2349,7 +2601,7 @@
       const allowUncensored = !!document.getElementById("guest-uncensored-chk").checked;
       const allowWebSearch = !!document.getElementById("guest-web-chk").checked;
       const pin = (document.getElementById("guest-pin-input").value || "").trim();
-      if (enabled && pin.length < 4) { showToast("Set a Guest PIN with at least 4 characters.", "warn"); return; }
+      if (enabled && pin.length < 4) { showToast(t("chat.guestPinMin4"), "warn"); return; }
       try {
         const r = await fetch("/api/auth/guest-config", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -2358,22 +2610,23 @@
         const d = await r.json();
         const st = document.getElementById("guest-config-status");
         if (r.ok && d.ok) {
-          st.textContent = d.enabled ? "Saved (active)." : "Disabled (sessions revoked).";
+          lastGuestEnabledState = !!d.enabled;
+          st.textContent = d.enabled ? t("access.savedActive") : t("access.disabledRevoked");
           st.style.color = d.enabled ? "#34d399" : "#fcd34d";
-          showToast(d.enabled ? "Guest access enabled." : "Guest access disabled.", "success");
-        } else { showToast(d.error || "Failed to save.", "error"); }
-      } catch (e) { showToast("Connection error.", "error"); }
+          showToast(d.enabled ? t("chat.guestEnabledToast") : t("chat.guestDisabledToast"), "success");
+        } else { showToast(d.error || t("chat.saveFailed"), "error"); }
+      } catch (e) { showToast(t("auth.connError"), "error"); }
     }
 
     async function changeStudioPin() {
       if (currentRole !== "admin") return;
       const newPin = (document.getElementById("new-pin-input").value || "").trim();
-      if (newPin.length < 4) { showToast("New PIN must be at least 4 characters.", "warn"); return; }
+      if (newPin.length < 4) { showToast(t("chat.pinMin4"), "warn"); return; }
       const curPinEl = document.getElementById("current-pin-input");
       let currentPin = "";
       if (!isLocalClient) {
         currentPin = (curPinEl ? curPinEl.value : "").trim();
-        if (!currentPin) { if (curPinEl) { curPinEl.style.display = "block"; curPinEl.focus(); } showToast("Enter your current Admin PIN.", "warn"); return; }
+        if (!currentPin) { if (curPinEl) { curPinEl.style.display = "block"; curPinEl.focus(); } showToast(t("chat.curPinRequired"), "warn"); return; }
       }
       try {
         const r = await fetch("/api/auth/change-pin", {
@@ -2388,9 +2641,9 @@
             localAdminPinCache = d.adminPin;
             if (localPinVisible) document.getElementById("local-admin-pin-val").textContent = d.adminPin;
           }
-          showToast("Admin PIN updated. Other sessions revoked.", "success");
-        } else { showToast(d.error || "Failed to update PIN.", "error"); }
-      } catch (e) { showToast("Connection error.", "error"); }
+          showToast(t("chat.pinUpdated"), "success");
+        } else { showToast(d.error || t("chat.saveFailed"), "error"); }
+      } catch (e) { showToast(t("auth.connError"), "error"); }
     }
 
     async function fetchNetworkInfo() {
@@ -2420,49 +2673,60 @@
           document.getElementById("lan-url-text").textContent = `http://${d.lanIp}:${d.port}`;
           lanRow.style.display = "flex";
         } else { lanRow.style.display = "none"; }
+        lastTailscaleInstalled = !!d.tailscaleInstalled;
         const hint = document.getElementById("tailscale-hint");
         if (hint) {
-          hint.innerHTML = d.tailscaleInstalled
-            ? "On iOS Safari: open your Tailscale HTTPS link → Share → <b>Add to Home Screen</b> for a native Onyx app icon. Stop Funnel anytime with <code>tailscale funnel off</code>."
-            : "Install Tailscale to access Onyx securely from your phone anywhere. On iOS Safari: Share → <b>Add to Home Screen</b>.";
+          hint.innerHTML = d.tailscaleInstalled ? t("access.tsHintInstalled") : t("access.tsHintMissing");
         }
       } catch (e) {}
     }
 
     /* Hardware Profile & Model Manager */
+    function updateSystemProfileTexts() {
+      const d = systemProfile;
+      if (!d) return;
+      const gpuNameEl = document.getElementById("sys-gpu-name");
+      const tierEl = document.getElementById("sys-tier-label");
+      const cpuEl = document.getElementById("sys-cpu-name");
+      const osRamEl = document.getElementById("sys-os-ram");
+      if (gpuNameEl) gpuNameEl.textContent = d.shortLabel || d.gpuName || "CPU";
+      if (tierEl) tierEl.textContent = localizeTier(d.tier, d.tierLabel);
+      if (cpuEl) cpuEl.textContent = d.cpu ? `${d.cpu} (${d.cpuCores}T)` : "--";
+      if (osRamEl) osRamEl.textContent = d.os ? `${d.os} · ${d.ramGb} GB` : `${d.ramGb || "?"} GB RAM`;
+
+      const memLbl = document.getElementById("mem-metric-label");
+      const vramPanelLbl = document.getElementById("vram-panel-label");
+      if (d.hasDedicatedGpu) {
+        if (memLbl) memLbl.textContent = t("topbar.vramLabel");
+        if (vramPanelLbl) vramPanelLbl.textContent = t("system.vramPanel", { gpu: d.gpuName });
+      } else {
+        if (memLbl) memLbl.textContent = t("topbar.ramLabel");
+        if (vramPanelLbl) vramPanelLbl.textContent = t("system.ramPanel");
+      }
+
+      const badge = document.getElementById("models-tier-badge");
+      const hint = document.getElementById("models-hw-hint");
+      if (badge) badge.textContent = localizeTier(d.tier, d.tierLabel);
+      if (hint) {
+        hint.textContent = d.hasDedicatedGpu
+          ? t("models.hwDedicated", { hw: d.shortLabel })
+          : t("models.hwCpu", { ram: d.ramGb });
+      }
+    }
+
     async function fetchSystemProfile() {
       try {
         const r = await fetch("/api/system");
         if (!r.ok) return;
         const d = await r.json();
         systemProfile = d;
-        const gpuNameEl = document.getElementById("sys-gpu-name");
-        const tierEl = document.getElementById("sys-tier-label");
-        const cpuEl = document.getElementById("sys-cpu-name");
-        const osRamEl = document.getElementById("sys-os-ram");
-        if (gpuNameEl) gpuNameEl.textContent = d.shortLabel || d.gpuName || "CPU";
-        if (tierEl) tierEl.textContent = d.tierLabel || "--";
-        if (cpuEl) cpuEl.textContent = d.cpu ? `${d.cpu} (${d.cpuCores}T)` : "--";
-        if (osRamEl) osRamEl.textContent = d.os ? `${d.os} · ${d.ramGb} GB` : `${d.ramGb || "?"} GB RAM`;
-
-        const memLbl = document.getElementById("mem-metric-label");
-        const vramPanelLbl = document.getElementById("vram-panel-label");
-        if (d.hasDedicatedGpu) {
-          if (memLbl) memLbl.textContent = "VRAM";
-          if (vramPanelLbl) vramPanelLbl.textContent = `VRAM · ${d.gpuName}`;
-        } else {
-          if (memLbl) memLbl.textContent = "RAM";
-          if (vramPanelLbl) vramPanelLbl.textContent = `System Memory (CPU Mode)`;
+        if (d.systemLocale && !langIsManual) {
+          systemLocaleRaw = d.systemLocale;
+          autoDetectedLang = detectAutoLanguage();
+          if (autoDetectedLang !== currentLang) setLanguage(autoDetectedLang, false);
+          else applyStaticI18n();
         }
-
-        const badge = document.getElementById("models-tier-badge");
-        const hint = document.getElementById("models-hw-hint");
-        if (badge) badge.textContent = d.tierLabel || "--";
-        if (hint) {
-          hint.textContent = d.hasDedicatedGpu
-            ? `Detected ${d.shortLabel}. These official Ollama models run smoothly on your hardware (nothing downloads unless you click Install).`
-            : `Running in CPU mode (${d.ramGb} GB RAM). Lightweight models below give the fastest responses on this PC.`;
-        }
+        updateSystemProfileTexts();
         if (currentRole === "admin") renderModelsManager();
         renderMessages();
       } catch (e) {}
@@ -2489,15 +2753,15 @@
 
       const recs = (systemProfile && Array.isArray(systemProfile.recommendedModels)) ? systemProfile.recommendedModels : [];
       if (recs.length === 0) {
-        recBox.innerHTML = `<div class="hint-text">No recommendations loaded yet.</div>`;
+        recBox.innerHTML = `<div class="hint-text">${escapeHtml(t("models.noRecs"))}</div>`;
       } else {
         recBox.innerHTML = recs.map(m => {
           const slug = m.id.replace(/[^a-zA-Z0-9]/g, "_");
           const pulling = activePulls.has(m.id);
-          const prog = pullProgressMap.get(m.id) || { status: "Downloading...", pct: 0 };
+          const prog = pullProgressMap.get(m.id) || { status: t("models.downloading"), pct: 0 };
           const actionHtml = m.installed
-            ? `<span class="model-installed-pill">Installed ✓</span>`
-            : `<button type="button" class="btn-secondary" style="padding:4px 10px; font-size:11.5px; flex-shrink:0;" data-pull-id="${escapeHtml(m.id)}" data-pull-slug="${slug}" ${pulling ? "disabled" : ""}>${pulling ? "Installing..." : "Install"}</button>`;
+            ? `<span class="model-installed-pill">${escapeHtml(t("models.installedPill"))}</span>`
+            : `<button type="button" class="btn-secondary" style="padding:4px 10px; font-size:11.5px; flex-shrink:0;" data-pull-id="${escapeHtml(m.id)}" data-pull-slug="${slug}" ${pulling ? "disabled" : ""}>${escapeHtml(pulling ? t("models.installing") : t("models.install"))}</button>`;
           return `
             <div class="model-mgr-card">
               <div class="model-mgr-top">
@@ -2507,9 +2771,9 @@
                     <span>${escapeHtml(m.shortName)}</span>
                     <span class="model-tag-pill">${escapeHtml(m.id)}</span>
                     <span class="model-tag-pill">${escapeHtml(m.sizeLabel || "")}</span>
-                    ${m.vision ? `<span class="model-tag-pill">Vision</span>` : ""}
+                    ${m.vision ? `<span class="model-tag-pill">${escapeHtml(t("models.visionBadge"))}</span>` : ""}
                   </div>
-                  <div class="model-mgr-sub">${escapeHtml(m.description || m.reason || "")}</div>
+                  <div class="model-mgr-sub">${escapeHtml(localizeModelDesc(m))}</div>
                 </div>
                 ${actionHtml}
               </div>
@@ -2526,7 +2790,7 @@
 
       const installed = getAllowedModels();
       if (installed.length === 0) {
-        instBox.innerHTML = `<div class="hint-text">No Ollama models installed yet. Click <b>Install</b> on any recommended model above to get started.</div>`;
+        instBox.innerHTML = `<div class="hint-text">${escapeHtml(t("models.noInstalled"))}</div>`;
       } else {
         instBox.innerHTML = installed.map(m => `
           <div class="model-mgr-card">
@@ -2539,7 +2803,7 @@
                   ${m.sizeGb > 0 ? `<span class="model-tag-pill">${escapeHtml(String(m.sizeGb))} GB</span>` : ""}
                 </div>
               </div>
-              <button type="button" class="btn-secondary" style="padding:4px 9px; font-size:11px; color:#fca5a5; border-color:rgba(239,68,68,0.3); flex-shrink:0;" data-delete-id="${escapeHtml(m.id)}">Delete</button>
+              <button type="button" class="btn-secondary" style="padding:4px 9px; font-size:11px; color:#fca5a5; border-color:rgba(239,68,68,0.3); flex-shrink:0;" data-delete-id="${escapeHtml(m.id)}">${escapeHtml(t("models.delete"))}</button>
             </div>
           </div>`).join("");
         instBox.querySelectorAll("[data-delete-id]").forEach(btn => {
@@ -2551,13 +2815,13 @@
     async function pullModel(modelTag, slug, btnEl, isCustom = false) {
       if (!modelTag || activePulls.has(modelTag)) return;
       if (!/^[a-zA-Z0-9._:/-]{2,120}$/.test(modelTag)) {
-        showToast("Invalid model tag format.", "warn");
+        showToast(t("models.invalidTag"), "warn");
         return;
       }
       activePulls.add(modelTag);
-      pullProgressMap.set(modelTag, { status: "Connecting to Ollama...", pct: 2 });
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Installing..."; }
-      updatePullDom(slug, isCustom, "Connecting to Ollama...", 2);
+      pullProgressMap.set(modelTag, { status: t("models.connecting"), pct: 2 });
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = t("models.installing"); }
+      updatePullDom(slug, isCustom, t("models.connecting"), 2);
 
       let sawSuccess = false;
       let sawChunks = false;
@@ -2583,7 +2847,7 @@
             let data; try { data = JSON.parse(line); } catch (e) { continue; }
             sawChunks = true;
             if (data.error) throw new Error(data.error);
-            const cur = pullProgressMap.get(modelTag) || { status: "Downloading...", pct: 0 };
+            const cur = pullProgressMap.get(modelTag) || { status: t("models.downloading"), pct: 0 };
             if (data.status) {
               cur.status = String(data.status);
               if (cur.status.toLowerCase() === "success") { sawSuccess = true; cur.pct = 100; }
@@ -2596,16 +2860,16 @@
           }
         }
         if (!sawChunks || !sawSuccess) {
-          throw new Error("Download ended before Ollama confirmed success.");
+          throw new Error(t("models.pullEnded"));
         }
-        showToast(`Installed ${modelTag}.`, "success");
+        showToast(t("models.installedToast", { model: modelTag }), "success");
         await fetchInstalledModels();
         await fetchSystemProfile();
         if (!currentModel) selectModel(modelTag, false);
         updateGpuTelemetry();
       } catch (e) {
-        showToast(`Pull failed: ${e.message}`, "error", 5000);
-        if (btnEl) { btnEl.disabled = false; btnEl.textContent = "Install"; }
+        showToast(t("models.pullFailed", { msg: e.message }), "error", 5000);
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = t("models.install"); }
       } finally {
         activePulls.delete(modelTag);
         pullProgressMap.delete(modelTag);
@@ -2622,7 +2886,7 @@
       const tag = (inp.value || "").trim();
       if (!tag) return;
       if (!/^[a-zA-Z0-9._:/-]{2,120}$/.test(tag)) {
-        showToast("Use a valid Ollama tag (e.g. mistral:7b).", "warn");
+        showToast(t("models.invalidTagHint"), "warn");
         return;
       }
       pullModel(tag, "custom", null, true);
@@ -2631,9 +2895,9 @@
 
     function requestDeleteModel(modelTag) {
       openConfirmModal({
-        title: `Delete ${modelTag}?`,
-        body: "This removes the model weights from Ollama disk storage on your PC.",
-        confirmText: "Delete",
+        title: t("models.deleteTitle", { model: modelTag }),
+        body: t("models.deleteBody"),
+        confirmText: t("models.delete"),
         danger: true,
         onConfirm: async () => {
           try {
@@ -2642,14 +2906,14 @@
               body: JSON.stringify({ name: modelTag })
             });
             const d = await r.json().catch(() => ({}));
-            if (!r.ok || !d.ok) { showToast(d.error || "Failed to delete model.", "error"); return; }
+            if (!r.ok || !d.ok) { showToast(d.error || t("models.deleteFailed"), "error"); return; }
             delete MODEL_CATALOG[modelTag];
             if (currentModel === modelTag) currentModel = "";
             await fetchInstalledModels();
             await fetchSystemProfile();
             updateGpuTelemetry();
-            showToast(`Deleted ${modelTag}.`, "info");
-          } catch (e) { showToast("Connection error.", "error"); }
+            showToast(t("models.deletedToast", { model: modelTag }), "info");
+          } catch (e) { showToast(t("auth.connError"), "error"); }
         }
       });
     }
@@ -2660,7 +2924,7 @@
       if (!dot) return;
       dot.classList.toggle("online", ollamaOnline);
       dot.classList.toggle("offline", !ollamaOnline);
-      dot.title = ollamaOnline ? "Ollama online" : "Ollama offline — make sure Ollama is running";
+      dot.title = ollamaOnline ? t("topbar.ollamaOnline") : t("topbar.ollamaOffline");
     }
 
     async function fetchInstalledModels() {
@@ -2691,17 +2955,17 @@
       if (!box) return;
       try {
         const r = await fetch("/api/audit-log");
-        if (!r.ok) { box.innerHTML = `<div class="audit-empty">Unavailable.</div>`; return; }
+        if (!r.ok) { box.innerHTML = `<div class="audit-empty">${escapeHtml(t("system.unavailable"))}</div>`; return; }
         const d = await r.json();
         const entries = Array.isArray(d.entries) ? d.entries : [];
-        if (entries.length === 0) { box.innerHTML = `<div class="audit-empty">No activity yet.</div>`; return; }
+        if (entries.length === 0) { box.innerHTML = `<div class="audit-empty">${escapeHtml(t("system.noActivity"))}</div>`; return; }
         box.innerHTML = entries.map(e => `
           <div class="audit-row" title="${escapeHtml((e.ip || "") + " · " + (e.target || ""))}">
             <span class="audit-ts">${escapeHtml((e.timestamp || "").replace(/^\d{4}-/, ""))}</span>
             <span class="audit-main"><b>${escapeHtml(e.action || "")}</b> ${escapeHtml(e.target || "")}</span>
             <span class="audit-badge ${e.ok ? 'ok' : 'fail'}">${e.ok ? 'OK' : 'FAIL'}</span>
           </div>`).join("");
-      } catch (e) { box.innerHTML = `<div class="audit-empty">Error loading log.</div>`; }
+      } catch (e) { box.innerHTML = `<div class="audit-empty">${escapeHtml(t("system.errorLog"))}</div>`; }
     }
 
     /* Model Selector Popover */
@@ -2711,12 +2975,12 @@
       const shortEl = document.getElementById("current-model-short");
       const dotEl = document.getElementById("status-dot");
       if (!meta) {
-        titleEl.textContent = ollamaOnline ? "Install a model..." : "Ollama offline";
-        if (shortEl) shortEl.textContent = ollamaOnline ? "Models" : "Offline";
+        titleEl.textContent = ollamaOnline ? t("composer.installModelPrompt") : t("composer.offline");
+        if (shortEl) shortEl.textContent = ollamaOnline ? t("composer.models") : t("composer.offline");
         dotEl.style.backgroundColor = ollamaOnline ? "#f59e0b" : "#ef4444";
         return;
       }
-      titleEl.textContent = meta.title || meta.shortName;
+      titleEl.textContent = `${meta.shortName} ${localizeModelReason(meta)}`.trim();
       if (shortEl) shortEl.textContent = meta.shortName || meta.id;
       dotEl.style.backgroundColor = meta.color || "#10b981";
     }
@@ -2724,9 +2988,9 @@
     function renderModelPickerPopover() {
       const pop = document.getElementById("model-picker-popover");
       const allowed = getAllowedModels();
-      const eyeSvg = `<span class="picker-vision-ico" title="Supports images"><svg class="svg-ico" style="width:12px;height:12px;" viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></span>`;
+      const eyeSvg = `<span class="picker-vision-ico" title="${escapeHtml(t("picker.visionTitle"))}"><svg class="svg-ico" style="width:12px;height:12px;" viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></span>`;
       if (allowed.length === 0) {
-        pop.innerHTML = `<div style="padding:12px; font-size:12.5px; color:var(--text-secondary); text-align:center;">No Ollama models installed yet.${currentRole === "admin" ? `<div style="margin-top:8px;"><button type="button" class="btn-primary" style="padding:6px 12px; font-size:12px;" onclick="closeModelPickerPopover(); openSettingsModal('models');">Install Recommended Models</button></div>` : ""}</div>`;
+        pop.innerHTML = `<div style="padding:12px; font-size:12.5px; color:var(--text-secondary); text-align:center;">${escapeHtml(t("picker.noModels"))}${currentRole === "admin" ? `<div style="margin-top:8px;"><button type="button" class="btn-primary" style="padding:6px 12px; font-size:12px;" onclick="closeModelPickerPopover(); openSettingsModal('models');">${escapeHtml(t("welcome.installRecommended"))}</button></div>` : ""}</div>`;
         return;
       }
       pop.innerHTML = allowed.map((m, idx) => {
@@ -2738,11 +3002,11 @@
           <div class="picker-item ${active ? 'active' : ''} ${focused ? 'kbd-focus' : ''}" data-model-id="${escapeHtml(m.id)}">
             <div class="picker-item-left">
               <span class="model-dot" style="background:${escapeHtml(m.color || '#94a3b8')};"></span>
-              <span class="picker-item-name">${escapeHtml(m.shortName)} ${m.vision ? eyeSvg : ""} <span class="picker-reason">${escapeHtml(m.reason || "")}</span></span>
+              <span class="picker-item-name">${escapeHtml(m.shortName)} ${m.vision ? eyeSvg : ""} <span class="picker-reason">${escapeHtml(localizeModelReason(m))}</span></span>
             </div>
-            <span class="picker-item-meta">${loaded ? '<span class="vram-dot" title="Loaded in memory"></span>' : ''}${escapeHtml(sizeLabel + (m.meta || ""))}${active ? ' ✓' : ''}</span>
+            <span class="picker-item-meta">${loaded ? `<span class="vram-dot" title="${escapeHtml(t("picker.loadedTitle"))}"></span>` : ''}${escapeHtml(sizeLabel + (m.meta || ""))}${active ? ' ✓' : ''}</span>
           </div>`;
-      }).join("") + `<div class="picker-footer-hint"><span>↑↓ navigate · Enter select</span>${currentRole === "admin" ? `<span style="cursor:pointer; color:#93c5fd;" onclick="closeModelPickerPopover(); openSettingsModal('models');">Manage models</span>` : `<span>Esc close</span>`}</div>`;
+      }).join("") + `<div class="picker-footer-hint"><span>${escapeHtml(t("picker.navHint"))}</span>${currentRole === "admin" ? `<span style="cursor:pointer; color:#93c5fd;" onclick="closeModelPickerPopover(); openSettingsModal('models');">${escapeHtml(t("picker.manageModels"))}</span>` : `<span>${escapeHtml(t("picker.escClose"))}</span>`}</div>`;
       pop.querySelectorAll(".picker-item").forEach(el => {
         el.addEventListener("click", () => { selectModel(el.dataset.modelId, true); closeModelPickerPopover(); });
       });
@@ -2781,7 +3045,7 @@
       thinkMode = (mode === "on" || mode === "expanded") ? "on" : "off";
       thinkEnabled = (thinkMode === "on");
       document.getElementById("think-pill-btn").classList.toggle("active", thinkEnabled);
-      document.getElementById("think-state-label").textContent = thinkEnabled ? "ON" : "OFF";
+      document.getElementById("think-state-label").textContent = thinkEnabled ? t("composer.thinkOn") : t("composer.thinkOff");
     }
     function toggleThinkButton() { applyThinkUI(thinkEnabled ? "off" : "on"); savePrefs(); }
     function toggleWebButton() {
@@ -2794,9 +3058,9 @@
       const pill = document.getElementById("agent-pill-btn");
       const lbl = document.getElementById("agent-pill-label");
       pill.classList.remove("agent-confirm", "agent-turbo");
-      if (!agentEnabled) lbl.textContent = "Chat";
-      else if (agentAutonomy === "turbo") { pill.classList.add("agent-turbo"); lbl.textContent = "Turbo"; }
-      else { pill.classList.add("agent-confirm"); lbl.textContent = "Confirm"; }
+      if (!agentEnabled) lbl.textContent = t("composer.agentChat");
+      else if (agentAutonomy === "turbo") { pill.classList.add("agent-turbo"); lbl.textContent = t("composer.agentTurbo"); }
+      else { pill.classList.add("agent-confirm"); lbl.textContent = t("composer.agentConfirm"); }
     }
     function cycleAgentPill() {
       if (currentRole === "guest") return;
@@ -2809,7 +3073,7 @@
     function toggleAutoTemp(isAuto) {
       const slider = document.getElementById("temp-slider");
       slider.disabled = isAuto;
-      document.getElementById("temp-val").textContent = isAuto ? "Auto" : slider.value;
+      document.getElementById("temp-val").textContent = isAuto ? t("settings.auto") : slider.value;
       saveSettings();
     }
     function savePrefs() {
@@ -2927,9 +3191,9 @@
       }
       const newChat = {
         id: "chat_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-        title: "New Chat",
+        title: t("groups.newChatTitle"),
         model: currentModel,
-        updatedAt: new Date().toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+        updatedAt: new Date().toLocaleString(getLangIntl(), { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
         updatedTs: Date.now(),
         messages: []
       };
@@ -2957,7 +3221,7 @@
       const chat = allChats.find(c => c.id === id); if (!chat) return;
       chat.pinned = !chat.pinned;
       saveChatToDisk(chat, false);
-      showToast(chat.pinned ? "Chat pinned." : "Chat unpinned.", "info", 2000);
+      showToast(chat.pinned ? t("chat.chatPinned") : t("chat.chatUnpinned"), "info", 2000);
     }
 
     function startInlineRename(id, ev) {
@@ -2975,7 +3239,7 @@
       if (!cancel && chat && newVal && newVal.trim() && newVal.trim() !== chat.title) {
         chat.title = newVal.trim().substring(0, 120);
         saveChatToDisk(chat, false);
-        showToast("Chat renamed.", "success", 2000);
+        showToast(t("chat.chatRenamed"), "success", 2000);
       } else { renderChatList(); }
     }
 
@@ -2988,35 +3252,35 @@
         try { await fetch(`/api/chat?id=${encodeURIComponent(id)}`, { method: "DELETE" }); } catch (e) {}
       }
       if (allChats.length === 0) createNewChat(false);
-      else if (currentChatId === id) { selectChat(allChats[0].id); showToast("Chat deleted.", "info", 2000); return; }
-      renderChatList(); renderMessages(); showToast("Chat deleted.", "info", 2000);
+      else if (currentChatId === id) { selectChat(allChats[0].id); showToast(t("chat.chatDeleted"), "info", 2000); return; }
+      renderChatList(); renderMessages(); showToast(t("chat.chatDeleted"), "info", 2000);
     }
 
     function exportAllChatsJson() {
-      if (!allChats || allChats.length === 0) { showToast("No chats to export.", "warn"); return; }
+      if (!allChats || allChats.length === 0) { showToast(t("chat.noChatsExport"), "warn"); return; }
       const blob = new Blob([JSON.stringify(allChats, null, 2)], { type: "application/json;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a"); a.href = url;
       a.download = `onyx-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("JSON backup exported.", "success");
+      showToast(t("chat.exportDone"), "success");
     }
 
     function requestClearAllChats() {
       if (currentRole === "guest") return;
       openConfirmModal({
-        title: "Clear all chats?",
-        body: "This permanently deletes all saved conversation history from this server.",
-        confirmText: "Clear All",
+        title: t("confirm.clearChatsTitle"),
+        body: t("confirm.clearChatsBody"),
+        confirmText: t("confirm.clearChatsBtn"),
         danger: true,
         onConfirm: async () => {
           if (isGenerating) stopGeneration();
           try {
             const r = await fetch("/api/chats", { method: "DELETE" });
-            if (!r.ok) { showToast("Failed to clear chats.", "error"); return; }
+            if (!r.ok) { showToast(t("chat.clearFailed"), "error"); return; }
             allChats = []; backupChatsLightweight(); createNewChat(false); closeSettingsModal();
-            showToast("All chats cleared.", "success");
-          } catch (e) { showToast("Connection error.", "error"); }
+            showToast(t("chat.chatsCleared"), "success");
+          } catch (e) { showToast(t("auth.connError"), "error"); }
         }
       });
     }
@@ -3024,7 +3288,7 @@
     function formatShortTime(ts) {
       if (!ts) return "";
       const diffMin = Math.floor((Date.now() - ts) / 60000);
-      if (diffMin < 1) return "now";
+      if (diffMin < 1) return t("groups.now");
       if (diffMin < 60) return `${diffMin}m`;
       const diffHr = Math.floor(diffMin / 60);
       if (diffHr < 24) return `${diffHr}h`;
@@ -3041,17 +3305,17 @@
       const delSvg = `<svg class="svg-ico" style="width:12px;height:12px;" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
       const safeId = escapeHtml(c.id || "");
       const titleNode = isRenaming
-        ? `<input type="text" class="chat-rename-input" data-rename-id="${safeId}" value="${escapeHtml(c.title || "Chat")}" />`
-        : `<div class="chat-item-title">${escapeHtml(c.title || "Chat")}</div>`;
+        ? `<input type="text" class="chat-rename-input" data-rename-id="${safeId}" value="${escapeHtml(c.title || t("groups.chatDefault"))}" />`
+        : `<div class="chat-item-title">${escapeHtml(c.title || t("groups.chatDefault"))}</div>`;
       return `
         <div class="chat-item ${isActive ? 'active' : ''} ${isRenaming ? 'renaming' : ''}" data-chat-id="${safeId}">
-          ${c.pinned && !isRenaming ? `<span class="chat-item-pin-badge" title="Pinned">${pinSvg}</span>` : ""}
+          ${c.pinned && !isRenaming ? `<span class="chat-item-pin-badge" title="${escapeHtml(t("groups.pinned"))}">${pinSvg}</span>` : ""}
           ${titleNode}
           <span class="chat-item-time">${formatShortTime(c.updatedTs)}</span>
           <div class="chat-item-actions">
-            <button type="button" class="chat-act-btn ${c.pinned ? 'pinned' : ''}" data-act="pin" title="${c.pinned ? 'Unpin' : 'Pin'}">${pinSvg}</button>
-            <button type="button" class="chat-act-btn" data-act="rename" title="Rename">${editSvg}</button>
-            <button type="button" class="chat-act-btn del" data-act="delete" title="Delete">${delSvg}</button>
+            <button type="button" class="chat-act-btn ${c.pinned ? 'pinned' : ''}" data-act="pin" title="${escapeHtml(c.pinned ? t("groups.unpin") : t("groups.pin"))}">${pinSvg}</button>
+            <button type="button" class="chat-act-btn" data-act="rename" title="${escapeHtml(t("groups.rename"))}">${editSvg}</button>
+            <button type="button" class="chat-act-btn del" data-act="delete" title="${escapeHtml(t("groups.delete"))}">${delSvg}</button>
           </div>
         </div>`;
     }
@@ -3069,10 +3333,10 @@
       const todayMs = startOfToday.getTime();
       const weekMs = todayMs - 6 * 86400000;
       const groups = [
-        { label: "Pinned", items: [] },
-        { label: "Today", items: [] },
-        { label: "Last 7 days", items: [] },
-        { label: "Earlier", items: [] }
+        { label: t("groups.pinned"), items: [] },
+        { label: t("groups.today"), items: [] },
+        { label: t("groups.last7"), items: [] },
+        { label: t("groups.earlier"), items: [] }
       ];
       filtered.forEach(c => {
         if (c.pinned) groups[0].items.push(c);
@@ -3126,9 +3390,9 @@
 
     function handleStarterChip(kind) {
       const inp = document.getElementById("prompt-input");
-      if (kind === "code") { inp.value = "Write a Python script that "; autoResize(inp); inp.focus(); }
+      if (kind === "code") { inp.value = t("welcome.chipCodePrompt"); autoResize(inp); inp.focus(); }
       else if (kind === "file") { document.getElementById("image-input").click(); }
-      else if (kind === "web") { if (!webSearchEnabled) toggleWebButton(); inp.focus(); showToast("Web search enabled.", "info", 1800); }
+      else if (kind === "web") { if (!webSearchEnabled) toggleWebButton(); inp.focus(); showToast(t("chat.webEnabled"), "info", 1800); }
     }
 
     function renderMessages(keepLastThinkOpen = false) {
@@ -3142,16 +3406,16 @@
         const hasModels = getAllowedModels().length > 0;
         const allowWebChip = (currentRole !== "guest" || !!guestPermissions.allowWebSearch);
         const webChipHtml = allowWebChip
-          ? `<button type="button" class="welcome-chip" onclick="handleStarterChip('web')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>Search the web</button>`
+          ? `<button type="button" class="welcome-chip" onclick="handleStarterChip('web')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>${escapeHtml(t("welcome.chipWeb"))}</button>`
           : "";
         const ctaHtml = (!hasModels && currentRole === "admin")
-          ? `<div class="empty-models-cta"><div class="hint-text" style="color:var(--text-secondary);">No Ollama models detected yet. Onyx matched the best options for your PC.</div><button type="button" class="btn-primary" style="padding:7px 14px; font-size:12.5px;" onclick="openSettingsModal('models')">Install Recommended Models</button></div>`
-          : `<div class="welcome-chips"><button type="button" class="welcome-chip" onclick="handleStarterChip('code')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>Write code</button><button type="button" class="welcome-chip" onclick="handleStarterChip('file')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>Analyze image</button>${webChipHtml}</div>`;
+          ? `<div class="empty-models-cta"><div class="hint-text" style="color:var(--text-secondary);">${escapeHtml(t("welcome.noModels"))}</div><button type="button" class="btn-primary" style="padding:7px 14px; font-size:12.5px;" onclick="openSettingsModal('models')">${escapeHtml(t("welcome.installRecommended"))}</button></div>`
+          : `<div class="welcome-chips"><button type="button" class="welcome-chip" onclick="handleStarterChip('code')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>${escapeHtml(t("welcome.chipCode"))}</button><button type="button" class="welcome-chip" onclick="handleStarterChip('file')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>${escapeHtml(t("welcome.chipImage"))}</button>${webChipHtml}</div>`;
         inner.innerHTML = `
           <div class="welcome" id="welcome-box">
             <div class="welcome-glyph"><img src="/apple-touch-icon.png" alt="Onyx" /></div>
-            <h2>${currentRole === "guest" ? "Onyx · Guest Session" : "What should we build today?"}</h2>
-            <p>${currentRole === "guest" ? "Chat privately via your host PC." : "Pick a model below and start typing."}</p>
+            <h2>${escapeHtml(currentRole === "guest" ? t("welcome.guestTitle") : t("welcome.title"))}</h2>
+            <p>${escapeHtml(currentRole === "guest" ? t("welcome.guestSubtitle") : t("welcome.subtitle"))}</p>
             ${hwLabel ? `<div class="hw-chip"><span class="conn-dot ${ollamaOnline ? 'online' : 'offline'}"></span><span>${escapeHtml(hwLabel)}</span></div>` : ""}
             ${ctaHtml}
           </div>`;
@@ -3177,7 +3441,7 @@
           if (msg.files && msg.files.length > 0) {
             filesHtml = `<div class="user-files-row">` + msg.files.map(f => `<span class="file-pill-tag">${escapeHtml(f.name)}</span>`).join("") + `</div>`;
           }
-          div.innerHTML = `<div class="message-bubble">${imgsHtml}${filesHtml}<div>${escapeHtml(msg.displayText || msg.content)}</div></div><div class="message-actions"><button type="button" class="msg-act-btn" onclick="editUserMessage(${index})">Edit</button></div>`;
+          div.innerHTML = `<div class="message-bubble">${imgsHtml}${filesHtml}<div>${escapeHtml(msg.displayText || msg.content)}</div></div><div class="message-actions"><button type="button" class="msg-act-btn" onclick="editUserMessage(${index})">${escapeHtml(t("chat.edit"))}</button></div>`;
         } else {
           const meta = MODEL_CATALOG[msg.model];
           const modelLabel = meta ? meta.badge : (msg.model || "Local LLM");
@@ -3187,8 +3451,8 @@
             <div class="message-header">${escapeHtml(modelLabel)}${speedInfo} · ${escapeHtml(msg.time || "")}</div>
             <div class="message-bubble">${formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
             <div class="message-actions">
-              <button type="button" class="msg-act-btn" onclick="copyMessageText(${index}, this)">Copy</button>
-              <button type="button" class="msg-act-btn" onclick="regenerateResponse(${index})">Regenerate</button>
+              <button type="button" class="msg-act-btn" onclick="copyMessageText(${index}, this)">${escapeHtml(t("chat.copy"))}</button>
+              <button type="button" class="msg-act-btn" onclick="regenerateResponse(${index})">${escapeHtml(t("chat.regenerate"))}</button>
             </div>`;
         }
         inner.appendChild(div);
@@ -3208,7 +3472,7 @@
           const header = document.createElement("div"); header.className = "code-header";
           header.innerHTML = `<span class="code-lang">${escapeHtml(langMatch ? langMatch[1] : "code")}</span>`;
           const btn = document.createElement("button"); btn.type = "button"; btn.className = "copy-code-btn";
-          btn.innerHTML = `${copySvg}<span>Copy</span>`;
+          btn.innerHTML = `${copySvg}<span>${escapeHtml(t("chat.copy"))}</span>`;
           btn.onclick = () => copyTextWithFeedback(block.innerText, btn);
           header.appendChild(btn); pre.parentNode.insertBefore(wrapper, pre);
           wrapper.appendChild(header); wrapper.appendChild(pre);
@@ -3311,7 +3575,7 @@
       files.forEach(file => {
         if (file.type.startsWith("image/")) compressAndAddImage(file);
         else if (file.type.startsWith("text/") || textExt.test(file.name)) addTextAttachment(file);
-        else showToast(`Unsupported format: "${file.name}".`, "warn");
+        else showToast(t("chat.unsupportedFormat", { name: file.name }), "warn");
       });
     }
     function renderAttachmentPreviews() {
@@ -3358,7 +3622,7 @@
         }
       }
       if (thinkContent) {
-        thinkHtml = `<details class="think-block"${openThink ? " open" : ""}><summary><span><span class="think-arrow">▶</span>${streamingThink ? "Thinking..." : "Reasoning"}</span><span style="font-size:11px; color:var(--text-muted);">${thinkContent.length} ch</span></summary><div class="think-content">${safeRenderMarkdown(thinkContent)}</div></details>`;
+        thinkHtml = `<details class="think-block"${openThink ? " open" : ""}><summary><span><span class="think-arrow">▶</span>${escapeHtml(streamingThink ? t("chat.thinking") : t("chat.reasoning"))}</span><span style="font-size:11px; color:var(--text-muted);">${thinkContent.length} ch</span></summary><div class="think-content">${safeRenderMarkdown(thinkContent)}</div></details>`;
       }
       mainText = mainText.replace(/<agent_tool>[\s\S]*?(?:<\/agent_tool>|$)/g, "").trim();
       mainText = mainText.replace(/```(?:json)?\s*\{\s*"action"\s*:\s*"(?:list_dir|read_file|write_file|patch_file|append_to_file|run_powershell|export_pdf|web_search|fetch_webpage|open_path|screenshot)"[\s\S]*?```/g, "").trim();
@@ -3391,7 +3655,7 @@
       if (isGenerating) return;
       if (!currentModel) {
         if (currentRole === "admin") openSettingsModal("models");
-        showToast("Install or select an Ollama model first.", "warn");
+        showToast(t("chat.installFirst"), "warn");
         return;
       }
       const input = document.getElementById("prompt-input");
@@ -3400,13 +3664,13 @@
       const currentImages = isOverride ? [...(overridePayload.images || [])] : [...attachedImages];
       const currentFiles = isOverride ? [...(overridePayload.files || [])] : [...attachedFiles];
 
-      if (!text && currentImages.length > 0) text = "Describe and analyze this image.";
-      else if (!text && currentFiles.length > 0) text = "Analyze the attached file(s).";
+      if (!text && currentImages.length > 0) text = t("chat.analyzeImage");
+      else if (!text && currentFiles.length > 0) text = t("chat.analyzeFiles");
       if (!text && currentImages.length === 0 && currentFiles.length === 0) return;
 
       let chat = getCurrentChat();
       if (!chat || !Array.isArray(chat.messages)) { createNewChat(false); chat = getCurrentChat(); }
-      if (!chat) { showToast("Could not initialize chat.", "error"); return; }
+      if (!chat) { showToast(t("chat.initError"), "error"); return; }
 
       if (!isOverride) {
         attachedImages = []; attachedFiles = []; renderAttachmentPreviews();
@@ -3415,8 +3679,8 @@
       }
 
       if (chat.messages.length === 0) chat.title = text.length > 42 ? text.substring(0, 42) + "..." : text;
-      const nowStr = new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false });
-      chat.updatedAt = new Date().toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+      const nowStr = new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false });
+      chat.updatedAt = new Date().toLocaleString(getLangIntl(), { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
       chat.updatedTs = Date.now(); chat.model = currentModel;
 
       let sourcesHtml = "";
@@ -3440,7 +3704,7 @@
       const botDiv = document.createElement("div"); botDiv.className = "message assistant";
       const streamMeta = MODEL_CATALOG[currentModel] || { badge: currentModel };
       const streamHeader = document.createElement("div"); streamHeader.className = "message-header";
-      streamHeader.innerHTML = `<span class="stream-pulse-dot"></span><span>${escapeHtml(streamMeta.badge)} · Generating...</span>`;
+      streamHeader.innerHTML = `<span class="stream-pulse-dot"></span><span>${escapeHtml(streamMeta.badge)} · ${escapeHtml(t("chat.generating"))}</span>`;
       const bubble = document.createElement("div"); bubble.className = "message-bubble";
       botDiv.appendChild(streamHeader); botDiv.appendChild(bubble); inner.appendChild(botDiv);
       scrollChatToBottom(true);
@@ -3454,7 +3718,7 @@
       const toolsSlot = document.createElement("div");
       const thinkDetails = document.createElement("details");
       thinkDetails.className = "think-block"; thinkDetails.style.display = "none";
-      thinkDetails.innerHTML = `<summary><span><span class="think-arrow">▶</span><span class="think-label-txt">Thinking...</span></span><span class="think-count-txt" style="font-size:11px; color:var(--text-muted);">0 ch</span></summary><div class="think-content"></div>`;
+      thinkDetails.innerHTML = `<summary><span><span class="think-arrow">▶</span><span class="think-label-txt">${escapeHtml(t("chat.thinking"))}</span></span><span class="think-count-txt" style="font-size:11px; color:var(--text-muted);">0 ch</span></summary><div class="think-content"></div>`;
       const thinkLabelEl = thinkDetails.querySelector(".think-label-txt");
       const thinkCountEl = thinkDetails.querySelector(".think-count-txt");
       const thinkContentEl = thinkDetails.querySelector(".think-content");
@@ -3477,7 +3741,7 @@
         }
         if (liveThink) {
           thinkDetails.style.display = "block";
-          thinkLabelEl.textContent = isStillThinking ? "Thinking..." : "Reasoning";
+          thinkLabelEl.textContent = isStillThinking ? t("chat.thinking") : t("chat.reasoning");
           thinkCountEl.textContent = `${liveThink.length} ch`;
           const prevTop = thinkContentEl.scrollTop;
           const nearBottom = (thinkContentEl.scrollHeight - prevTop - thinkContentEl.clientHeight) < 36;
@@ -3495,14 +3759,14 @@
 
       try {
         if (webSearchEnabled && !agentEnabled) {
-          stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">Searching the web...</span>`;
+          stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.searchingWeb"))}</span>`;
           const sRes = await fetch(`/api/search?q=${encodeURIComponent(text)}`, { signal: abortController.signal });
-          if (sRes.status === 401) { showAuthLock(); throw new Error("Session expired."); }
-          if (sRes.status === 403) { const sErr = await sRes.json().catch(() => ({})); throw new Error(sErr.error || "Web search disabled."); }
+          if (sRes.status === 401) { showAuthLock(); throw new Error(t("chat.sessionExpired")); }
+          if (sRes.status === 403) { const sErr = await sRes.json().catch(() => ({})); throw new Error(sErr.error || t("chat.webDisabled")); }
           const sData = await sRes.json();
           const resultsArr = Array.isArray(sData.results) ? sData.results : (sData.results ? [sData.results] : []);
           if (resultsArr.length > 0) {
-            sourcesHtml = `<details class="sources-block"><summary>Sources (${resultsArr.length})</summary><div class="sources-list">` +
+            sourcesHtml = `<details class="sources-block"><summary>${escapeHtml(t("chat.sources", { n: resultsArr.length }))}</summary><div class="sources-list">` +
               resultsArr.map(item => `<div class="source-item">• <a href="${escapeHtml(sanitizeUrl(item.url))}" target="_blank" rel="noopener">[${escapeHtml(item.source)}] ${escapeHtml(item.title)}</a></div>`).join("") + `</div></details>`;
             sourcesSlot.innerHTML = sourcesHtml;
             finalPromptText = `[WEB ${sData.timestamp}]:\n${(sData.contextText || "").substring(0, 3000)}\n\n---\n${fileContextPrefix}${text}`;
@@ -3515,7 +3779,7 @@
           partialThinking = ""; partialReply = ""; partialToolCalls = [];
           thinkDetails.style.display = "none"; thinkContentEl.innerHTML = ""; thinkDetails.open = userThinkOpen;
           replySlot.innerHTML = "";
-          stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">Generating${agentEnabled ? ` (step ${step + 1})` : ""}...</span>`;
+          stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(agentEnabled ? t("chat.generatingStep", { n: step + 1 }) : t("chat.generating"))}</span>`;
 
           const apiMessages = [];
           const userSysPrompt = document.getElementById("system-prompt-input").value.trim();
@@ -3605,14 +3869,14 @@
               let approved = true;
               if (!isTurbo) {
                 const confirmCard = document.createElement("div"); confirmCard.className = "agent-exec-card";
-                confirmCard.innerHTML = `<div class="agent-exec-header"><span>Confirm ${toolPayloads.length} action(s)</span><span>Waiting...</span></div><div class="agent-cmd-box">${escapeHtml(batchSummary)}</div><div class="agent-confirm-bar"><button type="button" class="btn-approve" onclick="resolveConfirmation(true)">Run</button><button type="button" class="btn-deny" onclick="resolveConfirmation(false)">Cancel</button></div>`;
+                confirmCard.innerHTML = `<div class="agent-exec-header"><span>${escapeHtml(t("chat.confirmActions", { n: toolPayloads.length }))}</span><span>${escapeHtml(t("chat.waiting"))}</span></div><div class="agent-cmd-box">${escapeHtml(batchSummary)}</div><div class="agent-confirm-bar"><button type="button" class="btn-approve" onclick="resolveConfirmation(true)">${escapeHtml(t("chat.run"))}</button><button type="button" class="btn-deny" onclick="resolveConfirmation(false)">${escapeHtml(t("composer.cancel"))}</button></div>`;
                 toolsSlot.appendChild(confirmCard); scrollChatToBottom(true);
                 approved = await new Promise(resolve => { pendingConfirmResolver = resolve; });
                 confirmCard.remove();
               }
               if (!approved) {
-                appendToolCardHtml(`<div class="agent-exec-card"><div class="agent-exec-header"><span>Cancelled</span></div><div class="agent-cmd-box">${escapeHtml(batchSummary)}</div></div>`);
-                chat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }) });
+                appendToolCardHtml(`<div class="agent-exec-card"><div class="agent-exec-header"><span>${escapeHtml(t("chat.cancelled"))}</span></div><div class="agent-cmd-box">${escapeHtml(batchSummary)}</div></div>`);
+                chat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
                 savedVisibleAssistant = true; break;
               }
               const toolSig = JSON.stringify(toolPayloads);
@@ -3621,10 +3885,10 @@
               chat.messages.push(usedNativeToolCalls ? { role: "assistant", content: partialReply || "", toolCalls: partialToolCalls, hiddenToolResult: true } : { role: "assistant", content: partialReply, hiddenToolResult: true });
               for (const toolPayload of toolPayloads) {
                 const execRes = await fetch("/api/agent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(toolPayload), signal: abortController.signal });
-                if (execRes.status === 401) { showAuthLock(); throw new Error("Session expired."); }
+                if (execRes.status === 401) { showAuthLock(); throw new Error(t("chat.sessionExpired")); }
                 const execData = await execRes.json();
                 const shotHtml = execData.imageBase64 ? `<div style="margin-top:6px;"><img src="data:image/jpeg;base64,${execData.imageBase64}" style="max-width:300px; border-radius:6px; border:1px solid #333; cursor:zoom-in;" onclick="openLightbox(this.src)" /></div>` : "";
-                appendToolCardHtml(`<div class="agent-exec-card ${isTurbo ? 'turbo' : ''}"><div class="agent-exec-header"><span>${isTurbo ? 'Turbo' : 'Agent'} · ${escapeHtml(toolPayload.action)}</span><span style="color:${execData.ok ? '#10b981' : '#f87171'};">${execData.ok ? 'OK' : 'Error'}</span></div><div class="agent-cmd-box">${escapeHtml(formatToolDisplay(toolPayload))}</div><div class="agent-output-box">${escapeHtml(execData.output || "")}</div>${shotHtml}</div>`);
+                appendToolCardHtml(`<div class="agent-exec-card ${isTurbo ? 'turbo' : ''}"><div class="agent-exec-header"><span>${escapeHtml(isTurbo ? t("chat.turbo") : t("chat.agent"))} · ${escapeHtml(toolPayload.action)}</span><span style="color:${execData.ok ? '#10b981' : '#f87171'};">${escapeHtml(execData.ok ? t("chat.ok") : t("chat.errorLabel"))}</span></div><div class="agent-cmd-box">${escapeHtml(formatToolDisplay(toolPayload))}</div><div class="agent-output-box">${escapeHtml(execData.output || "")}</div>${shotHtml}</div>`);
                 scrollChatToBottom(false);
                 const outMsg = { role: usedNativeToolCalls ? "tool" : "user", toolName: usedNativeToolCalls ? toolPayload.action : undefined, content: `[RESULT ${toolPayload.action}]: ok=${execData.ok}\n${execData.output || ""}${dupWarning}`, hiddenToolResult: true };
                 if (execData.imageBase64) outMsg.images = [execData.imageBase64];
@@ -3637,7 +3901,7 @@
           }
 
           if (!savedVisibleAssistant) {
-            chat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            chat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
             savedVisibleAssistant = true;
           }
           break;
@@ -3646,22 +3910,22 @@
       } catch (err) {
         if (err.name === "AbortError") {
           if (partialThinking || partialReply || accumulatedToolCardsHtml) {
-            chat.messages.push({ role: "assistant", thinking: partialThinking, content: (partialReply ? partialReply + "\n\n" : "") + "*(Stopped)*", sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            chat.messages.push({ role: "assistant", thinking: partialThinking, content: (partialReply ? partialReply + "\n\n" : "") + `*(${t("chat.stopped")})*`, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
             await saveChatToDisk(chat); renderMessages(userThinkOpen);
-          } else { streamHeader.innerHTML = `<span>${escapeHtml(streamMeta.badge)}</span>`; stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">Cancelled.</span>`; }
+          } else { streamHeader.innerHTML = `<span>${escapeHtml(streamMeta.badge)}</span>`; stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.cancelled"))}</span>`; }
         } else {
           if (accumulatedToolCardsHtml || partialThinking || partialReply) {
-            chat.messages.push({ role: "assistant", thinking: partialThinking, content: (partialReply ? partialReply + "\n\n" : "") + `*(Error: ${err.message})*`, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            chat.messages.push({ role: "assistant", thinking: partialThinking, content: (partialReply ? partialReply + "\n\n" : "") + `*(${t("chat.errorLabel")}: ${err.message})*`, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
             await saveChatToDisk(chat); renderMessages(userThinkOpen);
           } else {
-            streamHeader.innerHTML = `<span>${escapeHtml(streamMeta.badge)} · Error</span>`;
+            streamHeader.innerHTML = `<span>${escapeHtml(streamMeta.badge)} · ${escapeHtml(t("chat.errorLabel"))}</span>`;
             const errCard = document.createElement("div"); errCard.className = "inline-error-card";
-            errCard.innerHTML = `<span>Error: ${escapeHtml(err.message)}</span>`;
-            const retryBtn = document.createElement("button"); retryBtn.type = "button"; retryBtn.className = "btn-secondary"; retryBtn.style.cssText = "padding:4px 10px; font-size:11.5px;"; retryBtn.textContent = "Retry";
+            errCard.innerHTML = `<span>${escapeHtml(t("chat.errorLabel"))}: ${escapeHtml(err.message)}</span>`;
+            const retryBtn = document.createElement("button"); retryBtn.type = "button"; retryBtn.className = "btn-secondary"; retryBtn.style.cssText = "padding:4px 10px; font-size:11.5px;"; retryBtn.textContent = t("chat.retry");
             retryBtn.onclick = () => { chat.messages.pop(); sendMessage({ text, images: currentImages, files: currentFiles }); };
             errCard.appendChild(retryBtn); stepStatusEl.innerHTML = ""; stepStatusEl.appendChild(errCard);
           }
-          showToast(err.message || "Generation failed.", "error");
+          showToast(err.message || t("chat.genFailed"), "error");
         }
       } finally {
         isGenerating = false;
@@ -3672,14 +3936,14 @@
     }
 
     async function unloadAllModels(btnEl) {
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Unloading..."; }
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = t("system.unloading"); }
       try {
         const r = await fetch("/api/unload", { method: "POST" });
         if (r.status === 401) { showAuthLock(); return; }
         loadedVramModels = new Set(); await updateGpuTelemetry();
-        showToast("Models unloaded from memory.", "success");
-        if (btnEl) { btnEl.textContent = "Unloaded"; setTimeout(() => { btnEl.textContent = "Unload VRAM"; btnEl.disabled = false; }, 1400); }
-      } catch (e) { showToast("Failed to unload models.", "error"); if (btnEl) { btnEl.textContent = "Unload VRAM"; btnEl.disabled = false; } }
+        showToast(t("chat.unloadedToast"), "success");
+        if (btnEl) { btnEl.textContent = t("system.unloaded"); setTimeout(() => { btnEl.textContent = t("system.unloadVram"); btnEl.disabled = false; }, 1400); }
+      } catch (e) { showToast(t("chat.unloadFailed"), "error"); if (btnEl) { btnEl.textContent = t("system.unloadVram"); btnEl.disabled = false; } }
     }
 
     async function updateGpuTelemetry() {
@@ -3723,21 +3987,24 @@
     /* Command Palette (Ctrl+K) */
     function buildCommandPaletteItems(query) {
       const q = (query || "").trim().toLowerCase();
+      const gAct = t("cmd.groupActions");
+      const gMod = t("cmd.groupModels");
+      const gChat = t("cmd.groupChats");
       const actions = [
-        { group: "Actions", title: "New Chat", meta: "Alt+N", run: () => createNewChat(false) },
-        { group: "Actions", title: `Thinking: ${thinkEnabled ? "Turn Off" : "Turn On"}`, meta: thinkEnabled ? "ON" : "OFF", run: () => toggleThinkButton() },
-        ...(currentRole !== "guest" || guestPermissions.allowWebSearch ? [{ group: "Actions", title: `Web Search: ${webSearchEnabled ? "Turn Off" : "Turn On"}`, meta: webSearchEnabled ? "ON" : "OFF", run: () => toggleWebButton() }] : []),
+        { group: gAct, title: t("groups.newChatTitle"), meta: "Alt+N", run: () => createNewChat(false) },
+        { group: gAct, title: t("cmd.thinkingToggle", { state: thinkEnabled ? t("cmd.turnOff") : t("cmd.turnOn") }), meta: thinkEnabled ? t("composer.thinkOn") : t("composer.thinkOff"), run: () => toggleThinkButton() },
+        ...(currentRole !== "guest" || guestPermissions.allowWebSearch ? [{ group: gAct, title: t("cmd.webToggle", { state: webSearchEnabled ? t("cmd.turnOff") : t("cmd.turnOn") }), meta: webSearchEnabled ? t("composer.thinkOn") : t("composer.thinkOff"), run: () => toggleWebButton() }] : []),
         ...(currentRole !== "guest" ? [
-          { group: "Actions", title: "Cycle PC Agent Mode", meta: agentEnabled ? agentAutonomy : "Chat", run: () => cycleAgentPill() },
-          { group: "Actions", title: "Manage / Install Models", meta: "Models", run: () => openSettingsModal("models") },
-          { group: "Actions", title: "Unload VRAM", meta: "GPU", run: () => unloadAllModels(document.getElementById("unload-vram-btn")) },
-          { group: "Actions", title: "Open Settings", meta: "System", run: () => openSettingsModal("system") },
-          { group: "Actions", title: "Shut Down All", meta: "Ollama", run: () => openShutdownModal() }
-        ] : [{ group: "Actions", title: "Open Settings", meta: "General", run: () => openSettingsModal("general") }]),
-        { group: "Actions", title: "Export Chat (.md)", meta: "MD", run: () => exportCurrentChat() }
+          { group: gAct, title: t("cmd.cycleAgent"), meta: agentEnabled ? (agentAutonomy === "turbo" ? t("composer.agentTurbo") : t("composer.agentConfirm")) : t("composer.agentChat"), run: () => cycleAgentPill() },
+          { group: gAct, title: t("cmd.manageModels"), meta: t("composer.models"), run: () => openSettingsModal("models") },
+          { group: gAct, title: t("system.unloadVram"), meta: "GPU", run: () => unloadAllModels(document.getElementById("unload-vram-btn")) },
+          { group: gAct, title: t("cmd.openSettings"), meta: t("settings.tabSystem"), run: () => openSettingsModal("system") },
+          { group: gAct, title: t("system.shutdownAll"), meta: "Ollama", run: () => openShutdownModal() }
+        ] : [{ group: gAct, title: t("cmd.openSettings"), meta: t("settings.tabGeneral"), run: () => openSettingsModal("general") }]),
+        { group: gAct, title: t("cmd.exportMd"), meta: "MD", run: () => exportCurrentChat() }
       ];
-      const models = getAllowedModels().map(m => ({ group: "Models", title: `${m.shortName} ${m.reason || ""}`, meta: (m.sizeGb > 0 ? `${m.sizeGb}G · ` : "") + (m.meta || ""), dot: m.color, run: () => { selectModel(m.id, true); showToast(`Model: ${m.shortName}`, "info", 1800); } }));
-      const chats = [...allChats].sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0)).slice(0, 25).map(c => ({ group: "Conversations", title: c.title || "Chat", meta: formatShortTime(c.updatedTs), run: () => selectChat(c.id) }));
+      const models = getAllowedModels().map(m => ({ group: gMod, title: `${m.shortName} ${localizeModelReason(m)}`.trim(), meta: (m.sizeGb > 0 ? `${m.sizeGb}G · ` : "") + (m.meta || ""), dot: m.color, run: () => { selectModel(m.id, true); showToast(t("chat.modelSelected", { name: m.shortName }), "info", 1800); } }));
+      const chats = [...allChats].sort((a, b) => (b.updatedTs || 0) - (a.updatedTs || 0)).slice(0, 25).map(c => ({ group: gChat, title: c.title || t("groups.chatDefault"), meta: formatShortTime(c.updatedTs), run: () => selectChat(c.id) }));
       const all = [...actions, ...models, ...chats];
       return q ? all.filter(item => item.title.toLowerCase().includes(q) || item.group.toLowerCase().includes(q)) : all;
     }
@@ -3747,7 +4014,7 @@
       const list = document.getElementById("cmd-palette-list");
       cmdPaletteItems = buildCommandPaletteItems(inp ? inp.value : "");
       if (cmdPaletteSelectedIndex >= cmdPaletteItems.length) cmdPaletteSelectedIndex = 0;
-      if (cmdPaletteItems.length === 0) { list.innerHTML = `<div class="cmd-empty">No results.</div>`; return; }
+      if (cmdPaletteItems.length === 0) { list.innerHTML = `<div class="cmd-empty">${escapeHtml(t("cmd.noResults"))}</div>`; return; }
       let html = "", lastGroup = "";
       cmdPaletteItems.forEach((item, idx) => {
         if (item.group !== lastGroup) { html += `<div class="cmd-group-label">${escapeHtml(item.group)}</div>`; lastGroup = item.group; }
@@ -3782,6 +4049,7 @@
     }
 
     async function initApp() {
+      initLanguageFromEnv("");
       loadSettings();
       try {
         const authRes = await fetch("/api/auth/status");
@@ -3789,6 +4057,7 @@
           const d = await authRes.json();
           isLocalClient = !!d.isLocal;
           currentRole = d.role || "admin";
+          if (d.systemLocale) initLanguageFromEnv(d.systemLocale);
           if (d.adminPin) localAdminPinCache = d.adminPin;
           guestPermissions = d.guestPermissions || { allowUncensored: false, allowWebSearch: false };
           document.getElementById("logout-btn").style.display = (!isLocalClient || currentRole === "guest") ? "inline-flex" : "none";
@@ -3815,12 +4084,14 @@
           return;
         }
       }
-      if (e.key === "Escape") { closeCommandPalette(); closeConfirmModal(); closeModelPickerPopover(); closeLightbox(); closeSettingsModal(); closeShutdownModal(); toggleMobileSidebar(false); }
+      if (e.key === "Escape") { closeLangPopover(); closeCommandPalette(); closeConfirmModal(); closeModelPickerPopover(); closeLightbox(); closeSettingsModal(); closeShutdownModal(); toggleMobileSidebar(false); }
       else if (e.altKey && (e.key === "n" || e.key === "N")) { e.preventDefault(); createNewChat(false); }
     });
     document.addEventListener("click", (e) => {
       const pop = document.getElementById("model-picker-popover"); const trig = document.getElementById("active-model-trigger");
       if (pop && pop.classList.contains("open") && !pop.contains(e.target) && (!trig || !trig.contains(e.target))) closeModelPickerPopover();
+      const lpop = document.getElementById("lang-popover"); const ltrig = document.getElementById("lang-trigger-btn");
+      if (lpop && lpop.classList.contains("open") && !lpop.contains(e.target) && (!ltrig || !ltrig.contains(e.target))) closeLangPopover();
     });
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && !isGenerating && !document.getElementById("auth-lock-overlay").classList.contains("open") && !document.getElementById("shutdown-complete-overlay").classList.contains("open")) {
