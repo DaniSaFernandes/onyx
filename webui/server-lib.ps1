@@ -143,6 +143,29 @@ function global:Find-TailscaleExePath {
 # ==============================================================================
 # CRYPTO, REDACTION, RATE LIMITING, PROCESS TREE & DISK HELPERS
 # ==============================================================================
+function global:Format-StderrText {
+    param([string]$ErrText = "")
+    if ([string]::IsNullOrWhiteSpace($ErrText)) { return "" }
+    $trimmed = $ErrText.Trim()
+    if ($trimmed -notmatch '#<\s*CLIXML') { return $trimmed }
+    $cleaned = $trimmed -replace '(?m)^#<\s*CLIXML\r?\n?', ''
+    $cleaned = [regex]::Replace($cleaned, '(?s)<Objs\b[^>]*powershell/2004/04[^>]*>.*?(?:</Objs>|\z)', {
+        param($block)
+        $parts = New-Object System.Collections.ArrayList
+        foreach ($m in [regex]::Matches($block.Value, '(?s)<S S="Error">(.*?)</S>')) {
+            $seg = [System.Net.WebUtility]::HtmlDecode($m.Groups[1].Value)
+            $seg = [regex]::Replace($seg, '_x([0-9A-Fa-f]{4})_', {
+                param($hm)
+                [string][char][Convert]::ToInt32($hm.Groups[1].Value, 16)
+            })
+            $seg = $seg -replace "`r`n", "`n" -replace "`r", ""
+            if ($seg) { [void]$parts.Add($seg) }
+        }
+        return ($parts -join "")
+    })
+    return $cleaned.Trim()
+}
+
 function global:Get-Sha256Hex {
     param([string]$Text = "")
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -2090,10 +2113,12 @@ function global:Invoke-AgentTool {
                 return @{ ok = $false; exitCode = -1; output = ($partialOut + "`n[TIMEOUT after ${timeoutSec}s — process tree terminated]").Trim() }
             }
             $rawOut = $outTask.Result
-            $errStr = $errTask.Result
+            $errStr = Format-StderrText -ErrText $errTask.Result
             $combined = $rawOut
-            if ($errStr -and ($errStr -notmatch "^#< CLIXML")) { $combined += "`n[STDERR]:`n" + $errStr }
-            if ([string]::IsNullOrWhiteSpace($combined)) { $combined = "(Executed cleanly with no output. ExitCode: $($proc.ExitCode))" }
+            if ($errStr) { $combined += "`n[STDERR]:`n" + $errStr }
+            if ([string]::IsNullOrWhiteSpace($combined)) {
+                $combined = if ($proc.ExitCode -eq 0) { "(Executed cleanly with no output. ExitCode: 0)" } else { "(Command failed with no output. ExitCode: $($proc.ExitCode))" }
+            }
             # Spill large outputs (>7000 chars) to a temp capture file (cleaned after 24h) so agent can inspect via read_file
             $captureNote = ""
             if ($combined.Length -gt 7000) {

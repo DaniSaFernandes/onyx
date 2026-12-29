@@ -1087,9 +1087,9 @@ function global:Invoke-AgentToolV2 {
 
             $marker = "__ONYX_CWD__"
             $utf8Boot = "[Console]::InputEncoding = [Text.UTF8Encoding]::new(`$false); [Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); `$OutputEncoding = [Console]::OutputEncoding; `$ProgressPreference = 'SilentlyContinue'; if (`$PSVersionTable.PSVersion.Major -lt 6) { `$PSDefaultParameterValues = @{ 'Get-Content:Encoding'='UTF8'; 'Set-Content:Encoding'='UTF8'; 'Add-Content:Encoding'='UTF8'; 'Out-File:Encoding'='UTF8' } }"
-            # Place command on its own lines inside try/finally so trailing # comments, here-strings, or early exit NEVER break CWD persistence!
+            # Place command on its own lines inside try/catch/finally so trailing # comments, errors, or early exit NEVER hide failures or break CWD persistence!
             $fullScript = if ($sessId) {
-                "$utf8Boot`n`$__ok = `$true; `$LASTEXITCODE = 0`ntry {`n$cmd`n`$__ok = `$?`n} finally {`n`$__ec = if (`$LASTEXITCODE -and `$LASTEXITCODE -ne 0) { `$LASTEXITCODE } elseif (-not `$__ok) { 1 } else { 0 }`nWrite-Output (`"`n$marker`" + (Get-Location).Path)`n}`nexit `$__ec"
+                "$utf8Boot`n`$__ok = `$true; `$LASTEXITCODE = 0`ntry {`n$cmd`n`$__ok = `$?`n} catch {`n`$__ok = `$false`n[Console]::Error.WriteLine(`$_.Exception.Message)`n} finally {`n`$__ec = if (`$LASTEXITCODE -and `$LASTEXITCODE -ne 0) { `$LASTEXITCODE } elseif (-not `$__ok) { 1 } else { 0 }`nWrite-Output (`"`n$marker`" + (Get-Location).Path)`n}`nexit `$__ec"
             } else {
                 "$utf8Boot`n$cmd"
             }
@@ -1136,8 +1136,11 @@ function global:Invoke-AgentToolV2 {
                         if ($newCwd -and (Test-Path -LiteralPath $newCwd -PathType Container)) { Save-ShellSessionCwd -State $State -SessionId $sessId -Cwd $newCwd }
                     }
                     $combined = $rawOut
-                    if ($errStr -and ($errStr -notmatch "^#< CLIXML")) { $combined += "`n[STDERR]:`n" + $errStr }
-                    if ([string]::IsNullOrWhiteSpace($combined)) { $combined = "(Executed cleanly with no output. ExitCode: $($proc.ExitCode))" }
+                    $cleanErr = if (Get-Command Format-StderrText -ErrorAction SilentlyContinue) { Format-StderrText -ErrText $errStr } else { $errStr }
+                    if ($cleanErr) { $combined += "`n[STDERR]:`n" + $cleanErr }
+                    if ([string]::IsNullOrWhiteSpace($combined)) {
+                        $combined = if ($proc.ExitCode -eq 0) { "(Executed cleanly with no output. ExitCode: 0)" } else { "(Command failed with no output. ExitCode: $($proc.ExitCode))" }
+                    }
                     $ok = ($proc.ExitCode -eq 0)
                     Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $cmd -Ok $ok
                     $res = @{ ok = $ok; exitCode = $proc.ExitCode; output = "EXITCODE=$($proc.ExitCode)`n$($combined.Trim())" }
