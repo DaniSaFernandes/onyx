@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Onyx Demo — Model Picker, Auto-Tuned Installs, Remote Access, 19-Tool PC Agent, and iOS PWA" width="92%" />
+  <img src="docs/demo.gif" alt="Onyx Demo — Model Picker, HF GGUF Search, Working Folder Lock, Smart Auto Tool Toggles, RAG, MCP, and iOS PWA" width="92%" />
 </p>
 
 ---
