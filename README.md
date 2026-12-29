@@ -35,7 +35,8 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
 ## Key Features
 
 - **Hardware Auto-Detection & Tiered Model Manager**
-  - Reads NVIDIA VRAM/temp/power/load via `nvidia-smi`, AMD/Intel VRAM via WMI + 64-bit registry fallback, or CPU + system RAM.
+  - Reads NVIDIA VRAM/temp/power/load via `nvidia-smi` (with Windows desktop VRAM reserve & usable-VRAM math), AMD/Intel VRAM via WMI + 64-bit registry fallback, CPU, RAM, and free disk space in your Ollama models directory (`fitStatus` + `< 2 GB` pull protection).
+  - Reads live Ollama `/api/show` capabilities (`vision`, `tools`, `thinking`) and tracks per-model load outcomes (`loaded` / `failed`).
   - Recommends verified official Ollama models matched to your tier — with 1-click streaming install (`POST /api/models/pull`), custom tag pull, and delete.
   - Automatically routes attached images to an installed vision-capable model when your active model is text-only.
 - **Multi-Language UI (Auto-Detected from Your PC)**
@@ -48,11 +49,17 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
   - Ollama stays bound strictly to `127.0.0.1:11434`. Remote LAN/Tailscale traffic goes through Onyx's multi-threaded HTTP/HTTPS proxy (auto-generates a per-install TLS cert with dynamic SANs).
   - Random 6-digit **Admin PIN** generated on first launch (viewable locally inside **Settings → Remote & Guest**).
   - Optional **Guest PIN** mode: strictly chat-only (`403` enforced server-side on PC Agent, chats, audit log, model install/delete, VRAM unload, and shutdown), with toggles for uncensored models and web search.
-  - Fail-closed CSRF `Origin` checks, brute-force lockout, `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) cookies, and an **Admin Recent Activity** audit viewer.
+  - Fail-closed CSRF `Origin` checks, constant-time SHA-256 PIN checks, persistent SHA-256-hashed sessions (`data/sessions.json`), brute-force lockout, rolling-bucket rate limits (`429`), security headers (`Referrer-Policy`, `Permissions-Policy`, conditional `HSTS` over HTTPS), `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) cookies, and an **Admin Recent Activity** audit viewer with secret redaction & 2 MB rotation.
 - **Optional PC Agent Mode** *(off by default — Admin/local only)*
   - Switch between `Chat`, `Confirm` (approve each action), and `Turbo` (autonomous).
   - Supports `list_dir`, `read_file`, `write_file`, `patch_file`, `append_to_file`, `run_powershell`, `export_pdf` (headless Edge/Chrome), `web_search`, `fetch_webpage`, `open_path`, and `screenshot`.
   - Dynamically reports your real OS, hardware, and installed CLI tools (`python`, `node`, `git`, `winget`, `ollama`, `tailscale`) to the model.
+  - Full SSRF protection on `fetch_webpage` (blocks loopback, private, link-local, metadata IPs, and unsafe redirects), process-tree kill on `run_powershell` timeout (`taskkill /T /F`), PS 5.1 UTF-8 output defaults, and temp-file spill for large command output (`> 7,000` chars).
+- **v1.2 Reliability, Storage & OpenAI-Compatible API**
+  - Explicit upstream stream cancellation (`POST /api/chat-cancel` with 30s tombstones) + idle-chunk watchdogs (`60s` chat / `90s` pull) so **Stop** immediately frees your GPU.
+  - Per-chat atomic storage (`data/chats/<id>.json`) with automatic migration from legacy `chats.json`, tool-sequence repair (`Repair-ConversationToolSequence`), and upstream context compaction (`> 80%`) without mutating saved history.
+  - Native Gzip compression + SHA-1 `ETag` / `304 Not Modified` for static assets, plus HTTP `Transfer-Encoding: chunked` request decoding for reverse proxies and SDKs.
+  - Admin/local OpenAI-compatible endpoints (`GET /v1/models`, `POST /v1/chat/completions` with JSON and SSE streaming, `Authorization: Bearer <Admin PIN>`). Guests receive `403`.
 - **Fast Thinking Loop-Breaker & System Controls**
   - Thinking starts **OFF** by default for fast direct answers; toggle on anytime from the composer.
   - Detects runaway repetition in reasoning tokens, aborts upstream immediately, and retries directly without polluting chat history.
@@ -116,7 +123,7 @@ onyx/
 │   ├── manifest.webmanifest # PWA manifest
 │   ├── icons/               # Full-bleed PNG & SVG app icons
 │   ├── vendor/              # Offline marked, DOMPurify, highlight.js
-│   └── data/                # Local gitignored state (PIN, chats, TLS cert, audit log)
+│   └── data/                # Local gitignored state (PIN, per-chat JSON, hashed sessions, TLS cert, audit log)
 └── docs/                    # README logo and screenshots
 ```
 

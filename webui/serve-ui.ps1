@@ -13,6 +13,25 @@ $dataDir = Join-Path $baseDir "data"
 if (-not (Test-Path $dataDir)) {
     New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
 }
+$chatsDir = Join-Path $dataDir "chats"
+if (-not (Test-Path $chatsDir)) {
+    New-Item -ItemType Directory -Path $chatsDir -Force | Out-Null
+}
+
+# Startup sweep for stale Onyx-owned temp artifacts (PDF profiles >10m, command output captures >24h)
+try {
+    $nowUtc = [DateTime]::UtcNow
+    Get-ChildItem -Path $env:TEMP -Directory -Filter "onyx_pdf_*" -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalMinutes -gt 10) {
+            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $env:TEMP -File -Filter "onyx_cmd_*.txt" -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalHours -gt 24) {
+            Remove-Item -Path $_.FullName -Force -ErrorAction SilentlyContinue
+        }
+    }
+} catch {}
 
 # Single-instance guard scoped to the HTTP port
 $mutexName = "Local\OnyxAiStudioServerMutex_$HttpPort"
@@ -29,6 +48,7 @@ $vendorDir = Join-Path $baseDir "vendor"
 $iconsDir = Join-Path $baseDir "icons"
 $libPath = Join-Path $baseDir "server-lib.ps1"
 $chatsFile = Join-Path $dataDir "chats.json"
+$sessionsFile = Join-Path $dataDir "sessions.json"
 $pinFile = Join-Path $dataDir "admin_pin.txt"
 $guestConfigFile = Join-Path $dataDir "guest_config.json"
 $auditLogFile = Join-Path $dataDir "audit.log"
@@ -65,6 +85,9 @@ if (-not (Test-Path $chatsFile)) {
 }
 if (-not (Test-Path $guestConfigFile)) {
     [System.IO.File]::WriteAllText($guestConfigFile, '{"enabled":false,"pin":"","allowUncensored":false,"allowWebSearch":false}', $utf8NoBom)
+}
+if (-not (Test-Path $sessionsFile)) {
+    [System.IO.File]::WriteAllText($sessionsFile, '{}', $utf8NoBom)
 }
 if (-not (Test-Path $pinFile)) {
     $initialPin = New-RandomDigits -Length 6
@@ -168,13 +191,15 @@ $SharedState = [hashtable]::Synchronized(@{
     IconsDir = $iconsDir
     LibPath = $libPath
     ChatsFile = $chatsFile
+    ChatsDir = $chatsDir
+    SessionsFile = $sessionsFile
     PinFile = $pinFile
     GuestConfigFile = $guestConfigFile
     AuditLogFile = $auditLogFile
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.1.0"
+    AppVersion = "1.2.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -184,9 +209,20 @@ $SharedState = [hashtable]::Synchronized(@{
     NetLock = [object]::new()
     SysLock = [object]::new()
     LogLock = [object]::new()
+    ShowCacheLock = [object]::new()
+    StreamLock = [object]::new()
+    RateLock = [object]::new()
+    LoadOutcomeLock = [object]::new()
+    AssetCacheLock = [object]::new()
 
     Sessions = @{}
     AuthFailures = @{}
+    RateBuckets = @{}
+    ActiveStreams = @{}
+    CancelTombstones = @{}
+    ModelShowCache = @{}
+    ModelLoadOutcomes = @{}
+    AssetCache = @{}
     GpuCache = $null
     LastGpuCheck = [DateTime]::MinValue
     NetCache = $null
@@ -196,6 +232,34 @@ $SharedState = [hashtable]::Synchronized(@{
     ShutdownRequested = $false
     ShutdownRequestedAt = [DateTime]::MinValue
 })
+
+# Load persisted hashed sessions (survives server restarts without storing plaintext tokens on disk)
+try {
+    $rawSess = ([System.IO.File]::ReadAllText($sessionsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+    if ($rawSess -and $rawSess.StartsWith("{")) {
+        Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
+        $serInit = New-Object System.Web.Script.Serialization.JavaScriptSerializer
+        $parsedSess = $serInit.DeserializeObject($rawSess)
+        $nowUtc = [DateTime]::UtcNow
+        if ($parsedSess -is [System.Collections.IDictionary]) {
+            foreach ($hk in $parsedSess.Keys) {
+                $rec = $parsedSess[$hk]
+                if ($rec -is [System.Collections.IDictionary] -and $rec.ContainsKey("ExpiresUtc")) {
+                    $exp = [DateTime]::MinValue
+                    if ([DateTime]::TryParse([string]$rec["ExpiresUtc"], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$exp)) {
+                        if ($exp -gt $nowUtc) {
+                            $SharedState.Sessions[[string]$hk] = @{
+                                Ip = [string]$rec["Ip"]
+                                Role = if ($rec["Role"] -eq "guest") { "guest" } else { "admin" }
+                                Expires = $exp
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+} catch {}
 
 $pool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(2, 16)
 $pool.Open()
@@ -240,7 +304,7 @@ function Dispatch-TcpClient($TcpClient, [bool]$UseTls) {
 }
 
 $httpsNote = if ($httpsListener) { " and HTTPS (0.0.0.0:$HttpsPort)" } else { "" }
-Write-Host "Onyx v1.1.0 listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
+Write-Host "Onyx v1.2.0 listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
 
 while ($true) {
     try {

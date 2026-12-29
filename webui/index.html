@@ -2098,6 +2098,11 @@
     let allChats = [];
     let currentChatId = null;
     let abortController = null;
+    let activeChatRequestId = "";
+    function mintRequestId() {
+      try { if (crypto && crypto.randomUUID) return crypto.randomUUID(); } catch (e) {}
+      return "req_" + Date.now() + "_" + Math.random().toString(16).slice(2, 10);
+    }
     let isGenerating = false;
     let webSearchEnabled = false;
     let thinkMode = "off";
@@ -3648,7 +3653,15 @@
       return tp.path || tp.url || tp.query || tp.action || "";
     }
 
-    function stopGeneration() { if (abortController) abortController.abort(); if (pendingConfirmResolver) pendingConfirmResolver(false); }
+    function stopGeneration() {
+      if (activeChatRequestId) {
+        const rid = activeChatRequestId;
+        activeChatRequestId = "";
+        fetch("/api/chat-cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId: rid }), keepalive: true }).catch(() => {});
+      }
+      if (abortController) abortController.abort();
+      if (pendingConfirmResolver) pendingConfirmResolver(false);
+    }
     function resolveConfirmation(approved) { if (pendingConfirmResolver) { const r = pendingConfirmResolver; pendingConfirmResolver = null; r(approved); } }
 
     async function sendMessage(overridePayload = null) {
@@ -3804,9 +3817,11 @@
           const streamOptions = {};
           if (!isAutoTemp && Number.isFinite(parsedTemp)) streamOptions.temperature = parsedTemp;
 
+          const reqId = mintRequestId();
+          activeChatRequestId = reqId;
           const res = await fetch("/api/chat-stream", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ model: currentModel, messages: apiMessages, agentEnabled, agentMode: agentAutonomy, thinkMode, thinkEnabled, options: streamOptions, stream: true }),
+            body: JSON.stringify({ requestId: reqId, model: currentModel, messages: apiMessages, agentEnabled, agentMode: agentAutonomy, thinkMode, thinkEnabled, options: streamOptions, stream: true }),
             signal: abortController.signal
           });
           if (res.status === 401) { showAuthLock(); throw new Error("Authentication required."); }
@@ -3929,6 +3944,7 @@
         }
       } finally {
         isGenerating = false;
+        activeChatRequestId = "";
         document.getElementById("send-btn").style.display = "inline-flex";
         document.getElementById("stop-btn").style.display = "none";
         abortController = null;
