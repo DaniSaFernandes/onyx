@@ -783,6 +783,43 @@ function global:Get-SystemLocaleCode {
     return "en-US"
 }
 
+function global:Get-ServerSettings {
+    param($State)
+    $def = @{ vramMode = "total" }
+    if (-not $State -or -not $State.SettingsFile -or -not (Test-Path -LiteralPath $State.SettingsFile)) { return $def }
+    $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        $raw = ([System.IO.File]::ReadAllText($State.SettingsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+        if (-not $raw) { return $def }
+        $p = $raw | ConvertFrom-Json
+        if ($p -and $p.vramMode -in @("total", "free")) { $def.vramMode = [string]$p.vramMode }
+        return $def
+    } catch {
+        return $def
+    } finally {
+        [System.Threading.Monitor]::Exit($lk)
+    }
+}
+
+function global:Save-ServerSettings {
+    param($State, $Cfg)
+    if (-not $State -or -not $State.SettingsFile) { return $Cfg }
+    $mode = if ($Cfg -and $Cfg.vramMode -eq "free") { "free" } else { "total" }
+    $clean = @{ vramMode = $mode }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
+    [System.Threading.Monitor]::Enter($lk)
+    try {
+        $tmp = "$($State.SettingsFile).tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
+        [System.IO.File]::WriteAllText($tmp, ($clean | ConvertTo-Json -Compress), $utf8NoBom)
+        Move-Item -Path $tmp -Destination $State.SettingsFile -Force
+    } finally {
+        [System.Threading.Monitor]::Exit($lk)
+    }
+    return $clean
+}
+
 function global:Get-SystemHardwareProfile {
     param($State)
     [System.Threading.Monitor]::Enter($State.SysLock)
@@ -793,6 +830,9 @@ function global:Get-SystemHardwareProfile {
             return $liveClone
         }
 
+        $srvCfg = Get-ServerSettings -State $State
+        $vramMode = if ($srvCfg -and $srvCfg.vramMode -eq "free") { "free" } else { "total" }
+
         $osName = "Windows"
         $ramGb = 8
         $cpuName = "CPU"
@@ -800,6 +840,7 @@ function global:Get-SystemHardwareProfile {
         $gpuName = ""
         $gpuVendor = "CPU"
         $vramMb = 0
+        $vramFreeMb = 0
         $isNvidia = $false
         $hasDedicatedGpu = $false
 
@@ -818,11 +859,11 @@ function global:Get-SystemHardwareProfile {
             if ($cpuInfo -and $cpuInfo.Name) { $cpuName = ([string]$cpuInfo.Name -replace '\s+', ' ').Trim() }
         } catch {}
 
-        # 1. Preferred: nvidia-smi for exact NVIDIA GPU name & VRAM
+        # 1. Preferred: nvidia-smi for exact NVIDIA GPU name, total VRAM & free VRAM at launch
         try {
             $smiExe = Get-Command nvidia-smi -ErrorAction SilentlyContinue
             if ($smiExe) {
-                $smiName = & nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null
+                $smiName = & nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits 2>$null
                 if ($smiName) {
                     $firstLine = ($smiName -split "`r?`n")[0]
                     $parts = $firstLine.Split(",") | ForEach-Object { $_.Trim() }
@@ -835,6 +876,12 @@ function global:Get-SystemHardwareProfile {
                             if (-not $gpuName) { $gpuName = $parts[0] }
                             $gpuVendor = "NVIDIA"
                             $vramMb = [int][Math]::Round($mVal, 0)
+                            if ($parts.Length -ge 3) {
+                                $fVal = 0.0
+                                if ([double]::TryParse($parts[2], $ns, $inv, [ref]$fVal) -and $fVal -ge 0) {
+                                    $vramFreeMb = [int][Math]::Round($fVal, 0)
+                                }
+                            }
                             $isNvidia = $true
                             $hasDedicatedGpu = $true
                         }
@@ -903,16 +950,21 @@ function global:Get-SystemHardwareProfile {
         }
 
         $vramGb = [math]::Round(($vramMb / 1024.0), 0)
-        $desktopReserveGb = if ($hasDedicatedGpu -and $vramGb -ge 4) { 1.0 } else { 0.0 }
-        $usableVramGb = if ($hasDedicatedGpu -and $vramGb -gt $desktopReserveGb) { [math]::Round(($vramGb - $desktopReserveGb), 1) } else { 0.0 }
-        $effectiveMemGb = if ($hasDedicatedGpu -and $vramGb -ge 2) { [math]::Max(1, [math]::Floor($usableVramGb)) } else { [math]::Floor($ramGb * 0.60) }
+        $useFree = ($vramMode -eq "free" -and $hasDedicatedGpu -and $vramFreeMb -gt 0)
+        $tuningVramMb = if ($useFree) { $vramFreeMb } else { $vramMb }
+        $tuningVramGb = [math]::Round(($tuningVramMb / 1024.0), 1)
+        $desktopReserveGb = if ($hasDedicatedGpu -and $useFree) {
+            if ($tuningVramGb -ge 4.0) { 0.5 } else { 0.0 }
+        } elseif ($hasDedicatedGpu -and $vramGb -ge 4) { 1.0 } else { 0.0 }
+        $usableVramGb = if ($hasDedicatedGpu -and $tuningVramGb -gt $desktopReserveGb) { [math]::Round(($tuningVramGb - $desktopReserveGb), 1) } else { 0.0 }
+        $effectiveMemGb = if ($hasDedicatedGpu -and $tuningVramGb -ge 2) { [math]::Max(1, [math]::Floor($usableVramGb)) } else { [math]::Floor($ramGb * 0.60) }
         $modelsDir = Get-OllamaModelsDir
         $freeDiskGb = Get-FreeDiskGbForPath -TargetPath $modelsDir
 
-        $tier = if ($hasDedicatedGpu -and $vramMb -ge 22000) { "ultra" }
-            elseif ($hasDedicatedGpu -and $vramMb -ge 13500) { "high" }
-            elseif ($hasDedicatedGpu -and $vramMb -ge 7500) { "mid" }
-            elseif (($hasDedicatedGpu -and $vramMb -ge 3500) -or $ramGb -ge 14) { "entry" }
+        $tier = if ($hasDedicatedGpu -and $tuningVramMb -ge 22000) { "ultra" }
+            elseif ($hasDedicatedGpu -and $tuningVramMb -ge 13500) { "high" }
+            elseif ($hasDedicatedGpu -and $tuningVramMb -ge 7500) { "mid" }
+            elseif (($hasDedicatedGpu -and $tuningVramMb -ge 3500) -or $ramGb -ge 14) { "entry" }
             else { "minimal" }
 
         $tierLabel = switch ($tier) {
@@ -923,7 +975,9 @@ function global:Get-SystemHardwareProfile {
             default   { "Compact (CPU / Low RAM)" }
         }
 
-        $shortLabel = if ($hasDedicatedGpu -and $vramGb -gt 0) { "$gpuName · ${vramGb} GB" } else { "CPU · ${ramGb} GB RAM" }
+        $shortLabel = if ($hasDedicatedGpu -and $useFree) { "$gpuName · ${tuningVramGb} GB free / ${vramGb} GB" }
+                      elseif ($hasDedicatedGpu -and $vramGb -gt 0) { "$gpuName · ${vramGb} GB" }
+                      else { "CPU · ${ramGb} GB RAM" }
 
         $sysLocale = Get-SystemLocaleCode
         $profile = @{
@@ -933,7 +987,12 @@ function global:Get-SystemHardwareProfile {
             ramGb = $ramGb
             gpuName = $gpuName
             gpuVendor = $gpuVendor
+            vramMode = $vramMode
+            vramFreeSupported = ($hasDedicatedGpu -and $isNvidia)
             vramTotalMb = $vramMb
+            vramFreeMb = $vramFreeMb
+            tuningVramMb = $tuningVramMb
+            tuningVramGb = $tuningVramGb
             vramGb = [int]$vramGb
             desktopReserveGb = $desktopReserveGb
             usableVramGb = $usableVramGb
@@ -2199,7 +2258,23 @@ function global:Invoke-AgentTool {
             if ($lineNo -eq 0) {
                 $content = "File: $p (empty file)"
             } elseif ($hasSlice) {
-                if ($sLine -gt $lineNo) { return @{ ok = $true; output = "File $p has only $lineNo lines." } }
+                if ($sLine -gt $lineNo) {
+                    $tailStart = if ($lineNo -le 60) { 1 } else { $lineNo - 24 }
+                    $tailSb = New-Object System.Text.StringBuilder
+                    $tNo = 0; $tCol = 0
+                    $tsr = New-Object System.IO.StreamReader($p, [System.Text.Encoding]::UTF8, $true)
+                    try {
+                        while ($null -ne ($tln = $tsr.ReadLine())) {
+                            $tNo++
+                            if ($tNo -lt $tailStart) { continue }
+                            if ($tCol -gt 0) { [void]$tailSb.Append("`n") }
+                            [void]$tailSb.Append("$tNo`: $tln")
+                            $tCol++
+                        }
+                    } finally { $tsr.Close(); $tsr.Dispose() }
+                    Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $true
+                    return @{ ok = $true; output = "Requested start_line=$sLine exceeds file length ($lineNo lines) — showing lines $tailStart-$lineNo`:`n" + $tailSb.ToString() }
+                }
                 $endShown = if ($eLine -gt 0) { [Math]::Min($lineNo, $eLine) } else { $lineNo }
                 $content = "File: $p (Lines $sLine-$endShown of $lineNo)`n" + $sbOut.ToString()
             } else {
@@ -2259,10 +2334,16 @@ function global:Invoke-AgentTool {
         elseif ($action -eq "export_pdf") {
             $htmlP = [string]$Payload.html_path
             $pdfP = [string]$Payload.pdf_path
-            if ([string]::IsNullOrWhiteSpace($htmlP) -or -not (Test-Path $htmlP)) { return @{ ok = $false; output = "Source HTML not found: $htmlP" } }
-            if ([string]::IsNullOrWhiteSpace($pdfP)) { $pdfP = [System.IO.Path]::ChangeExtension($htmlP, ".pdf") }
+            if ([string]::IsNullOrWhiteSpace($htmlP) -or -not (Test-Path -LiteralPath $htmlP -PathType Leaf)) {
+                return @{ ok = $false; output = "Source HTML not found: $htmlP" }
+            }
+            if ([string]::IsNullOrWhiteSpace($pdfP)) {
+                $pdfP = [System.IO.Path]::ChangeExtension($htmlP, ".pdf")
+            } elseif (Test-Path -LiteralPath $pdfP -PathType Container) {
+                $pdfP = Join-Path $pdfP ([System.IO.Path]::GetFileNameWithoutExtension($htmlP) + ".pdf")
+            }
             $pdfParent = Split-Path -Parent $pdfP
-            if ($pdfParent -and -not (Test-Path $pdfParent)) { New-Item -ItemType Directory -Force -Path $pdfParent | Out-Null }
+            if ($pdfParent -and -not (Test-Path -LiteralPath $pdfParent)) { New-Item -ItemType Directory -Force -Path $pdfParent | Out-Null }
             $browserExe = @(
                 "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe",
                 "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
@@ -2272,21 +2353,61 @@ function global:Invoke-AgentTool {
             if (-not $browserExe) { return @{ ok = $false; output = "Microsoft Edge or Google Chrome is required for PDF export." } }
             $fileUri = ([uri](Resolve-Path -LiteralPath $htmlP).Path).AbsoluteUri
             $tmpProf = Join-Path $env:TEMP ("onyx_pdf_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-            $timedOut = $false; $exitCode = -1; $p = $null
+            $tmpPdf = Join-Path $tmpProf "export.pdf"
+            New-Item -ItemType Directory -Force -Path $tmpProf | Out-Null
+            $timedOut = $false; $exitCode = -1; $p = $null; $errText = ""
             try {
-                $p = Start-Process -FilePath $browserExe -ArgumentList "--headless=new","--disable-gpu","--no-pdf-header-footer","--user-data-dir=`"$tmpProf`"","--print-to-pdf=`"$pdfP`"","`"$fileUri`"" -PassThru -WindowStyle Hidden
-                if (-not $p.WaitForExit(45000)) { $timedOut = $true; Stop-ProcessTree -Process $p } else { $exitCode = $p.ExitCode }
+                $psi = New-Object System.Diagnostics.ProcessStartInfo
+                $psi.FileName = $browserExe
+                $psi.Arguments = "--headless=new --disable-gpu --no-first-run --disable-extensions --no-pdf-header-footer --user-data-dir=`"$tmpProf`" --print-to-pdf=`"$tmpPdf`" `"$fileUri`""
+                $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+                $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+                $p = [System.Diagnostics.Process]::Start($psi)
+                $outT = $p.StandardOutput.ReadToEndAsync()
+                $errT = $p.StandardError.ReadToEndAsync()
+                if (-not $p.WaitForExit(45000)) {
+                    $timedOut = $true
+                    Stop-ProcessTree -Process $p
+                } else {
+                    $exitCode = $p.ExitCode
+                    [void]$errT.Wait(1000)
+                    if ($errT.IsCompleted) { $errText = $errT.Result.Trim() }
+                }
+                # Under --headless=new, the launcher stub can exit 0 slightly before the child renderer finishes flushing export.pdf
+                if (-not $timedOut) {
+                    $pollEnd = [DateTime]::UtcNow.AddSeconds(20)
+                    $lastSize = -1L; $stableSince = $null
+                    while ([DateTime]::UtcNow -lt $pollEnd) {
+                        if (Test-Path -LiteralPath $tmpPdf -PathType Leaf) {
+                            $curSize = (Get-Item -LiteralPath $tmpPdf -ErrorAction SilentlyContinue).Length
+                            if ($curSize -gt 0) {
+                                if ($curSize -eq $lastSize) {
+                                    if ($null -eq $stableSince) { $stableSince = [DateTime]::UtcNow }
+                                    elseif (([DateTime]::UtcNow - $stableSince).TotalMilliseconds -ge 350) { break }
+                                } else {
+                                    $lastSize = $curSize; $stableSince = $null
+                                }
+                            }
+                        }
+                        Start-Sleep -Milliseconds 150
+                    }
+                }
+                if ((-not $timedOut) -and (Test-Path -LiteralPath $tmpPdf -PathType Leaf) -and ((Get-Item -LiteralPath $tmpPdf).Length -gt 0)) {
+                    Move-Item -LiteralPath $tmpPdf -Destination $pdfP -Force
+                }
             } finally {
                 if ($p) { try { $p.Dispose() } catch {} }
                 if (Test-Path -LiteralPath $tmpProf) { Remove-Item -LiteralPath $tmpProf -Recurse -Force -ErrorAction SilentlyContinue }
             }
             if ($timedOut) { return @{ ok = $false; output = "PDF export timed out after 45s." } }
-            if ((Test-Path $pdfP) -and ((Get-Item $pdfP).Length -gt 0)) {
-                $kb = [Math]::Round((Get-Item $pdfP).Length / 1024, 1)
+            if ((Test-Path -LiteralPath $pdfP -PathType Leaf) -and ((Get-Item -LiteralPath $pdfP).Length -gt 0)) {
+                $kb = [Math]::Round((Get-Item -LiteralPath $pdfP).Length / 1024, 1)
                 Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$pdfP ($kb KB)" -Ok $true
                 return @{ ok = $true; output = "PDF exported: $pdfP ($kb KB)." }
             }
-            return @{ ok = $false; output = "PDF export failed (ExitCode: $exitCode)." }
+            $errHint = if ($errText) { " Detail: $($errText.Substring(0, [Math]::Min(240, $errText.Length)))" } else { "" }
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$pdfP (FAILED EC=$exitCode)" -Ok $false
+            return @{ ok = $false; output = "PDF export failed (ExitCode: $exitCode).$errHint" }
         }
         elseif ($action -eq "web_search") {
             $q = [string]$Payload.query
@@ -2861,6 +2982,481 @@ function global:Test-AllowedUpdateUrl {
         return $true
     }
     return $false
+}
+
+function global:Get-QueryParamValue {
+    param([string]$QueryString, [string]$Key)
+    if ([string]::IsNullOrWhiteSpace($QueryString) -or [string]::IsNullOrWhiteSpace($Key)) { return "" }
+    foreach ($part in ($QueryString -split '&')) {
+        if (-not $part) { continue }
+        $kv = $part -split '=', 2
+        $k = [System.Uri]::UnescapeDataString(($kv[0] -replace '\+', ' '))
+        if ($k -ceq $Key) {
+            if ($kv.Length -lt 2) { return "" }
+            return [System.Uri]::UnescapeDataString(($kv[1] -replace '\+', ' '))
+        }
+    }
+    return ""
+}
+
+function global:ConvertTo-CompactDownloads {
+    param([int64]$Count)
+    if ($Count -ge 1000000) { return ("{0:0.#}M" -f ($Count / 1000000.0)) }
+    if ($Count -ge 1000) { return ("{0:0.#}K" -f ($Count / 1000.0)) }
+    return "$Count"
+}
+
+function global:ConvertFrom-CompactDownloads {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return [int64]0 }
+    $clean = ($Text -replace ',', '' -replace '\s+', '').Trim().ToUpperInvariant()
+    if ($clean -match '^([\d.]+)([KMB])?$') {
+        $n = 0.0
+        if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$n)) {
+            $mult = switch ($Matches[2]) { "B" { 1000000000.0 } "M" { 1000000.0 } "K" { 1000.0 } default { 1.0 } }
+            return [int64][Math]::Round($n * $mult)
+        }
+    }
+    return [int64]0
+}
+
+function global:Get-EstimatedModelGb {
+    param([string]$Id, [string]$ParamHint = "")
+    $probe = "$Id $ParamHint".ToLowerInvariant()
+    # Check active params for MoE like 30b-a3b (total params still live in VRAM/RAM)
+    if ($probe -match '(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z0-9])') {
+        $b = 0.0
+        if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$b) -and $b -gt 0 -and $b -le 1000) {
+            return [Math]::Round(($b * 0.62 + 0.5), 1)
+        }
+    }
+    if ($probe -match '(?<!\d)(\d+(?:\.\d+)?)\s*m(?![a-z0-9])') {
+        $mb = 0.0
+        if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mb) -and $mb -gt 0 -and $mb -lt 2000) {
+            return [Math]::Max(0.2, [Math]::Round(($mb * 0.0012), 1))
+        }
+    }
+    return 0.0
+}
+
+function global:Get-CatalogFitStatus {
+    param([double]$EstGb, $SysProfile, [double]$LiveUsableVramGb)
+    if ($EstGb -le 0) { return "unknown" }
+    if ($SysProfile.freeDiskGb -ge 0 -and $SysProfile.freeDiskGb -lt ($EstGb + 1.5)) { return "disk_low" }
+    if ($SysProfile.hasDedicatedGpu) {
+        if (($EstGb + 0.8) -le $LiveUsableVramGb) { return "fits" }
+        $ceiling = if ($SysProfile.vramMode -eq "free" -and $SysProfile.tuningVramGb -gt 0) { [double]$SysProfile.tuningVramGb } else { [double]$SysProfile.vramGb }
+        if ($EstGb -le $ceiling) { return "tight" }
+        return "slow"
+    }
+    if ($EstGb -le ($SysProfile.ramGb * 0.55)) { return "fits" }
+    if ($EstGb -le ($SysProfile.ramGb * 0.78)) { return "tight" }
+    return "slow"
+}
+
+function global:Get-CatalogClassification {
+    param([string]$Id, [string]$Description, [string[]]$ExtraTags = @())
+    $blob = ("$Id $Description " + ($ExtraTags -join " ")).ToLowerInvariant()
+    $isAbliterated = ($blob -match 'abliterat|lorablat|heretic')
+    $isUncensored = $isAbliterated -or ($blob -match 'uncensor|unfilter|dolphin|wizard-vicuna|josiefied|no-refusal|refusal-free|evil|unleashed|redteam')
+    $isCoding = ($blob -match 'coder|coding|code|starcoder|devstral|codellama|sqlcoder|opencoder|deepcoder|magicoder|composer|swe-|programming')
+    $isVision = ($blob -match 'vision|\bvl\b|llava|pixtral|moondream|gemma-?3|gemma-?4|qwen3\.5|qwen2\.5-vl|minicpm-v|image-text')
+    $isReasoning = ($blob -match 'thinking|reason|\br1\b|\bqwq\b|magistral|distill')
+    $isEmbedding = ($blob -match 'embed|bge-|nomic-embed|rerank|whisper|\btts\b|flux|sdxl')
+    return @{
+        isAbliterated = [bool]$isAbliterated
+        isUncensored  = [bool]$isUncensored
+        isCoding      = [bool]$isCoding
+        isVision      = [bool]$isVision
+        isReasoning   = [bool]$isReasoning
+        isEmbedding   = [bool]$isEmbedding
+        isText        = (-not $isEmbedding)
+    }
+}
+
+function global:Search-OllamaRegistry {
+    param([string]$Query, [string]$Sort = "popular")
+    $out = New-Object System.Collections.ArrayList
+    $qEnc = [System.Uri]::EscapeDataString($Query)
+    $sortParam = if ($Sort -eq "newest") { "&o=newest" } else { "" }
+    $url = "https://ollama.com/search?q=$qEnc$sortParam"
+    $req = [System.Net.HttpWebRequest]::Create($url)
+    $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+    $resp = $null; $sr = $null
+    try {
+        $resp = $req.GetResponse()
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $html = $sr.ReadToEnd()
+        foreach ($li in [regex]::Matches($html, '(?is)<li\b[^>]*>\s*<a\s+href="/(library/[^"?#]+|[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+)"[^>]*>(.*?)</a>\s*</li>')) {
+            $href = $li.Groups[1].Value.Trim()
+            if ($href -match '^(public|use-cases|blog|docs|download|pricing|signin|signup|cloud|terms|privacy)/') { continue }
+            $id = if ($href.StartsWith("library/")) { $href.Substring(8) } else { $href }
+            $body = $li.Groups[2].Value
+            $desc = ""
+            if ($body -match '(?is)<p[^>]*>(.*?)</p>') {
+                $desc = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($Matches[1], '<[^>]+>', ' ') -replace '\s+', ' ')).Trim()
+            }
+            $dlNum = [int64]0; $dlText = ""
+            if ($body -match 'title="([\d,]+)\s+downloads"') {
+                $dlNum = ConvertFrom-CompactDownloads -Text $Matches[1]
+                $dlText = ConvertTo-CompactDownloads -Count $dlNum
+            }
+            $updated = ""
+            if ($body -match 'title="Updated[^"]*"[^>]*>\s*([^<]+?)\s*<') {
+                $updated = $Matches[1].Trim()
+            }
+            $tagCount = ""
+            if ($body -match '(\d+)\s+tags') { $tagCount = "$($Matches[1]) tags" }
+            $caps = New-Object System.Collections.Generic.List[string]
+            $sizes = New-Object System.Collections.Generic.List[string]
+            foreach ($sp in [regex]::Matches($body, '(?is)<span[^>]*class="[^"]*rounded-md[^"]*"[^>]*>\s*([^<]+?)\s*</span>')) {
+                $val = [System.Net.WebUtility]::HtmlDecode($sp.Groups[1].Value).Trim().ToLowerInvariant()
+                if ($val -in @("tools","vision","thinking","embedding","cloud")) { if (-not $caps.Contains($val)) { $caps.Add($val) } }
+                elseif ($val -match '^\d+(?:\.\d+)?[bm]$') { if (-not $sizes.Contains($val)) { $sizes.Add($val) } }
+            }
+            $cls = Get-CatalogClassification -Id $id -Description $desc -ExtraTags $caps.ToArray()
+            $estGb = Get-EstimatedModelGb -Id $id -ParamHint ($sizes -join " ")
+            [void]$out.Add(@{
+                source = "ollama"
+                id = $id
+                pullTag = $id
+                name = $id
+                description = $desc
+                downloads = $dlNum
+                downloadsLabel = $dlText
+                updated = $updated
+                tagCount = $tagCount
+                sizes = @($sizes.ToArray())
+                capabilities = @($caps.ToArray())
+                estGb = $estGb
+                url = "https://ollama.com/$href"
+                isCoding = ($cls.isCoding)
+                isVision = ($cls.isVision -or $caps.Contains("vision"))
+                isReasoning = ($cls.isReasoning -or $caps.Contains("thinking"))
+                isUncensored = $cls.isUncensored
+                isAbliterated = $cls.isAbliterated
+                isEmbedding = ($cls.isEmbedding -or $caps.Contains("embedding"))
+                isText = ($cls.isText -and (-not $caps.Contains("embedding")))
+            })
+        }
+    } finally {
+        if ($sr) { try { $sr.Close() } catch {} }
+        if ($resp) { try { $resp.Close() } catch {} }
+    }
+    return $out.ToArray()
+}
+
+function global:Search-HuggingFaceGguf {
+    param([string]$Query, [string]$Sort = "popular", [int]$Limit = 24)
+    $out = New-Object System.Collections.ArrayList
+    $qEnc = [System.Uri]::EscapeDataString($Query)
+    $sortParam = if ($Sort -eq "newest") { "lastModified" } else { "downloads" }
+    $url = "https://huggingface.co/api/models?filter=gguf&search=$qEnc&sort=$sortParam&direction=-1&limit=$Limit"
+    $req = [System.Net.HttpWebRequest]::Create($url)
+    $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+    $resp = $null; $sr = $null
+    try {
+        $resp = $req.GetResponse()
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $json = $sr.ReadToEnd()
+        $arr = ConvertFrom-JsonLarge -JsonText $json
+        foreach ($item in @($arr)) {
+            if (-not ($item -is [System.Collections.IDictionary])) { continue }
+            $id = [string]$item["id"]
+            if (-not $id -or $id -notmatch '^[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+$') { continue }
+            $tags = @()
+            if ($item["tags"]) { $tags = @($item["tags"] | ForEach-Object { [string]$_ }) }
+            $dlNum = if ($null -ne $item["downloads"]) { [int64]$item["downloads"] } else { [int64]0 }
+            $likes = if ($null -ne $item["likes"]) { [int]$item["likes"] } else { 0 }
+            $cls = Get-CatalogClassification -Id $id -Description "" -ExtraTags $tags
+            $estGb = Get-EstimatedModelGb -Id $id
+            $prettyName = ($id -split '/', 2)[1]
+            $desc = "Hugging Face GGUF repository by $(($id -split '/', 2)[0]). Click Tags / Quants to pick exact quantization."
+            [void]$out.Add(@{
+                source = "hf"
+                id = $id
+                pullTag = "hf.co/$id"
+                name = $prettyName
+                description = $desc
+                downloads = $dlNum
+                downloadsLabel = (ConvertTo-CompactDownloads -Count $dlNum)
+                likes = $likes
+                updated = ""
+                tagCount = "GGUF"
+                sizes = @()
+                capabilities = @($tags | Where-Object { $_ -in @("tools","vision","thinking","code","coder") } | Select-Object -Unique)
+                estGb = $estGb
+                url = "https://huggingface.co/$id"
+                isCoding = $cls.isCoding
+                isVision = $cls.isVision
+                isReasoning = $cls.isReasoning
+                isUncensored = $cls.isUncensored
+                isAbliterated = $cls.isAbliterated
+                isEmbedding = $cls.isEmbedding
+                isText = $cls.isText
+            })
+        }
+    } finally {
+        if ($sr) { try { $sr.Close() } catch {} }
+        if ($resp) { try { $resp.Close() } catch {} }
+    }
+    return $out.ToArray()
+}
+
+function global:Search-AllModels {
+    param(
+        $State,
+        [string]$Query = "",
+        [string]$Category = "all",
+        [string]$Uncensored = "all",
+        [string]$Source = "all",
+        [string]$Sort = "popular",
+        [int]$Limit = 40
+    )
+    $qTrim = $Query.Trim()
+    if ($Category -notin @("all","coding","text","vision")) { $Category = "all" }
+    if ($Uncensored -notin @("all","only","exclude")) { $Uncensored = "all" }
+    if ($Source -notin @("all","ollama","hf")) { $Source = "all" }
+    if ($Sort -notin @("popular","newest")) { $Sort = "popular" }
+    $Limit = [Math]::Max(10, [Math]::Min(60, $Limit))
+
+    $cacheKey = "$qTrim|$Category|$Uncensored|$Source|$Sort|$Limit".ToLowerInvariant()
+    $cachedItems = $null
+    $warnings = New-Object System.Collections.Generic.List[string]
+    if ($State.SearchCacheLock) {
+        [System.Threading.Monitor]::Enter($State.SearchCacheLock)
+        try {
+            if ($State.ModelSearchCache.ContainsKey($cacheKey)) {
+                $ce = $State.ModelSearchCache[$cacheKey]
+                if (([DateTime]::UtcNow - $ce.Ts).TotalSeconds -lt 120) {
+                    $cachedItems = $ce.Items
+                    if ($ce.Warnings) { foreach ($w in $ce.Warnings) { $warnings.Add([string]$w) } }
+                }
+            }
+        } finally { [System.Threading.Monitor]::Exit($State.SearchCacheLock) }
+    }
+
+    if ($null -eq $cachedItems) {
+        # Build focused upstream queries so empty search + category/subfilter always yields rich results
+        $queries = New-Object System.Collections.Generic.List[string]
+        if (-not $qTrim) {
+            if ($Category -eq "coding" -and $Uncensored -eq "only") { $queries.Add("coder abliterated"); $queries.Add("coder uncensored") }
+            elseif ($Category -eq "coding") { $queries.Add("coder") }
+            elseif ($Category -eq "vision" -and $Uncensored -eq "only") { $queries.Add("vision abliterated"); $queries.Add("gemma abliterated") }
+            elseif ($Category -eq "vision") { $queries.Add("vision") }
+            elseif ($Uncensored -eq "only") { $queries.Add("abliterated"); $queries.Add("uncensored") }
+            elseif ($Category -eq "text") { $queries.Add("qwen3"); $queries.Add("gemma") }
+            else { $queries.Add("qwen3"); $queries.Add("coder") }
+        } else {
+            if ($Uncensored -eq "only" -and $qTrim -notmatch '(?i)abliterat|uncensor|unfilter|heretic|dolphin') {
+                $queries.Add("$qTrim abliterated")
+                $queries.Add("$qTrim uncensored")
+            } elseif ($Category -eq "coding" -and $qTrim -notmatch '(?i)code|coder') {
+                $queries.Add("$qTrim coder")
+                $queries.Add($qTrim)
+            } else {
+                $queries.Add($qTrim)
+            }
+        }
+
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $merged = New-Object System.Collections.ArrayList
+
+        foreach ($upQ in $queries) {
+            if ($Source -in @("all","ollama")) {
+                try {
+                    foreach ($it in (Search-OllamaRegistry -Query $upQ -Sort $Sort)) {
+                        $k = "ollama:$($it.id)"
+                        if ($seen.Add($k)) { [void]$merged.Add($it) }
+                    }
+                } catch {
+                    $msg = "Ollama search unavailable: $($_.Exception.Message)"
+                    if (-not $warnings.Contains($msg)) { $warnings.Add($msg) }
+                }
+            }
+            if ($Source -in @("all","hf")) {
+                try {
+                    foreach ($it in (Search-HuggingFaceGguf -Query $upQ -Sort $Sort -Limit 24)) {
+                        $k = "hf:$($it.id)"
+                        if ($seen.Add($k)) { [void]$merged.Add($it) }
+                    }
+                } catch {
+                    $msg = "Hugging Face search unavailable: $($_.Exception.Message)"
+                    if (-not $warnings.Contains($msg)) { $warnings.Add($msg) }
+                }
+            }
+        }
+
+        $cachedItems = $merged.ToArray()
+        if ($State.SearchCacheLock) {
+            [System.Threading.Monitor]::Enter($State.SearchCacheLock)
+            try {
+                if ($State.ModelSearchCache.Count -gt 48) { $State.ModelSearchCache.Clear() }
+                $State.ModelSearchCache[$cacheKey] = @{ Ts = [DateTime]::UtcNow; Items = $cachedItems; Warnings = $warnings.ToArray() }
+            } finally { [System.Threading.Monitor]::Exit($State.SearchCacheLock) }
+        }
+    }
+
+    # Filter strictly by category & uncensored subfilter, then enrich with live installed status & VRAM fit!
+    $sys = Get-SystemHardwareProfile -State $State
+    $avail = Get-AvailableModels -State $State -AllowUncensored $true
+    $installedIds = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($im in @($avail.models)) {
+        [void]$installedIds.Add([string]$im.id)
+        [void]$installedIds.Add(([string]$im.id -replace ':latest$', ''))
+    }
+    $explicitEmbed = ($qTrim -match '(?i)embed|rerank|bge|whisper|tts|flux|sdxl')
+    $finalList = New-Object System.Collections.ArrayList
+
+    foreach ($raw in @($cachedItems)) {
+        $item = $raw.Clone()
+        if ($item.isEmbedding -and (-not $explicitEmbed)) { continue }
+        if ($Category -eq "coding" -and (-not $item.isCoding)) { continue }
+        if ($Category -eq "vision" -and (-not $item.isVision)) { continue }
+        if ($Category -eq "text" -and (-not $item.isText)) { continue }
+        if ($Uncensored -eq "only" -and (-not $item.isUncensored)) { continue }
+        if ($Uncensored -eq "exclude" -and $item.isUncensored) { continue }
+
+        $pt = [string]$item.pullTag
+        $item.installed = ($installedIds.Contains($pt) -or $installedIds.Contains(($pt -replace ':latest$', '')))
+        $item.fitStatus = Get-CatalogFitStatus -EstGb ([double]$item.estGb) -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb)
+        [void]$finalList.Add($item)
+    }
+
+    $sorted = if ($Sort -eq "newest") {
+        @($finalList.ToArray())
+    } else {
+        @($finalList.ToArray() | Sort-Object -Property @{Expression={ if ($_.installed) { 0 } else { 1 } }; Ascending=$true}, @{Expression={[int64]$_.downloads}; Descending=$true})
+    }
+    if ($sorted.Count -gt $Limit) { $sorted = @($sorted | Select-Object -First $Limit) }
+
+    return @{
+        ok = $true
+        query = $qTrim
+        category = $Category
+        uncensored = $Uncensored
+        source = $Source
+        vramMode = $sys.vramMode
+        usableVramGb = $sys.usableVramGb
+        shortLabel = $sys.shortLabel
+        warnings = @($warnings.ToArray())
+        models = $sorted
+    }
+}
+
+function global:Get-RemoteModelTags {
+    param($State, [string]$Source, [string]$ModelId)
+    $src = $Source.Trim().ToLowerInvariant()
+    $id = $ModelId.Trim()
+    if ($src -notin @("ollama","hf")) { return @{ ok = $false; error = "Invalid source." } }
+    if (-not $id -or $id -notmatch '^[a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._-]+)?$') { return @{ ok = $false; error = "Invalid model id." } }
+
+    $sys = Get-SystemHardwareProfile -State $State
+    $tagsOut = New-Object System.Collections.ArrayList
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+
+    if ($src -eq "ollama") {
+        $url = if ($id.Contains("/")) { "https://ollama.com/$id/tags" } else { "https://ollama.com/library/$id/tags" }
+        $escId = [regex]::Escape($id)
+        $req = [System.Net.HttpWebRequest]::Create($url)
+        $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+        $resp = $null; $sr = $null
+        try {
+            $resp = $req.GetResponse()
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $html = $sr.ReadToEnd()
+            $pat = "(?is)href=`"/(?:library/)?${escId}:([a-zA-Z0-9._-]+)`"[^>]*>.*?(\d+(?:\.\d+)?)\s*(GB|MB)"
+            foreach ($m in [regex]::Matches($html, $pat)) {
+                $tName = $m.Groups[1].Value.Trim()
+                if (-not $seen.Add($tName)) { continue }
+                $szVal = 0.0
+                [void][double]::TryParse($m.Groups[2].Value, [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$szVal)
+                $unit = $m.Groups[3].Value.ToUpperInvariant()
+                $sizeGb = if ($unit -eq "MB") { [Math]::Round($szVal / 1024.0, 2) } else { [Math]::Round($szVal, 2) }
+                $pullTag = "${id}:${tName}"
+                $fit = Get-CatalogFitStatus -EstGb $sizeGb -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb)
+                [void]$tagsOut.Add(@{
+                    tag = $tName
+                    pullTag = $pullTag
+                    sizeGb = $sizeGb
+                    sizeLabel = "$($m.Groups[2].Value) $unit"
+                    fitStatus = $fit
+                })
+                if ($tagsOut.Count -ge 25) { break }
+            }
+        } finally {
+            if ($sr) { try { $sr.Close() } catch {} }
+            if ($resp) { try { $resp.Close() } catch {} }
+        }
+        if ($tagsOut.Count -eq 0) {
+            [void]$tagsOut.Add(@{ tag = "latest"; pullTag = $id; sizeGb = 0; sizeLabel = "default"; fitStatus = "unknown" })
+        }
+    } else {
+        $url = "https://huggingface.co/api/models/$id`?blobs=true"
+        $req = [System.Net.HttpWebRequest]::Create($url)
+        $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+        $resp = $null; $sr = $null
+        try {
+            $resp = $req.GetResponse()
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $data = ConvertFrom-JsonLarge -JsonText ($sr.ReadToEnd())
+            $shardMap = @{}
+            $quantByBase = @{}
+            foreach ($sib in @($data["siblings"])) {
+                if (-not ($sib -is [System.Collections.IDictionary])) { continue }
+                $fn = [string]$sib["rfilename"]
+                if ($fn -notmatch '\.gguf$') { continue }
+                if ($fn -match '(?i)mmproj|lora|dflash|mtp.*lora') { continue }
+                $sz = if ($null -ne $sib["size"]) { [int64]$sib["size"] } else { [int64]0 }
+                $quant = ""
+                if ($fn -match '(?i)(UD-(?:IQ\d_[A-Z]+|Q\d_K(?:_[A-Z]+)?)|IQ\d_[A-Z]+|Q\d_K(?:_[A-Z]+)?|Q\d_0|Q\d_1|Q8_0|BF16|F16)') {
+                    $quant = $Matches[1].ToUpperInvariant()
+                } else {
+                    $quant = ([System.IO.Path]::GetFileNameWithoutExtension($fn))
+                }
+                # Sum only true multi-part shards (-00001-of-00002.gguf); keep separate variants independent so sizes never double!
+                $baseKey = ($fn -replace '-\d+-of-\d+\.gguf$', '.gguf').ToLowerInvariant()
+                if ($shardMap.ContainsKey($baseKey)) { $shardMap[$baseKey] += $sz } else { $shardMap[$baseKey] = $sz; $quantByBase[$baseKey] = $quant }
+            }
+            $quantMap = @{}
+            foreach ($bk in $shardMap.Keys) {
+                $q = $quantByBase[$bk]
+                $bSz = [int64]$shardMap[$bk]
+                if ($bSz -le 0) { continue }
+                if ((-not $quantMap.ContainsKey($q)) -or $bSz -lt $quantMap[$q]) {
+                    $quantMap[$q] = $bSz
+                }
+            }
+            $prefOrder = @("Q4_K_M","Q4_K_S","IQ4_XS","UD-Q4_K_XL","Q5_K_M","Q6_K","Q8_0","Q3_K_M","UD-IQ3_S","UD-IQ2_XS","Q2_K")
+            $keys = @($quantMap.Keys | Sort-Object -Property @{Expression={
+                $idx = [Array]::IndexOf($prefOrder, $_)
+                if ($idx -ge 0) { $idx } else { 99 }
+            }}, @{Expression={ $_ }})
+            foreach ($q in $keys) {
+                $sizeGb = [Math]::Round(($quantMap[$q] / 1GB), 2)
+                if ($sizeGb -le 0.05) { continue }
+                $pullTag = "hf.co/${id}:${q}"
+                $fit = Get-CatalogFitStatus -EstGb $sizeGb -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb)
+                [void]$tagsOut.Add(@{
+                    tag = $q
+                    pullTag = $pullTag
+                    sizeGb = $sizeGb
+                    sizeLabel = "$sizeGb GB"
+                    fitStatus = $fit
+                })
+                if ($tagsOut.Count -ge 20) { break }
+            }
+        } finally {
+            if ($sr) { try { $sr.Close() } catch {} }
+            if ($resp) { try { $resp.Close() } catch {} }
+        }
+    }
+
+    return @{ ok = $true; source = $src; id = $id; tags = @($tagsOut.ToArray()) }
 }
 
 function global:Get-UpdateConfig {
@@ -3926,7 +4522,7 @@ function global:Invoke-HandleClientConnection {
                 $gpuNow = Get-GpuTelemetry -State $State
                 # Compute live non-Ollama Windows VRAM overhead (all-uncensored-ai fit.py pattern)
                 $liveUsableVramGb = $sys.usableVramGb
-                if ($sys.hasDedicatedGpu -and $gpuNow -and $gpuNow.available -and $gpuNow.memTotalMb -gt 0) {
+                if ($sys.vramMode -ne "free" -and $sys.hasDedicatedGpu -and $gpuNow -and $gpuNow.available -and $gpuNow.memTotalMb -gt 0) {
                     $ollamaMb = 0
                     foreach ($lm in @($gpuNow.loadedModels)) { $ollamaMb += [int]$lm.vramMb }
                     $otherMb = [Math]::Max(1024, ([int]$gpuNow.memUsedMb - $ollamaMb))
@@ -3945,9 +4541,10 @@ function global:Invoke-HandleClientConnection {
                     if ([string]$rec.sizeLabel -match '([\d.]+)\s*GB') {
                         [void][double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$estGb)
                     }
+                    $fitCeiling = if ($sys.vramMode -eq "free" -and $sys.tuningVramGb -gt 0) { [double]$sys.tuningVramGb } else { [double]$sys.vramGb }
                     $fit = if ($sys.freeDiskGb -ge 0 -and $estGb -gt 0 -and $sys.freeDiskGb -lt ($estGb + 2.0)) { "disk_low" }
                            elseif ($sys.hasDedicatedGpu -and $estGb -gt 0 -and ($estGb + 1.0) -le $liveUsableVramGb) { "fits" }
-                           elseif ($sys.hasDedicatedGpu -and $estGb -gt 0 -and $estGb -le $sys.vramGb) { "tight" }
+                           elseif ($sys.hasDedicatedGpu -and $estGb -gt 0 -and $estGb -le $fitCeiling) { "tight" }
                            elseif (-not $sys.hasDedicatedGpu -and $estGb -le ($sys.ramGb * 0.60)) { "fits" }
                            else { "slow" }
                     $item.fitStatus = $fit
@@ -3960,6 +4557,69 @@ function global:Invoke-HandleClientConnection {
                 $full.version = [string]$State.AppVersion
                 $full.recommendedModels = $recsOut
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($full | ConvertTo-Json -Depth 6 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/system/vram-mode") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $vp = $null
+                try { $vp = $bodyStr | ConvertFrom-Json } catch {}
+                $reqMode = if ($vp -and $vp.mode) { ([string]$vp.mode).Trim().ToLowerInvariant() } else { "" }
+                if ($reqMode -notin @("total", "free")) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid mode. Use total or free."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    [void](Save-ServerSettings -State $State -Cfg @{ vramMode = $reqMode })
+                    [System.Threading.Monitor]::Enter($State.SysLock)
+                    try { $State.SystemProfileCache = $null } finally { [System.Threading.Monitor]::Exit($State.SysLock) }
+                    $sysNew = Get-SystemHardwareProfile -State $State
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "VRAM_MODE" -Target "$reqMode -> $($sysNew.shortLabel) ($($sysNew.tier))" -Ok $true
+                    $outObj = $sysNew.Clone()
+                    $outObj.ok = $true
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outObj | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/models/search") {
+            if ($method -ne "GET") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required to search models."}')) -IsHttps $isHttpsOrigin
+            } else {
+                try {
+                    $qVal = Get-QueryParamValue -QueryString $queryStr -Key "q"
+                    $catVal = Get-QueryParamValue -QueryString $queryStr -Key "category"
+                    $uncVal = Get-QueryParamValue -QueryString $queryStr -Key "uncensored"
+                    $srcVal = Get-QueryParamValue -QueryString $queryStr -Key "source"
+                    $sortVal = Get-QueryParamValue -QueryString $queryStr -Key "sort"
+                    $limRaw = Get-QueryParamValue -QueryString $queryStr -Key "limit"
+                    $limVal = 40; if ($limRaw) { try { $limVal = [int]$limRaw } catch {} }
+                    $srch = Search-AllModels -State $State -Query $qVal -Category $(if ($catVal) { $catVal } else { "all" }) -Uncensored $(if ($uncVal) { $uncVal } else { "all" }) -Source $(if ($srcVal) { $srcVal } else { "all" }) -Sort $(if ($sortVal) { $sortVal } else { "popular" }) -Limit $limVal
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($srch | ConvertTo-Json -Depth 6 -Compress))) -IsHttps $isHttpsOrigin
+                } catch {
+                    $ej = (@{ ok = $false; error = $_.Exception.Message; models = @() } | ConvertTo-Json -Compress)
+                    Send-HttpResponse -Stream $stream -StatusCode 500 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($ej)) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/models/tags") {
+            if ($method -ne "GET") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                try {
+                    $srcVal = Get-QueryParamValue -QueryString $queryStr -Key "source"
+                    $idVal = Get-QueryParamValue -QueryString $queryStr -Key "id"
+                    $tr = Get-RemoteModelTags -State $State -Source $srcVal -ModelId $idVal
+                    $sc = if ($tr.ok) { 200 } else { 400 }
+                    Send-HttpResponse -Stream $stream -StatusCode $sc -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($tr | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
+                } catch {
+                    $ej = (@{ ok = $false; error = $_.Exception.Message; tags = @() } | ConvertTo-Json -Compress)
+                    Send-HttpResponse -Stream $stream -StatusCode 502 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($ej)) -IsHttps $isHttpsOrigin
+                }
             }
         }
         elseif ($path -eq "/api/models") {
@@ -3977,7 +4637,7 @@ function global:Invoke-HandleClientConnection {
                 $mp = $null
                 try { $mp = $bodyStr | ConvertFrom-Json } catch {}
                 $mTag = if ($mp -and $mp.name) { ([string]$mp.name).Trim() } else { "" }
-                if (-not $mTag -or $mTag -notmatch '^[a-zA-Z0-9._:/-]{2,120}$') {
+                if (-not $mTag -or $mTag -notmatch '^[a-zA-Z0-9._:/-]{2,200}$') {
                     Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid model tag."}')) -IsHttps $isHttpsOrigin
                 } else {
                     $freeGb = Get-FreeDiskGbForPath -TargetPath (Get-OllamaModelsDir)
@@ -3999,7 +4659,7 @@ function global:Invoke-HandleClientConnection {
                 $md = $null
                 try { $md = $bodyStr | ConvertFrom-Json } catch {}
                 $mTag = if ($md -and $md.name) { ([string]$md.name).Trim() } else { "" }
-                if (-not $mTag -or $mTag -notmatch '^[a-zA-Z0-9._:/-]{2,120}$') {
+                if (-not $mTag -or $mTag -notmatch '^[a-zA-Z0-9._:/-]{2,200}$') {
                     Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid model tag."}')) -IsHttps $isHttpsOrigin
                 } else {
                     try {

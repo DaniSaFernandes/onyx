@@ -1624,6 +1624,298 @@
     .ctx-preset-btn:hover:not(:disabled) { background: #262626; color: var(--text-primary); border-color: #3a3a3a; }
     .ctx-preset-btn.active { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #34d399; }
     .ctx-preset-btn:disabled { opacity: 0.45; cursor: default; }
+
+    /* VRAM Mode Segmented Toggle */
+    .seg-toggle {
+      display: inline-flex;
+      background: #0d0d0d;
+      border: 1px solid #262626;
+      border-radius: 8px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .seg-toggle-btn {
+      background: transparent;
+      border: none;
+      color: var(--text-secondary);
+      padding: 5px 11px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 0.15s, color 0.15s;
+      white-space: nowrap;
+    }
+    .seg-toggle-btn:hover { color: var(--text-primary); }
+    .seg-toggle-btn.active { background: #262626; color: var(--text-primary); box-shadow: 0 1px 2px rgba(0,0,0,0.4); }
+
+    /* Model Browser Big Modal */
+    .browser-cta-btn {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(16,185,129,0.16), rgba(59,130,246,0.14));
+      border: 1px solid rgba(16,185,129,0.38);
+      color: #ecfdf5;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+      transition: filter 0.15s, border-color 0.15s, transform 0.12s;
+    }
+    .browser-cta-btn:hover { filter: brightness(1.12); border-color: rgba(16,185,129,0.65); }
+    #model-browser-modal { z-index: 260; padding: 16px; }
+    .browser-modal-card {
+      width: min(1100px, 96vw);
+      height: min(860px, 89vh);
+      background: #141414;
+      border: 1px solid #2b2b2b;
+      border-radius: 14px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-shadow: 0 24px 64px rgba(0,0,0,0.72);
+    }
+    .browser-head {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      background: #161616;
+      flex-shrink: 0;
+    }
+    .browser-head-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .browser-head-title {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .browser-head-title h3 { font-size: 16px; font-weight: 600; color: var(--text-primary); margin: 0; }
+    .browser-search-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .browser-search-input {
+      flex: 1;
+      background: #0d0d0d;
+      border: 1px solid #2e2e2e;
+      color: var(--text-primary);
+      border-radius: 9px;
+      padding: 9px 13px;
+      font-size: 13.5px;
+      outline: none;
+      font-family: inherit;
+    }
+    .browser-search-input:focus { border-color: #10b981; }
+    .browser-filter-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .browser-pills {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .browser-pill {
+      background: #1f1f1f;
+      border: 1px solid #2f2f2f;
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
+    }
+    .browser-pill:hover { color: var(--text-primary); border-color: #444; }
+    .browser-pill.active { background: #ececec; color: #0a0a0a; border-color: #ececec; font-weight: 600; }
+    .browser-subfilter-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255,255,255,0.06);
+    }
+    .browser-subfilter-label { font-size: 11.5px; color: var(--text-muted); margin-right: 2px; }
+    .browser-subpill {
+      background: #191919;
+      border: 1px solid #2b2b2b;
+      color: var(--text-secondary);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .browser-subpill:hover { color: var(--text-primary); border-color: #404040; }
+    .browser-subpill.active { background: #2a2a2a; color: #fff; border-color: #4a4a4a; }
+    .browser-subpill.uncensored.active {
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.55);
+      color: #fca5a5;
+    }
+    .browser-select {
+      background: #0d0d0d;
+      border: 1px solid #2c2c2c;
+      color: var(--text-primary);
+      border-radius: 7px;
+      padding: 4px 8px;
+      font-size: 11.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .browser-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+      background: #111111;
+    }
+    .browser-warn-bar {
+      display: none;
+      margin-bottom: 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: rgba(245,158,11,0.1);
+      border: 1px solid rgba(245,158,11,0.35);
+      color: #fcd34d;
+      font-size: 12px;
+    }
+    .browser-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(305px, 1fr));
+      gap: 12px;
+    }
+    .browser-card {
+      background: #171717;
+      border: 1px solid #262626;
+      border-radius: 11px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .browser-card:hover { border-color: #3a3a3a; background: #1a1a1a; }
+    .browser-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .browser-card-name {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-word;
+      line-height: 1.3;
+    }
+    .browser-card-name a { color: inherit; text-decoration: none; }
+    .browser-card-name a:hover { text-decoration: underline; }
+    .browser-card-desc {
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.42;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      min-height: 34px;
+    }
+    .browser-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+    .b-badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      font-weight: 600;
+      background: #232323;
+      color: #cfcfcf;
+      border: 1px solid #303030;
+      white-space: nowrap;
+    }
+    .b-badge.src-ollama { background: rgba(59,130,246,0.12); color: #93c5fd; border-color: rgba(59,130,246,0.3); }
+    .b-badge.src-hf { background: rgba(245,158,11,0.12); color: #fde68a; border-color: rgba(245,158,11,0.3); }
+    .b-badge.cat-coding { background: rgba(16,185,129,0.12); color: #6ee7b7; border-color: rgba(16,185,129,0.28); }
+    .b-badge.cat-vision { background: rgba(168,85,247,0.13); color: #d8b4fe; border-color: rgba(168,85,247,0.3); }
+    .b-badge.cat-reason { background: rgba(34,211,238,0.12); color: #67e8f9; border-color: rgba(34,211,238,0.28); }
+    .b-badge.unc { background: rgba(239,68,68,0.15); color: #fca5a5; border-color: rgba(239,68,68,0.42); }
+    .b-badge.fit-fits { background: rgba(16,185,129,0.14); color: #34d399; border-color: rgba(16,185,129,0.32); }
+    .b-badge.fit-tight { background: rgba(245,158,11,0.14); color: #fbbf24; border-color: rgba(245,158,11,0.32); }
+    .b-badge.fit-slow, .b-badge.fit-disk_low { background: rgba(239,68,68,0.12); color: #f87171; border-color: rgba(239,68,68,0.32); }
+    .browser-card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--text-muted);
+      gap: 6px;
+    }
+    .browser-card-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 4px;
+    }
+    .browser-tag-select {
+      flex: 1;
+      min-width: 0;
+      background: #0d0d0d;
+      border: 1px solid #2e2e2e;
+      color: var(--text-primary);
+      border-radius: 7px;
+      padding: 5px 7px;
+      font-size: 11.5px;
+      font-family: "Cascadia Code", Consolas, monospace;
+      outline: none;
+    }
+    .browser-empty {
+      padding: 48px 16px;
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 13.5px;
+    }
+    .browser-foot {
+      padding: 10px 20px;
+      border-top: 1px solid var(--border);
+      background: #161616;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      flex-shrink: 0;
+      gap: 10px;
+    }
+    @media (max-width: 680px) {
+      .browser-modal-card { width: 98vw; height: 92vh; }
+      .browser-grid { grid-template-columns: 1fr; }
+    }
     .lightbox-img { max-width: 94vw; max-height: 90dvh; border-radius: 10px; }
 
     /* Responsive & iOS Standalone Safe Areas */
@@ -2046,7 +2338,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.2</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.3</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -2078,10 +2370,14 @@
       </div>
 
       <div class="settings-pane" id="pane-models">
+        <button type="button" class="browser-cta-btn" onclick="openModelBrowserModal()">
+          <span>🔍</span>
+          <span data-i18n="browser.openBtn">Browse &amp; Search All Models (Ollama + Hugging Face)</span>
+        </button>
         <div class="field-group">
           <label class="field-label">
             <span data-i18n="models.recommended">Recommended for this PC</span>
-            <span class="model-tag-pill" id="models-tier-badge" data-i18n="models.detecting">Detecting...</span>
+            <span class="model-tag-pill" id="models-tier-badge" data-i18n="models.detecting" style="cursor:pointer;" onclick="switchSettingsTab('system')" title="Click to switch Total / Free VRAM mode">Detecting...</span>
           </label>
           <div class="hint-text" id="models-hw-hint" data-i18n="models.hwChecking">Checking your hardware to match the best local Ollama models.</div>
           <div class="model-card-list" id="recommended-models-list"></div>
@@ -2164,6 +2460,16 @@
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.cpu">CPU</div><div class="hw-spec-v" id="sys-cpu-name">--</div></div>
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.osRam">OS &amp; RAM</div><div class="hw-spec-v" id="sys-os-ram">--</div></div>
         </div>
+        <div class="field-group" id="vram-mode-section">
+          <label class="field-label">
+            <span data-i18n="system.vramModeLabel">VRAM Detection at Launch</span>
+            <div class="seg-toggle" role="group" aria-label="VRAM Detection Mode">
+              <button type="button" class="seg-toggle-btn active" id="vram-mode-total-btn" onclick="setVramMode('total')" data-i18n="system.vramModeTotal">Total VRAM</button>
+              <button type="button" class="seg-toggle-btn" id="vram-mode-free-btn" onclick="setVramMode('free')" data-i18n="system.vramModeFree">Free at launch</button>
+            </div>
+          </label>
+          <div class="hint-text" id="vram-mode-hint"></div>
+        </div>
         <div class="field-group">
           <label class="field-label">
             <span id="vram-panel-label" data-i18n="system.vramUsage">VRAM Usage</span>
@@ -2196,6 +2502,65 @@
           <button type="button" class="btn-secondary" id="unload-vram-btn" onclick="unloadAllModels(this)" data-i18n="system.unloadVram">Unload VRAM</button>
           <button type="button" class="btn-danger" onclick="closeSettingsModal(); openShutdownModal();" data-i18n="system.shutdownAll">⏻ Shut Down All</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Model Browser Modal (Big Pop-Out Search & Downloader) -->
+  <div class="modal-overlay" id="model-browser-modal" role="dialog" aria-modal="true" aria-labelledby="model-browser-title" onclick="if(event.target===this) closeModelBrowserModal();">
+    <div class="browser-modal-card">
+      <div class="browser-head">
+        <div class="browser-head-top">
+          <div class="browser-head-title">
+            <h3 id="model-browser-title" data-i18n="browser.title">Model Library &amp; Search</h3>
+            <span class="model-tag-pill" id="browser-vram-pill">--</span>
+          </div>
+          <button type="button" class="icon-btn" aria-label="Close" onclick="closeModelBrowserModal()">✕</button>
+        </div>
+        <div class="browser-search-row">
+          <input type="text" class="browser-search-input" id="browser-search-input" placeholder="Search any model (e.g. qwen3-coder, gemma, llama, abliterated)..." data-i18n-placeholder="browser.searchPlaceholder" oninput="scheduleModelBrowserSearch()" onkeydown="if(event.key==='Enter') runModelBrowserSearch(true);" />
+          <button type="button" class="btn-secondary" onclick="runModelBrowserSearch(true)" data-i18n="browser.searchBtn">Search</button>
+          <button type="button" class="btn-secondary" onclick="clearModelBrowserSearch()" data-i18n="browser.clearBtn">Clear</button>
+        </div>
+        <div class="browser-filter-bar">
+          <div class="browser-pills" id="browser-category-pills">
+            <button type="button" class="browser-pill active" data-cat="all" onclick="setBrowserCategory('all')" data-i18n="browser.catAll">All</button>
+            <button type="button" class="browser-pill" data-cat="coding" onclick="setBrowserCategory('coding')" data-i18n="browser.catCoding">Coding</button>
+            <button type="button" class="browser-pill" data-cat="text" onclick="setBrowserCategory('text')" data-i18n="browser.catText">Text / General</button>
+            <button type="button" class="browser-pill" data-cat="vision" onclick="setBrowserCategory('vision')" data-i18n="browser.catVision">Vision</button>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <select class="browser-select" id="browser-source-select" onchange="runModelBrowserSearch(true)">
+              <option value="all" data-i18n="browser.srcAll">All sources</option>
+              <option value="ollama">Ollama Library</option>
+              <option value="hf">Hugging Face GGUF</option>
+            </select>
+            <select class="browser-select" id="browser-sort-select" onchange="runModelBrowserSearch(true)">
+              <option value="popular" data-i18n="browser.sortPopular">Most popular</option>
+              <option value="newest" data-i18n="browser.sortNewest">Newest</option>
+            </select>
+          </div>
+        </div>
+        <div class="browser-subfilter-row">
+          <div class="browser-pills">
+            <span class="browser-subfilter-label" id="browser-subfilter-label" data-i18n="browser.subFilterAll">Filter:</span>
+            <button type="button" class="browser-subpill active" data-unc="all" onclick="setBrowserUncensored('all')" data-i18n="browser.uncAll">All</button>
+            <button type="button" class="browser-subpill" data-unc="exclude" onclick="setBrowserUncensored('exclude')" data-i18n="browser.uncStandard">Standard</button>
+            <button type="button" class="browser-subpill uncensored" data-unc="only" onclick="setBrowserUncensored('only')" data-i18n="browser.uncOnly">Unfiltered / Abliterated</button>
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--text-secondary); cursor:pointer;">
+            <input type="checkbox" id="browser-fits-chk" onchange="renderModelBrowserResults()" />
+            <span data-i18n="browser.fitsOnly">Fits my VRAM</span>
+          </label>
+        </div>
+      </div>
+      <div class="browser-body">
+        <div class="browser-warn-bar" id="browser-warn-bar"></div>
+        <div class="browser-grid" id="browser-results-grid"></div>
+      </div>
+      <div class="browser-foot">
+        <span id="browser-status-text">--</span>
+        <span data-i18n="browser.hfNote">HF GGUF models pull directly via Ollama (hf.co/owner/repo:quant).</span>
       </div>
     </div>
   </div>
@@ -2425,6 +2790,7 @@
       const tempValEl = document.getElementById("temp-val");
       if (tempAuto && tempValEl && tempAuto.checked) tempValEl.textContent = t("settings.auto");
       updateCtxUI();
+      if (typeof updateVramModeUI === "function") updateVramModeUI();
       const tsHint = document.getElementById("tailscale-hint");
       if (tsHint && lastTailscaleInstalled !== null) {
         tsHint.innerHTML = lastTailscaleInstalled ? t("access.tsHintInstalled") : t("access.tsHintMissing");
@@ -2945,6 +3311,54 @@
           ? t("models.hwDedicated", { hw: d.shortLabel })
           : t("models.hwCpu", { ram: d.ramGb });
       }
+      updateVramModeUI();
+      const bPill = document.getElementById("browser-vram-pill");
+      if (bPill) {
+        bPill.textContent = d.hasDedicatedGpu
+          ? `${d.shortLabel} · ${d.usableVramGb} GB usable (${d.vramMode === "free" ? t("system.vramModeFree") : t("system.vramModeTotal")})`
+          : (d.shortLabel || "CPU");
+      }
+    }
+
+    function updateVramModeUI() {
+      const d = systemProfile;
+      const mode = (d && d.vramMode === "free") ? "free" : "total";
+      const totBtn = document.getElementById("vram-mode-total-btn");
+      const freeBtn = document.getElementById("vram-mode-free-btn");
+      const hintEl = document.getElementById("vram-mode-hint");
+      if (totBtn) totBtn.classList.toggle("active", mode === "total");
+      if (freeBtn) freeBtn.classList.toggle("active", mode === "free");
+      if (!hintEl) return;
+      if (!d || !d.hasDedicatedGpu) {
+        hintEl.textContent = t("system.vramModeCpuHint");
+      } else if (mode === "free") {
+        const freeGb = d.vramFreeMb > 0 ? (d.vramFreeMb / 1024).toFixed(1) : d.tuningVramGb;
+        hintEl.textContent = t("system.vramModeFreeHint", { free: freeGb, total: d.vramGb, usable: d.usableVramGb, ctx: Math.round((d.defaultCtx || 12288) / 1024) + "K" });
+      } else {
+        hintEl.textContent = t("system.vramModeTotalHint", { total: d.vramGb, usable: d.usableVramGb, ctx: Math.round((d.defaultCtx || 12288) / 1024) + "K" });
+      }
+    }
+
+    async function setVramMode(mode) {
+      if (currentRole !== "admin" || !["total", "free"].includes(mode)) return;
+      try {
+        const r = await fetch("/api/system/vram-mode", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        showToast(t("system.vramModeSaved", { mode: mode === "free" ? t("system.vramModeFree") : t("system.vramModeTotal"), tier: localizeTier(d.tier, d.tierLabel) }), "success");
+        await fetchSystemProfile();
+        await fetchInstalledModels();
+        updateCtxUI();
+        updateContextEstimate(getCurrentChat());
+        if (document.getElementById("model-browser-modal")?.classList.contains("open")) {
+          runModelBrowserSearch(false);
+        }
+      } catch (e) {
+        showToast(e.message || t("chat.saveFailed"), "error");
+      }
     }
 
     async function fetchSystemProfile() {
@@ -3053,7 +3467,7 @@
 
     async function pullModel(modelTag, slug, btnEl, isCustom = false) {
       if (!modelTag || activePulls.has(modelTag)) return;
-      if (!/^[a-zA-Z0-9._:/-]{2,120}$/.test(modelTag)) {
+      if (!/^[a-zA-Z0-9._:/-]{2,200}$/.test(modelTag)) {
         showToast(t("models.invalidTag"), "warn");
         return;
       }
@@ -3117,6 +3531,197 @@
           if (wrap) setTimeout(() => wrap.classList.remove("active"), 1600);
         }
         renderModelsManager();
+        if (document.getElementById("model-browser-modal")?.classList.contains("open")) renderModelBrowserResults();
+      }
+    }
+
+    /* Big Model Search & Downloader Modal */
+    let browserCategory = "all";
+    let browserUncensored = "all";
+    let browserResults = [];
+    let browserTagsCache = new Map();
+    let browserSearchTimer = null;
+    let browserReqSeq = 0;
+
+    function openModelBrowserModal() {
+      if (currentRole !== "admin") return;
+      document.getElementById("model-browser-modal").classList.add("open");
+      updateSystemProfileTexts();
+      if (browserResults.length === 0) runModelBrowserSearch(true);
+      else renderModelBrowserResults();
+      setTimeout(() => document.getElementById("browser-search-input")?.focus(), 80);
+    }
+    function closeModelBrowserModal() {
+      document.getElementById("model-browser-modal")?.classList.remove("open");
+    }
+    function setBrowserCategory(cat) {
+      browserCategory = cat || "all";
+      document.querySelectorAll("#browser-category-pills .browser-pill").forEach(b => b.classList.toggle("active", b.dataset.cat === browserCategory));
+      const lbl = document.getElementById("browser-subfilter-label");
+      if (lbl) {
+        const key = browserCategory === "coding" ? "browser.subFilterCoding"
+                  : browserCategory === "text" ? "browser.subFilterText"
+                  : browserCategory === "vision" ? "browser.subFilterVision"
+                  : "browser.subFilterAll";
+        lbl.textContent = t(key);
+      }
+      runModelBrowserSearch(true);
+    }
+    function setBrowserUncensored(unc) {
+      browserUncensored = unc || "all";
+      document.querySelectorAll(".browser-subpill").forEach(b => b.classList.toggle("active", b.dataset.unc === browserUncensored));
+      runModelBrowserSearch(true);
+    }
+    function scheduleModelBrowserSearch() {
+      if (browserSearchTimer) clearTimeout(browserSearchTimer);
+      browserSearchTimer = setTimeout(() => runModelBrowserSearch(true), 360);
+    }
+    function clearModelBrowserSearch() {
+      const inp = document.getElementById("browser-search-input");
+      if (inp) inp.value = "";
+      runModelBrowserSearch(true);
+    }
+    async function runModelBrowserSearch(showLoading = true) {
+      if (currentRole !== "admin") return;
+      const mySeq = ++browserReqSeq;
+      const q = (document.getElementById("browser-search-input")?.value || "").trim();
+      const source = document.getElementById("browser-source-select")?.value || "all";
+      const sort = document.getElementById("browser-sort-select")?.value || "popular";
+      const grid = document.getElementById("browser-results-grid");
+      const warnBar = document.getElementById("browser-warn-bar");
+      const statusEl = document.getElementById("browser-status-text");
+      if (showLoading && grid) grid.innerHTML = `<div class="browser-empty" style="grid-column:1/-1;">${escapeHtml(t("browser.searching"))}</div>`;
+      if (statusEl) statusEl.textContent = t("browser.searching");
+      try {
+        const qs = new URLSearchParams({ q, category: browserCategory, uncensored: browserUncensored, source, sort, limit: "40" });
+        const r = await fetch(`/api/models/search?${qs.toString()}`);
+        if (mySeq !== browserReqSeq) return;
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        browserResults = Array.isArray(d.models) ? d.models : [];
+        if (warnBar) {
+          if (Array.isArray(d.warnings) && d.warnings.length > 0) {
+            warnBar.textContent = d.warnings.join(" · ");
+            warnBar.style.display = "block";
+          } else {
+            warnBar.style.display = "none";
+          }
+        }
+        renderModelBrowserResults();
+      } catch (e) {
+        if (mySeq !== browserReqSeq) return;
+        if (grid) grid.innerHTML = `<div class="browser-empty" style="grid-column:1/-1; color:#fca5a5;">${escapeHtml(e.message || t("browser.searchFailed"))}</div>`;
+        if (statusEl) statusEl.textContent = t("browser.searchFailed");
+      }
+    }
+    function renderFitBadge(fit) {
+      if (fit === "fits") return `<span class="b-badge fit-fits">${escapeHtml(t("browser.fitFits"))}</span>`;
+      if (fit === "tight") return `<span class="b-badge fit-tight">${escapeHtml(t("browser.fitTight"))}</span>`;
+      if (fit === "disk_low") return `<span class="b-badge fit-disk_low">${escapeHtml(t("browser.fitDiskLow"))}</span>`;
+      if (fit === "slow") return `<span class="b-badge fit-slow">${escapeHtml(t("browser.fitSlow"))}</span>`;
+      return "";
+    }
+    function getBrowserSlug(key) {
+      return "br_" + key.replace(/[^a-zA-Z0-9]/g, "_");
+    }
+    function renderModelBrowserResults() {
+      const grid = document.getElementById("browser-results-grid");
+      const statusEl = document.getElementById("browser-status-text");
+      if (!grid) return;
+      const fitsOnly = !!document.getElementById("browser-fits-chk")?.checked;
+      const list = fitsOnly ? browserResults.filter(m => m.fitStatus === "fits" || m.fitStatus === "tight") : browserResults;
+      if (statusEl) statusEl.textContent = t("browser.resultCount", { n: list.length });
+      if (list.length === 0) {
+        grid.innerHTML = `<div class="browser-empty" style="grid-column:1/-1;">${escapeHtml(t("browser.noResults"))}</div>`;
+        return;
+      }
+      grid.innerHTML = list.map((m, idx) => {
+        const key = `${m.source}:${m.id}`;
+        const slug = getBrowserSlug(key);
+        const safeUrl = (typeof m.url === "string" && /^https:\/\//i.test(m.url)) ? m.url : "#";
+        const cachedTags = browserTagsCache.get(key) || null;
+        const selectedTag = cachedTags && cachedTags.length > 0 ? cachedTags[0].pullTag : m.pullTag;
+        const pullingTag = activePulls.has(selectedTag) ? selectedTag : (activePulls.has(m.pullTag) ? m.pullTag : "");
+        const prog = pullingTag ? (pullProgressMap.get(pullingTag) || { status: t("models.downloading"), pct: 0 }) : { status: t("models.downloading"), pct: 0 };
+        const installedSet = new Set(getAllowedModels().map(im => im.id.toLowerCase()));
+        const isInst = m.installed || installedSet.has(selectedTag.toLowerCase()) || installedSet.has((selectedTag + ":latest").toLowerCase());
+        const estText = m.estGb > 0 ? `~${m.estGb} GB` : (m.tagCount || "");
+        const badges = [];
+        badges.push(`<span class="b-badge ${m.source === "hf" ? "src-hf" : "src-ollama"}">${m.source === "hf" ? "HF GGUF" : "Ollama"}</span>`);
+        if (m.isCoding) badges.push(`<span class="b-badge cat-coding">${escapeHtml(t("browser.catCoding"))}</span>`);
+        if (m.isVision) badges.push(`<span class="b-badge cat-vision">${escapeHtml(t("browser.catVision"))}</span>`);
+        if (m.isReasoning) badges.push(`<span class="b-badge cat-reason">${escapeHtml(t("browser.badgeReasoning"))}</span>`);
+        if (m.isAbliterated) badges.push(`<span class="b-badge unc">Abliterated</span>`);
+        else if (m.isUncensored) badges.push(`<span class="b-badge unc">${escapeHtml(t("browser.badgeUnfiltered"))}</span>`);
+        badges.push(renderFitBadge(m.fitStatus));
+
+        const tagControl = cachedTags && cachedTags.length > 0
+          ? `<select class="browser-tag-select" id="sel-${slug}" data-card-key="${escapeHtml(key)}">${cachedTags.map(tg => `<option value="${escapeHtml(tg.pullTag)}">${escapeHtml(tg.tag)} · ${escapeHtml(tg.sizeLabel)}${tg.fitStatus === "fits" ? " ✓" : tg.fitStatus === "tight" ? " !" : ""}</option>`).join("")}</select>`
+          : `<button type="button" class="btn-secondary" style="padding:5px 9px; font-size:11px; flex-shrink:0;" data-load-tags-src="${escapeHtml(m.source)}" data-load-tags-id="${escapeHtml(m.id)}" data-load-tags-slug="${slug}">${escapeHtml(t("browser.tagsBtn"))}</button>`;
+
+        const btnLabel = pullingTag ? t("models.installing") : (isInst ? t("models.installedPill") : t("models.install"));
+        const actionBtn = isInst && !pullingTag
+          ? `<span class="model-installed-pill" style="flex-shrink:0;">${escapeHtml(t("models.installedPill"))}</span>`
+          : `<button type="button" class="btn-secondary" style="padding:5px 11px; font-size:11.5px; flex-shrink:0; border-color:rgba(16,185,129,0.45); color:#6ee7b7;" data-br-pull-slug="${slug}" data-br-default="${escapeHtml(m.pullTag)}" data-br-src="${escapeHtml(m.source)}" data-br-id="${escapeHtml(m.id)}" ${pullingTag ? "disabled" : ""}>${escapeHtml(btnLabel)}</button>`;
+
+        return `
+          <div class="browser-card">
+            <div class="browser-card-head">
+              <div class="browser-card-name"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.id)}</a></div>
+            </div>
+            <div class="browser-badges">${badges.join("")}</div>
+            <div class="browser-card-desc">${escapeHtml(m.description || "")}</div>
+            <div class="browser-card-meta">
+              <span>${m.downloadsLabel ? `↓ ${escapeHtml(m.downloadsLabel)}` : ""}${m.updated ? ` · ${escapeHtml(m.updated)}` : ""}</span>
+              <span>${escapeHtml(estText)}</span>
+            </div>
+            <div class="browser-card-actions">${tagControl}${actionBtn}</div>
+            <div class="pull-progress-wrap ${pullingTag ? "active" : ""}" id="pull-wrap-${slug}">
+              <div class="pull-progress-label"><span id="pull-status-${slug}">${escapeHtml(prog.status)}</span><span id="pull-pct-${slug}">${Math.round(prog.pct || 0)}%</span></div>
+              <div class="vram-bar-bg"><div class="vram-bar-fill" id="pull-bar-${slug}" style="width:${Math.round(prog.pct || 0)}%;"></div></div>
+            </div>
+          </div>`;
+      }).join("");
+
+      grid.querySelectorAll("[data-load-tags-id]").forEach(btn => {
+        btn.addEventListener("click", () => loadModelTagsForCard(btn.dataset.loadTagsSrc, btn.dataset.loadTagsId, btn.dataset.loadTagsSlug, btn));
+      });
+      grid.querySelectorAll("[data-br-pull-slug]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const sl = btn.dataset.brSlug || btn.dataset.brPullSlug;
+          const sel = document.getElementById(`sel-${sl}`);
+          let targetTag = sel ? sel.value : btn.dataset.brDefault;
+          // For Hugging Face repos, fetch real quant tags first so we pull an exact valid quant!
+          if (!sel && btn.dataset.brSrc === "hf") {
+            const loaded = await loadModelTagsForCard("hf", btn.dataset.brId, sl, null);
+            if (!loaded || loaded.length === 0) { showToast(t("browser.noQuants"), "warn"); return; }
+            targetTag = loaded[0].pullTag;
+          }
+          pullModel(targetTag, sl, btn, false);
+        });
+      });
+    }
+    async function loadModelTagsForCard(source, modelId, slug, btnEl) {
+      const key = `${source}:${modelId}`;
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "..."; }
+      try {
+        const qs = new URLSearchParams({ source, id: modelId });
+        const r = await fetch(`/api/models/tags?${qs.toString()}`);
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        const tags = Array.isArray(d.tags) ? d.tags : [];
+        // Prefer the best tag that fits the user's VRAM first
+        tags.sort((a, b) => {
+          const score = (x) => x.fitStatus === "fits" ? 0 : (x.fitStatus === "tight" ? 1 : (x.fitStatus === "unknown" ? 2 : 3));
+          return score(a) - score(b);
+        });
+        browserTagsCache.set(key, tags);
+        renderModelBrowserResults();
+        return tags;
+      } catch (e) {
+        showToast(e.message || t("browser.tagsFailed"), "error");
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = t("browser.tagsBtn"); }
+        return null;
       }
     }
 
@@ -4587,7 +5192,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.2");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.3");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -5107,6 +5712,7 @@
         if (document.getElementById("confirm-modal")?.classList.contains("open")) { closeConfirmModal(); return; }
         if (document.getElementById("shutdown-modal")?.classList.contains("open")) { closeShutdownModal(); return; }
         if (document.getElementById("cmd-palette-modal")?.classList.contains("open")) { closeCommandPalette(); return; }
+        if (document.getElementById("model-browser-modal")?.classList.contains("open")) { closeModelBrowserModal(); return; }
         if (document.getElementById("lang-popover")?.classList.contains("open")) { closeLangPopover(); return; }
         if (popOpen) { closeModelPickerPopover(); return; }
         if (document.getElementById("settings-modal")?.classList.contains("open")) { closeSettingsModal(); return; }

@@ -69,6 +69,8 @@ CORE EXECUTION RULES:
 3. WINDOWS POWERSHELL 5.1 RULES:
    - PowerShell 5.1 has NO && or || chaining. Use ';' and check `$LASTEXITCODE.
    - Do NOT assume POSIX commands (head, tail, grep, rm -rf). Use Select-Object, Select-String, Remove-Item -Recurse -Force.
+   - PS 5.1 alias traps: use where.exe (NOT where), curl.exe (NOT curl), and Invoke-WebRequest -UseBasicParsing.
+   - Always use full Windows paths (or `$PSScriptRoot` inside scripts) — run_powershell starts in Working Directory unless session_id is passed.
    - You are already inside PowerShell 5.1 — run cmdlets directly instead of wrapping them in nested powershell -Command "..." (which strips $_).
    - For large apps/reports, write a clean skeleton first, then add sections via patch_file / multi_edit / append_to_file.
 4. VERIFICATION IRON LAW:
@@ -237,7 +239,11 @@ function global:Get-DynamicAgentSystemPromptV2 {
         if (Get-Command $tool.Cmd -ErrorAction SilentlyContinue) { $installed += $tool.Name } else { $missing += $tool.Name }
     }
     $edgePath = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if ($edgePath) { $installed += "Edge Headless (export_pdf)" }
+    $pdfHintLine = ""
+    if ($edgePath) {
+        $installed += "Edge Headless (export_pdf)"
+        $pdfHintLine = "`n- PDF Export: call the export_pdf TOOL (NOT inside PowerShell!) for one-off HTML->PDF. If a .ps1 script itself must generate PDFs, use Edge headless with full paths/`$PSScriptRoot: `$uri = ([uri](Resolve-Path `$htmlPath).Path).AbsoluteUri; Start-Process -FilePath '$edgePath' -ArgumentList '--headless=new','--disable-gpu','--no-pdf-header-footer',('--print-to-pdf=' + `$pdfPath),`$uri -Wait (do NOT try wkhtmltopdf or Python fpdf)."
+    }
 
     $skills = @(Get-AvailableSkillsList -State $State)
     $skillsLine = if ($skills.Count -gt 0) {
@@ -252,7 +258,7 @@ ENVIRONMENT:
 - Hardware: $($sys.cpu) ($($sys.cpuCores) threads), $($sys.ramGb) GB RAM, $($sys.shortLabel)
 - Desktop: $desktopDir
 - Working Directory: $workDir
-- Available Tools: $($installed -join ', ')$missingLine$skillsLine
+- Available Tools: $($installed -join ', ')$missingLine$pdfHintLine$skillsLine
 "@
 
     $modeNorm = ($AgentMode -replace '\s+', '').ToLowerInvariant()
@@ -271,7 +277,7 @@ ENVIRONMENT:
     }
 
     $formatNote = if (-not $UseNativeTools) {
-        "`nFALLBACK FORMAT: Output ONLY <agent_tool>{`"action`": `"name`", ...}</agent_tool> with double-escaped \\\\ paths."
+        "`nFALLBACK FORMAT: Output ONLY <agent_tool>{`"action`": `"name`", ...}</agent_tool> with double-escaped \\\\ paths. Actions: list_dir(path), glob_files(path,pattern), grep_search(path,pattern), read_file(path,start_line,end_line), write_file(path,content), patch_file(path,target,replacement), multi_edit(path,edits), move_file(source,destination), delete_file(path), run_powershell(command,timeout_sec), export_pdf(html_path,pdf_path), update_plan(steps), web_search(query), fetch_webpage(url)."
     } else { "" }
 
     return "$($global:StrictAgentPromptV2)`n`n$envBlock`n`n$stateBlock$budgetNote$formatNote"
@@ -1101,7 +1107,6 @@ function global:Invoke-AgentToolV2 {
             $p = [string]$Payload.path
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for read_file." } }
             $res = Invoke-AgentTool -State $State -Payload $Payload -IsLocal $IsLocal -RemoteIp $RemoteIp -IsSessionAuthenticated $true
-            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok ([bool]$res.ok)
         }
         elseif ($action -eq "write_file") {
             $p = [string]$Payload.path
@@ -1608,6 +1613,7 @@ function global:Invoke-ExecuteServerAgentLoop {
     $editedCleanFiles = @{}
     $dirtyExecFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $verifyNudged = $false
+    $forceTextToolsOnce = $false
     $allowInSession = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
     try {
@@ -1633,6 +1639,10 @@ function global:Invoke-ExecuteServerAgentLoop {
                     $stepToolsOk = [bool]$vm.supportsTools
                     $stepThinkOk = [bool]$vm.supportsThink
                 }
+            }
+            if ($forceTextToolsOnce) {
+                $stepToolsOk = $false
+                $forceTextToolsOnce = $false
             }
 
             # Build per-step dynamic system prompt + boundary-aligned compaction
@@ -1680,6 +1690,8 @@ function global:Invoke-ExecuteServerAgentLoop {
             $evalCount = 0; $evalDur = 0
             $thinkChunks = 0; $textChunks = 0; $brokeThinkLoop = $false; $brokeTextLoop = $false
             $httpReq = $null; $resp = $null; $rdr = $null
+            $toolParseRecover = $false
+            $toolParseErrMsg = ""
             $stepAttempts = 0; $stepCtxCur = $modelCtxLimit; $stepToolsCur = $stepToolsOk; $stepDoneHttp = $false
             while (-not $stepDoneHttp) {
                 $stepAttempts++
@@ -1769,6 +1781,14 @@ function global:Invoke-ExecuteServerAgentLoop {
                             return
                         }
                         $ei = Get-WebExceptionDetails -Exception $_.Exception
+                        # Self-heal mid-stream Ollama tool-call JSON parse errors (e.g. gpt-oss / qwen3 malformed quote) instead of killing the run!
+                        if ($ei.Message -match 'error parsing tool call|invalid character .* after object key|invalid character .* in string|unexpected end of JSON|cannot unmarshal .* tool') {
+                            $toolParseRecover = $true
+                            $toolParseErrMsg = $ei.Message
+                            $stepDoneHttp = $true
+                            Start-Sleep -Milliseconds 450
+                            break
+                        }
                         # Self-heal transient Ollama HTTP 500/502/503 (slot unwind / VRAM OOM / parser crash) before emitting chunks
                         if ((-not $gotAnyChunk) -and $stepAttempts -le 2 -and ($ei.StatusCode -in @(500, 502, 503) -or $ei.Message -match '500|503|runner|terminated|busy')) {
                             $waitMs = if ($stepAttempts -eq 1) { 1500 } else { 2500 }
@@ -1794,6 +1814,19 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $Run.Status = "cancelled"
                 Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled by user." }
                 return
+            }
+
+            if ($toolParseRecover) {
+                $validationRetries++
+                $forceTextToolsOnce = $true
+                Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Malformed tool call JSON from model — falling back to tolerant tool mode ($validationRetries/3)..." }
+                if ($validationRetries -ge 3) {
+                    $Run.FinalContent = "$($partialText.ToString().Trim())`n`n*(Stopped: model repeatedly emitted invalid tool call JSON — $toolParseErrMsg)*".Trim()
+                    $Run.Status = "done"
+                    break
+                }
+                [void]$messages.Add(@{ role = "user"; content = "[Ollama tool parser rejected your tool call JSON: $toolParseErrMsg. Retry now using <agent_tool>{`"action`":`"...`",...}</agent_tool> with properly escaped quotes/backslashes (or split large writes into smaller pieces).]" })
+                continue
             }
 
             if ($brokeThinkLoop) {

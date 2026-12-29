@@ -22,6 +22,7 @@ if (-not (Test-Path $chatsDir)) {
 }
 
 $updateConfigFile = Join-Path $dataDir "update_config.json"
+$settingsFile = Join-Path $dataDir "settings.json"
 $updatesDir = Join-Path $dataDir "updates"
 $blobsDir = Join-Path $dataDir "blobs"
 $snapshotsDir = Join-Path $dataDir "agent_snapshots"
@@ -259,6 +260,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ChatsDir = $chatsDir
     SessionsFile = $sessionsFile
     UpdateConfigFile = $updateConfigFile
+    SettingsFile = $settingsFile
     UpdatesDir = $updatesDir
     UpdaterScriptPath = $updaterScriptPath
     UpdateRepo = "DaniSaFernandes/onyx"
@@ -269,7 +271,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.5.2"
+    AppVersion = "1.5.3"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -285,6 +287,8 @@ $SharedState = [hashtable]::Synchronized(@{
     LoadOutcomeLock = [object]::new()
     AssetCacheLock = [object]::new()
     UpdateLock = [object]::new()
+    SettingsLock = [object]::new()
+    SearchCacheLock = [object]::new()
     AgentRunsLock = [object]::new()
     SnapshotsLock = [object]::new()
     ShellSessionLock = [object]::new()
@@ -296,6 +300,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ActiveStreams = @{}
     CancelTombstones = @{}
     ModelShowCache = @{}
+    ModelSearchCache = @{}
     ModelLoadOutcomes = @{}
     AssetCache = @{}
     AgentRuns = @{}
