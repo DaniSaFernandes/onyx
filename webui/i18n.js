@@ -252,6 +252,14 @@
       "update.errorPrefix": "Update error: {msg}",
       "update.noPackage": "No installable Windows package found for this release.",
       "update.skippedToast": "Skipped Onyx v{v}",
+      "composer.agentPlan": "Plan",
+      "chat.plan": "Plan",
+      "chat.planTitle": "Agent Plan",
+      "chat.allowSession": "Allow in session",
+      "chat.undo": "Undo",
+      "chat.undone": "Undone",
+      "chat.undoFailed": "Undo failed: {msg}",
+      "chat.resumingRun": "Resuming active agent task...",
       "chat.turbo": "Turbo",
       "chat.agent": "Agent",
       "chat.ok": "OK",
@@ -566,6 +574,14 @@
       "update.errorPrefix": "Erro de atualização: {msg}",
       "update.noPackage": "Sem pacote Windows instalável nesta release.",
       "update.skippedToast": "Versão Onyx v{v} ignorada",
+      "composer.agentPlan": "Plano",
+      "chat.plan": "Plano",
+      "chat.planTitle": "Plano do Agente",
+      "chat.allowSession": "Permitir nesta sessão",
+      "chat.undo": "Desfazer",
+      "chat.undone": "Desfeito",
+      "chat.undoFailed": "Falha ao desfazer: {msg}",
+      "chat.resumingRun": "A retomar tarefa ativa do agente...",
       "chat.turbo": "Turbo",
       "chat.agent": "Agente",
       "chat.ok": "OK",
@@ -875,6 +891,14 @@
       "update.autoUpdatingToast": "Atualizando automaticamente o Onyx para v{v}...",
       "update.rolledBack": "A atualização falhou e foi revertida com segurança.",
       "update.skippedToast": "Versão Onyx v{v} ignorada",
+      "composer.agentPlan": "Plano",
+      "chat.plan": "Plano",
+      "chat.planTitle": "Plano do Agente",
+      "chat.allowSession": "Permitir nesta sessão",
+      "chat.undo": "Desfazer",
+      "chat.undone": "Desfeito",
+      "chat.undoFailed": "Falha ao desfazer: {msg}",
+      "chat.resumingRun": "Retomando tarefa ativa do agente...",
       "chat.turbo": "Turbo",
       "chat.agent": "Agente",
       "chat.ok": "OK",
@@ -1116,6 +1140,10 @@
       "update.downloading": "Descargando y verificando...",
       "update.restarting": "Reiniciando Onyx en v{v}...",
       "update.updatedToast": "Onyx actualizado a v{v}",
+      "composer.agentPlan": "Plan",
+      "chat.allowSession": "Permitir en sesión",
+      "chat.undo": "Deshacer",
+      "chat.undone": "Deshecho",
       "chat.agent": "Agente",
       "tier.ultra": "Ultra (24 GB+)",
       "tier.high": "Alto (14–22 GB)",
@@ -1262,6 +1290,10 @@
       "update.downloading": "Téléchargement et vérification...",
       "update.restarting": "Redémarrage vers v{v}...",
       "update.updatedToast": "Onyx mis à jour vers v{v}",
+      "composer.agentPlan": "Plan",
+      "chat.allowSession": "Autoriser (session)",
+      "chat.undo": "Annuler",
+      "chat.undone": "Annulé",
       "tier.ultra": "Ultra (24 Go+)",
       "tier.high": "Élevé (14–22 Go)",
       "tier.mid": "Moyen (8–12 Go)",
@@ -1393,6 +1425,10 @@
       "update.downloading": "Wird heruntergeladen & geprüft...",
       "update.restarting": "Neustart auf v{v}...",
       "update.updatedToast": "Onyx auf v{v} aktualisiert",
+      "composer.agentPlan": "Plan",
+      "chat.allowSession": "In Sitzung erlauben",
+      "chat.undo": "Rückgängig",
+      "chat.undone": "Wiederhergestellt",
       "tier.ultra": "Ultra (24 GB+)",
       "tier.high": "Hoch (14–22 GB)",
       "tier.mid": "Mittelklasse (8–12 GB)",
@@ -1478,7 +1514,9 @@
       "update.autoUpdate": "Aggiornamento automatico",
       "update.checkOnStartup": "Controlla all'avvio",
       "update.details": "Dettagli",
-      "update.skip": "Salta"
+      "update.skip": "Salta",
+      "composer.agentPlan": "Piano",
+      "chat.undo": "Annulla"
     },
 
     "nl": {
@@ -1551,7 +1589,9 @@
       "update.autoUpdate": "Automatisch bijwerken",
       "update.checkOnStartup": "Controleren bij opstarten",
       "update.details": "Details",
-      "update.skip": "Overslaan"
+      "update.skip": "Overslaan",
+      "composer.agentPlan": "Plan",
+      "chat.undo": "Ongedaan"
     },
 
     "zh-CN": {
@@ -1654,7 +1694,11 @@
       "update.autoUpdate": "自动更新",
       "update.checkOnStartup": "启动时检查更新",
       "update.details": "详情",
-      "update.skip": "跳过"
+      "update.skip": "跳过",
+      "composer.agentPlan": "计划",
+      "chat.allowSession": "本会话允许",
+      "chat.undo": "撤销",
+      "chat.undone": "已撤销"
     },
 
     "ja": {
@@ -1757,7 +1801,11 @@
       "update.autoUpdate": "自動更新を有効にする",
       "update.checkOnStartup": "起動時に確認",
       "update.details": "詳細",
-      "update.skip": "スキップ"
+      "update.skip": "スキップ",
+      "composer.agentPlan": "計画",
+      "chat.allowSession": "このセッションで許可",
+      "chat.undo": "元に戻す",
+      "chat.undone": "元に戻しました"
     }
   };
 

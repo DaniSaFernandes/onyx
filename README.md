@@ -50,9 +50,11 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
   - Random 6-digit **Admin PIN** generated on first launch (viewable locally inside **Settings → Remote & Guest**).
   - Optional **Guest PIN** mode: strictly chat-only (`403` enforced server-side on PC Agent, chats, audit log, model install/delete, VRAM unload, and shutdown), with toggles for uncensored models and web search.
   - Fail-closed CSRF `Origin` checks, constant-time SHA-256 PIN checks, persistent SHA-256-hashed sessions (`data/sessions.json`), brute-force lockout, rolling-bucket rate limits (`429`), security headers (`Referrer-Policy`, `Permissions-Policy`, conditional `HSTS` over HTTPS), `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) cookies, and an **Admin Recent Activity** audit viewer with secret redaction & 2 MB rotation.
-- **Optional PC Agent Mode** *(off by default — Admin/local only)*
-  - Switch between `Chat`, `Confirm` (approve each action), and `Turbo` (autonomous).
-  - Supports `list_dir`, `read_file`, `write_file`, `patch_file`, `append_to_file`, `run_powershell`, `export_pdf` (headless Edge/Chrome), `web_search`, `fetch_webpage`, `open_path`, and `screenshot`.
+- **Optional PC Agent Mode v2** *(off by default — Admin/local only)*
+  - Switch between `Chat`, `Plan` (strict read-only investigation + PowerShell AST safety guard), `Confirm` (read-only tools auto-run; mutating calls ask **Run** / **Allow in session** / **Cancel**), and `Turbo` (autonomous).
+  - **18 native tools**: `list_dir`, `glob_files`, `grep_search`, `read_file`, `write_file`, `patch_file` (4-tier + relative-indent matching), `multi_edit` (atomic), `append_to_file`, `move_file`, `delete_file`, `run_powershell` (persistent `session_id` + UTF-8 defaults + process-tree timeout kill), `update_plan` (live checklist UI), `load_skill` (on-demand Markdown skills in `webui/skills/`), `export_pdf`, `web_search`, `fetch_webpage`, `open_path`, and `screenshot` (SHA-256 blob offload).
+  - **Automatic snapshots & 1-click Undo** before every mutating edit/move/delete, plus **automatic syntax validation** after editing `.ps1`, `.json`, `.js`, and `.py` files.
+  - **Doom-loop & reliability harness**: SHA-256 interaction hashing catches `A → B → A → B` oscillations, rejects truncated `done_reason === "length"` tool calls, pairs `tool_call_id`s, nudges plain-text tool calls once, enforces `<turn-budget>` awareness, compacts on assistant boundaries with folded code signatures, and runs **server-side** (`POST /api/agent/run`) so tasks survive phone lock or page reload.
   - Dynamically reports your real OS, hardware, and installed CLI tools (`python`, `node`, `git`, `winget`, `ollama`, `tailscale`) to the model.
   - Full SSRF protection on `fetch_webpage` (blocks loopback, private, link-local, metadata IPs, and unsafe redirects), process-tree kill on `run_powershell` timeout (`taskkill /T /F`), PS 5.1 UTF-8 output defaults, and temp-file spill for large command output (`> 7,000` chars).
 - **Built-In Auto-Updater (GitHub Releases)**
@@ -121,7 +123,9 @@ onyx/
 ├── install-autostart.ps1    # Optional Windows Startup VBS installer
 ├── webui/
 │   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert
-│   ├── server-lib.ps1       # Hardware detection, RBAC, updater, model pull proxy, agent tools, chat storage
+│   ├── server-lib.ps1       # Hardware detection, RBAC, updater, model pull proxy, chat storage
+│   ├── agent-engine.ps1     # Agent Engine v2 (18 tools, fuzzy patch, undo, Plan mode, durable runner)
+│   ├── skills/              # On-demand Markdown workflow skills loaded via load_skill
 │   ├── updater.ps1          # Detached SHA-256-verified self-updater with backup & auto-rollback
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA
 │   ├── i18n.js              # Multi-language UI dictionary & PC locale resolver (10 languages, English first)

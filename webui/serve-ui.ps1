@@ -20,9 +20,14 @@ if (-not (Test-Path $chatsDir)) {
 
 $updateConfigFile = Join-Path $dataDir "update_config.json"
 $updatesDir = Join-Path $dataDir "updates"
+$blobsDir = Join-Path $dataDir "blobs"
+$snapshotsDir = Join-Path $dataDir "agent_snapshots"
+$shellSessionsDir = Join-Path $dataDir "shell_sessions"
+$skillsDir = Join-Path $baseDir "skills"
+$agentEnginePath = Join-Path $baseDir "agent-engine.ps1"
 $updaterScriptPath = Join-Path $baseDir "updater.ps1"
-if (-not (Test-Path $updatesDir)) {
-    New-Item -ItemType Directory -Path $updatesDir -Force | Out-Null
+foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir)) {
+    if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
 # Startup sweep for stale Onyx-owned temp artifacts (PDF profiles >10m, command output captures >24h)
@@ -40,6 +45,11 @@ try {
     }
     Get-ChildItem -Path $updatesDir -ErrorAction SilentlyContinue | ForEach-Object {
         if (($nowUtc - $_.LastWriteTimeUtc).TotalHours -gt 24) {
+            Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -Path $snapshotsDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+        if (($nowUtc - $_.LastWriteTimeUtc).TotalDays -gt 7) {
             Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
@@ -205,6 +215,11 @@ $SharedState = [hashtable]::Synchronized(@{
     VendorDir = $vendorDir
     IconsDir = $iconsDir
     LibPath = $libPath
+    AgentEnginePath = $agentEnginePath
+    SkillsDir = $skillsDir
+    BlobsDir = $blobsDir
+    SnapshotsDir = $snapshotsDir
+    ShellSessionsDir = $shellSessionsDir
     ChatsFile = $chatsFile
     ChatsDir = $chatsDir
     SessionsFile = $sessionsFile
@@ -219,7 +234,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.3.0"
+    AppVersion = "1.4.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -235,6 +250,8 @@ $SharedState = [hashtable]::Synchronized(@{
     LoadOutcomeLock = [object]::new()
     AssetCacheLock = [object]::new()
     UpdateLock = [object]::new()
+    AgentRunsLock = [object]::new()
+    SnapshotsLock = [object]::new()
 
     Sessions = @{}
     AuthFailures = @{}
@@ -244,6 +261,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ModelShowCache = @{}
     ModelLoadOutcomes = @{}
     AssetCache = @{}
+    AgentRuns = @{}
     UpdateCache = $null
     LastUpdateCheck = [DateTime]::MinValue
     UpdateState = "idle"
@@ -300,6 +318,9 @@ $workerScript = [scriptblock]::Create({
             Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
             Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
             . $State.LibPath
+            if ($State.AgentEnginePath -and (Test-Path $State.AgentEnginePath)) {
+                . $State.AgentEnginePath
+            }
             $global:_workerLoaded = $true
         }
         Invoke-HandleClientConnection -State $State -Client $Client -UseTls $UseTls

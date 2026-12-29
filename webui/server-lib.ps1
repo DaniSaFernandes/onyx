@@ -3799,6 +3799,126 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($repaired)) -IsHttps $isHttpsOrigin
             }
         }
+        elseif ($path -eq "/api/skills") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $skills = @(Get-AvailableSkillsList -State $State | ForEach-Object { @{ name = $_.name; title = $_.title } })
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; skills = $skills } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -match '^/api/blobs/([a-f0-9]{64}\.(?:jpg|jpeg|png|webp))$') {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $blobFile = Join-Path $State.BlobsDir $Matches[1]
+                if (Test-Path -LiteralPath $blobFile -PathType Leaf) {
+                    $mime = if ($Matches[1].EndsWith(".png")) { "image/png" } elseif ($Matches[1].EndsWith(".webp")) { "image/webp" } else { "image/jpeg" }
+                    Send-HttpResponse -Stream $stream -ContentType $mime -BodyBytes ([System.IO.File]::ReadAllBytes($blobFile)) -CacheControl "private, max-age=86400" -IsHttps $isHttpsOrigin
+                } else {
+                    Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Blob not found."}')) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/agent/snapshots") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $cid = if ($queryStr -match "chatId=([^&]+)") { [uri]::UnescapeDataString($Matches[1]) } else { "default" }
+                $snaps = @(Get-AgentSnapshots -State $State -ChatId $cid -Limit 40)
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; snapshots = $snaps } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/agent/undo") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $up = $null; try { $up = $bodyStr | ConvertFrom-Json } catch {}
+                $sid = if ($up -and $up.snapshotId) { ([string]$up.snapshotId).Trim() } else { "" }
+                $cid = if ($up -and $up.chatId) { ([string]$up.chatId).Trim() } else { "default" }
+                $ur = Restore-AgentSnapshot -State $State -ChatId $cid -SnapshotId $sid
+                $ucode = if ($ur.ok) { 200 } else { 400 }
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "AGENT_UNDO" -Target "$sid ($($ur.path))" -Ok ([bool]$ur.ok)
+                Send-HttpResponse -Stream $stream -StatusCode $ucode -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($ur | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/agent/run/cancel") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $cp = $null; try { $cp = $bodyStr | ConvertFrom-Json } catch {}
+                $rid = if ($cp -and $cp.runId) { ([string]$cp.runId).Trim() } else { "" }
+                $found = $false; $activeReqId = ""
+                [System.Threading.Monitor]::Enter($State.AgentRunsLock)
+                try {
+                    if ($rid -and $State.AgentRuns.ContainsKey($rid)) {
+                        $rn = $State.AgentRuns[$rid]
+                        $rn.CancelRequested = $true
+                        $activeReqId = [string]$rn.ActiveRequestId
+                        $found = $true
+                    }
+                } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+                if ($activeReqId) { [void](Request-CancelChatStream -State $State -RequestId $activeReqId) }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; found = $found } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/agent/run/confirm") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $cp = $null; try { $cp = $bodyStr | ConvertFrom-Json } catch {}
+                $rid = if ($cp -and $cp.runId) { ([string]$cp.runId).Trim() } else { "" }
+                $dec = if ($cp -and $cp.decision) { ([string]$cp.decision).Trim().ToLowerInvariant() } else { "cancel" }
+                if ($dec -notin @("run","allow_session","cancel")) { $dec = "cancel" }
+                $okFound = $false
+                [System.Threading.Monitor]::Enter($State.AgentRunsLock)
+                try {
+                    if ($rid -and $State.AgentRuns.ContainsKey($rid)) {
+                        $State.AgentRuns[$rid].ConfirmDecision = $dec
+                        $okFound = $true
+                    }
+                } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+                $cCode = if ($okFound) { 200 } else { 404 }
+                Send-HttpResponse -Stream $stream -StatusCode $cCode -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $okFound; decision = $dec } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/agent/run") {
+            if (-not $isAdmin) {
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "GUEST_BLOCKED_AGENT_RUN" -Target "403 Forbidden" -Ok $false
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Guest mode cannot run PC Agent."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $rid = if ($queryStr -match "id=([^&]+)") { [uri]::UnescapeDataString($Matches[1]) } else { "" }
+                $since = if ($queryStr -match "since=(\d+)") { [int]$Matches[1] } else { 0 }
+                $snap = if ($rid) { Get-ServerAgentRunSnapshot -State $State -RunId $rid -Since $since } else { $null }
+                if ($snap) {
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $snap))) -IsHttps $isHttpsOrigin
+                } else {
+                    Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Agent run not found."}')) -IsHttps $isHttpsOrigin
+                }
+            } elseif ($method -eq "POST") {
+                $rl = Test-RateLimit -State $State -BucketName "chat" -Key $rateLimitIp -Limit 30 -WindowSec 60
+                if ($rl -gt 0) {
+                    Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; error = "Too many requests. Retry in ${rl}s." } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                } else {
+                    $ap = $null; try { $ap = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                    if (-not $ap -or -not $ap.model -or -not $ap.messages) {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Missing model or messages."}')) -IsHttps $isHttpsOrigin
+                    } else {
+                        $rn = Start-ServerAgentRun -State $State -Payload $ap -IsLocal $isLocal -RemoteIp $rateLimitIp
+                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "AGENT_RUN_START" -Target "$($rn.Id) ($($rn.AgentMode) | $($rn.Model))" -Ok $true
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; runId = $rn.Id; status = "running" } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    }
+                }
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
         elseif ($path -eq "/api/agent") {
             if ($method -ne "POST") {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
@@ -3815,8 +3935,14 @@ function global:Invoke-HandleClientConnection {
                         $Client.Close(); return
                     }
                 }
-                $result = Invoke-AgentTool -State $State -Payload $payload -IsLocal $isLocal -RemoteIp $rateLimitIp -IsSessionAuthenticated $isAuthorized
-                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($result | ConvertTo-Json -Depth 6 -Compress))) -IsHttps $isHttpsOrigin
+                $aMode = if ($payload.agentMode) { [string]$payload.agentMode } else { "confirm" }
+                $cId = if ($payload.chatId) { [string]$payload.chatId } else { "default" }
+                $result = if (Get-Command Invoke-AgentToolV2 -ErrorAction SilentlyContinue) {
+                    Invoke-AgentToolV2 -State $State -Payload $payload -IsLocal $isLocal -RemoteIp $rateLimitIp -IsSessionAuthenticated $isAuthorized -AgentMode $aMode -ChatId $cId
+                } else {
+                    Invoke-AgentTool -State $State -Payload $payload -IsLocal $isLocal -RemoteIp $rateLimitIp -IsSessionAuthenticated $isAuthorized
+                }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $result))) -IsHttps $isHttpsOrigin
             }
         }
         elseif ($path -eq "/api/chat-cancel") {
