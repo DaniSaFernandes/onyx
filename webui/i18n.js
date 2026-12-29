@@ -307,6 +307,8 @@
       "browser.badgeReasoning": "Reasoning",
       "browser.badgeUnfiltered": "Unfiltered",
       "browser.hfNote": "HF GGUF models pull directly via Ollama (hf.co/owner/repo:quant).",
+      "browser.usableLabel": "usable",
+      "system.freeWord": "free",
       "chat.turbo": "Turbo",
       "chat.agent": "Agent",
       "chat.ok": "OK",
@@ -676,6 +678,8 @@
       "browser.badgeReasoning": "Raciocínio",
       "browser.badgeUnfiltered": "Sem filtro",
       "browser.hfNote": "Modelos HF GGUF são descarregados diretamente via Ollama (hf.co/owner/repo:quant).",
+      "browser.usableLabel": "úteis",
+      "system.freeWord": "livres",
       "chat.turbo": "Turbo",
       "chat.agent": "Agente",
       "chat.ok": "OK",
@@ -1045,6 +1049,8 @@
       "browser.badgeReasoning": "Raciocínio",
       "browser.badgeUnfiltered": "Sem filtro",
       "browser.hfNote": "Modelos HF GGUF são descarregados diretamente via Ollama (hf.co/owner/repo:quant).",
+      "browser.usableLabel": "úteis",
+      "system.freeWord": "livres",
       "chat.turbo": "Turbo",
       "chat.agent": "Agente",
       "chat.ok": "OK",
@@ -1346,6 +1352,8 @@
       "browser.badgeReasoning": "Razonamiento",
       "browser.badgeUnfiltered": "Sin filtro",
       "browser.hfNote": "Los modelos HF GGUF se descargan vía Ollama (hf.co/owner/repo:quant).",
+      "browser.usableLabel": "útiles",
+      "system.freeWord": "libres",
       "chat.agent": "Agente",
       "tier.ultra": "Ultra (24 GB+)",
       "tier.high": "Alto (14–22 GB)",
@@ -1553,6 +1561,8 @@
       "browser.badgeReasoning": "Raisonnement",
       "browser.badgeUnfiltered": "Sans filtre",
       "browser.hfNote": "Les modèles HF GGUF se téléchargent via Ollama (hf.co/owner/repo:quant).",
+      "browser.usableLabel": "utiles",
+      "system.freeWord": "libres",
       "tier.ultra": "Ultra (24 Go+)",
       "tier.high": "Élevé (14–22 Go)",
       "tier.mid": "Moyen (8–12 Go)",
@@ -1745,6 +1755,8 @@
       "browser.badgeReasoning": "Denken",
       "browser.badgeUnfiltered": "Ungefiltert",
       "browser.hfNote": "HF-GGUF-Modelle werden direkt über Ollama geladen (hf.co/owner/repo:quant).",
+      "browser.usableLabel": "nutzbar",
+      "system.freeWord": "frei",
       "tier.ultra": "Ultra (24 GB+)",
       "tier.high": "Hoch (14–22 GB)",
       "tier.mid": "Mittelklasse (8–12 GB)",
@@ -1895,6 +1907,8 @@
       "browser.badgeReasoning": "Ragionamento",
       "browser.badgeUnfiltered": "Senza filtro",
       "browser.hfNote": "I modelli HF GGUF vengono scaricati via Ollama (hf.co/owner/repo:quant)."
+      ,"browser.usableLabel": "utili",
+      "system.freeWord": "liberi"
     },
 
     "nl": {
@@ -2032,6 +2046,8 @@
       "browser.badgeReasoning": "Redeneren",
       "browser.badgeUnfiltered": "Ongefilterd",
       "browser.hfNote": "HF GGUF-modellen worden direct via Ollama gedownload (hf.co/owner/repo:quant)."
+      ,"browser.usableLabel": "bruikbaar",
+      "system.freeWord": "vrij"
     },
 
     "zh-CN": {
@@ -2199,6 +2215,8 @@
       "browser.badgeReasoning": "推理",
       "browser.badgeUnfiltered": "无过滤",
       "browser.hfNote": "HF GGUF 模型通过 Ollama 直接拉取 (hf.co/owner/repo:quant)。"
+      ,"browser.usableLabel": "可用",
+      "system.freeWord": "可用"
     },
 
     "ja": {
@@ -2366,6 +2384,8 @@
       "browser.badgeReasoning": "推論",
       "browser.badgeUnfiltered": "無検閲",
       "browser.hfNote": "HF GGUFモデルはOllama経由で直接取得されます (hf.co/owner/repo:quant)。"
+      ,"browser.usableLabel": "利用可能",
+      "system.freeWord": "空き"
     }
   };
 

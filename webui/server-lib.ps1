@@ -3001,8 +3001,9 @@ function global:Get-QueryParamValue {
 
 function global:ConvertTo-CompactDownloads {
     param([int64]$Count)
-    if ($Count -ge 1000000) { return ("{0:0.#}M" -f ($Count / 1000000.0)) }
-    if ($Count -ge 1000) { return ("{0:0.#}K" -f ($Count / 1000.0)) }
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    if ($Count -ge 1000000) { return [string]::Format($inv, "{0:0.#}M", ($Count / 1000000.0)) }
+    if ($Count -ge 1000) { return [string]::Format($inv, "{0:0.#}K", ($Count / 1000.0)) }
     return "$Count"
 }
 
@@ -3020,23 +3021,47 @@ function global:ConvertFrom-CompactDownloads {
     return [int64]0
 }
 
-function global:Get-EstimatedModelGb {
-    param([string]$Id, [string]$ParamHint = "")
-    $probe = "$Id $ParamHint".ToLowerInvariant()
-    # Check active params for MoE like 30b-a3b (total params still live in VRAM/RAM)
-    if ($probe -match '(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z0-9])') {
-        $b = 0.0
-        if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$b) -and $b -gt 0 -and $b -le 1000) {
-            return [Math]::Round(($b * 0.62 + 0.5), 1)
+function global:Get-EstimatedModelSizeRange {
+    param([string]$Id, [string[]]$Sizes = @())
+    $inv = [System.Globalization.CultureInfo]::InvariantCulture
+    $gbList = New-Object System.Collections.Generic.List[double]
+    $labelPairs = New-Object System.Collections.Generic.List[object]
+
+    $tokens = if ($Sizes -and $Sizes.Count -gt 0) { $Sizes } else { @($Id) }
+    foreach ($tk in $tokens) {
+        $probe = ([string]$tk).ToLowerInvariant()
+        foreach ($m in [regex]::Matches($probe, '(?<!\d)(\d+(?:\.\d+)?)\s*b(?![a-z0-9])')) {
+            $b = 0.0
+            if ([double]::TryParse($m.Groups[1].Value, [System.Globalization.NumberStyles]::Any, $inv, [ref]$b) -and $b -gt 0 -and $b -le 1000) {
+                $gb = [Math]::Round(($b * 0.62 + 0.5), 1)
+                $gbList.Add($gb)
+                $labelPairs.Add(@{ val = $b; label = "$($m.Groups[1].Value)b"; gb = $gb })
+            }
+        }
+        if ($gbList.Count -eq 0) {
+            foreach ($m in [regex]::Matches($probe, '(?<!\d)(\d+(?:\.\d+)?)\s*m(?![a-z0-9])')) {
+                $mb = 0.0
+                if ([double]::TryParse($m.Groups[1].Value, [System.Globalization.NumberStyles]::Any, $inv, [ref]$mb) -and $mb -gt 0 -and $mb -lt 2000) {
+                    $gb = [Math]::Max(0.2, [Math]::Round(($mb * 0.0012), 1))
+                    $gbList.Add($gb)
+                    $labelPairs.Add(@{ val = ($mb / 1000.0); label = "$($m.Groups[1].Value)m"; gb = $gb })
+                }
+            }
         }
     }
-    if ($probe -match '(?<!\d)(\d+(?:\.\d+)?)\s*m(?![a-z0-9])') {
-        $mb = 0.0
-        if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$mb) -and $mb -gt 0 -and $mb -lt 2000) {
-            return [Math]::Max(0.2, [Math]::Round(($mb * 0.0012), 1))
-        }
+
+    if ($gbList.Count -eq 0) {
+        return @{ minGb = 0.0; maxGb = 0.0; label = "" }
     }
-    return 0.0
+    $sortedPairs = @($labelPairs | Sort-Object { $_.val })
+    $minP = $sortedPairs[0]
+    $maxP = $sortedPairs[$sortedPairs.Count - 1]
+    $lbl = if ($minP.gb -ne $maxP.gb -and $Sizes -and $Sizes.Count -gt 1) {
+        "$($minP.label)–$($maxP.label) · ~$([string]::Format($inv, '{0:0.#}', $minP.gb))–$([string]::Format($inv, '{0:0.#}', $maxP.gb)) GB"
+    } else {
+        "~$([string]::Format($inv, '{0:0.#}', $minP.gb)) GB"
+    }
+    return @{ minGb = [double]$minP.gb; maxGb = [double]$maxP.gb; label = $lbl }
 }
 
 function global:Get-CatalogFitStatus {
@@ -3056,13 +3081,15 @@ function global:Get-CatalogFitStatus {
 
 function global:Get-CatalogClassification {
     param([string]$Id, [string]$Description, [string[]]$ExtraTags = @())
-    $blob = ("$Id $Description " + ($ExtraTags -join " ")).ToLowerInvariant()
-    $isAbliterated = ($blob -match 'abliterat|lorablat|heretic')
-    $isUncensored = $isAbliterated -or ($blob -match 'uncensor|unfilter|dolphin|wizard-vicuna|josiefied|no-refusal|refusal-free|evil|unleashed|redteam')
-    $isCoding = ($blob -match 'coder|coding|code|starcoder|devstral|codellama|sqlcoder|opencoder|deepcoder|magicoder|composer|swe-|programming')
-    $isVision = ($blob -match 'vision|\bvl\b|llava|pixtral|moondream|gemma-?3|gemma-?4|qwen3\.5|qwen2\.5-vl|minicpm-v|image-text')
-    $isReasoning = ($blob -match 'thinking|reason|\br1\b|\bqwq\b|magistral|distill')
-    $isEmbedding = ($blob -match 'embed|bge-|nomic-embed|rerank|whisper|\btts\b|flux|sdxl')
+    $idTagsBlob = ("$Id " + ($ExtraTags -join " ")).ToLowerInvariant()
+    $fullBlob = ("$Id $Description " + ($ExtraTags -join " ")).ToLowerInvariant()
+    $isAbliterated = ($fullBlob -match 'abliterat|lorablat|heretic')
+    $isUncensored = $isAbliterated -or ($fullBlob -match 'uncensor|unfilter|dolphin|wizard-vicuna|josiefied|no-refusal|refusal-free|\bevil\b|unleashed|redteam')
+    $isCoding = ($idTagsBlob -match 'coder|coding|\bcode\b|starcoder|devstral|codellama|sqlcoder|opencoder|deepcoder|magicoder|composer|swe-|programming') -or ($fullBlob -match '\b(code generation|code completion|coding tasks|coding model|agentic and coding)\b')
+    # Check Vision & Reasoning strictly against model ID + official tags/capabilities (avoids false hits on prose like "code reasoning" or "mathematical reasoning"!)
+    $isVision = ($idTagsBlob -match 'vision|\bvl\b|llava|pixtral|moondream|gemma-?3|gemma-?4|qwen3\.5|qwen2\.5-vl|minicpm-v|image-text')
+    $isReasoning = ($idTagsBlob -match 'thinking|reasoner|reasoning|\br1\b|\bqwq\b|magistral|distill')
+    $isEmbedding = ($idTagsBlob -match 'embed|bge-|nomic-embed|rerank|whisper|\btts\b|flux|sdxl')
     return @{
         isAbliterated = [bool]$isAbliterated
         isUncensored  = [bool]$isUncensored
@@ -3116,7 +3143,7 @@ function global:Search-OllamaRegistry {
                 elseif ($val -match '^\d+(?:\.\d+)?[bm]$') { if (-not $sizes.Contains($val)) { $sizes.Add($val) } }
             }
             $cls = Get-CatalogClassification -Id $id -Description $desc -ExtraTags $caps.ToArray()
-            $estGb = Get-EstimatedModelGb -Id $id -ParamHint ($sizes -join " ")
+            $szInfo = Get-EstimatedModelSizeRange -Id $id -Sizes $sizes.ToArray()
             [void]$out.Add(@{
                 source = "ollama"
                 id = $id
@@ -3129,7 +3156,9 @@ function global:Search-OllamaRegistry {
                 tagCount = $tagCount
                 sizes = @($sizes.ToArray())
                 capabilities = @($caps.ToArray())
-                estGb = $estGb
+                estGb = $szInfo.minGb
+                estGbMax = $szInfo.maxGb
+                sizeRangeLabel = $szInfo.label
                 url = "https://ollama.com/$href"
                 isCoding = ($cls.isCoding)
                 isVision = ($cls.isVision -or $caps.Contains("vision"))
@@ -3171,7 +3200,7 @@ function global:Search-HuggingFaceGguf {
             $dlNum = if ($null -ne $item["downloads"]) { [int64]$item["downloads"] } else { [int64]0 }
             $likes = if ($null -ne $item["likes"]) { [int]$item["likes"] } else { 0 }
             $cls = Get-CatalogClassification -Id $id -Description "" -ExtraTags $tags
-            $estGb = Get-EstimatedModelGb -Id $id
+            $szInfo = Get-EstimatedModelSizeRange -Id $id -Sizes @()
             $prettyName = ($id -split '/', 2)[1]
             $desc = "Hugging Face GGUF repository by $(($id -split '/', 2)[0]). Click Tags / Quants to pick exact quantization."
             [void]$out.Add(@{
@@ -3187,7 +3216,9 @@ function global:Search-HuggingFaceGguf {
                 tagCount = "GGUF"
                 sizes = @()
                 capabilities = @($tags | Where-Object { $_ -in @("tools","vision","thinking","code","coder") } | Select-Object -Unique)
-                estGb = $estGb
+                estGb = $szInfo.minGb
+                estGbMax = $szInfo.maxGb
+                sizeRangeLabel = $szInfo.label
                 url = "https://huggingface.co/$id"
                 isCoding = $cls.isCoding
                 isVision = $cls.isVision
@@ -4223,13 +4254,13 @@ function global:Invoke-HandleClientConnection {
         elseif ($path -eq "/manifest.webmanifest") {
             $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $State.BaseDir "manifest.webmanifest")
             if ($ab) {
-                Send-HttpResponse -Stream $stream -ContentType "application/manifest+json; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=86400" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
+                Send-HttpResponse -Stream $stream -ContentType "application/manifest+json; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=0, must-revalidate" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("Manifest not found")) -IsHttps $isHttpsOrigin }
         }
         elseif ($path -eq "/i18n.js") {
             $ab = Get-CachedAssetBytes -State $State -FilePath (Join-Path $State.BaseDir "i18n.js")
             if ($ab) {
-                Send-HttpResponse -Stream $stream -ContentType "application/javascript; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=3600" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
+                Send-HttpResponse -Stream $stream -ContentType "application/javascript; charset=utf-8" -BodyBytes $ab -CacheControl "public, max-age=0, must-revalidate" -AcceptGzip $acceptGzip -IfNoneMatch $ifNoneMatch -IsHttps $isHttpsOrigin
             } else { Send-HttpResponse -Stream $stream -StatusCode 404 -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes("i18n.js not found")) -IsHttps $isHttpsOrigin }
         }
         elseif ($path -match '^/vendor/([a-zA-Z0-9._-]+)$') {

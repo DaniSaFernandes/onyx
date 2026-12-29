@@ -271,7 +271,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.5.3"
+    AppVersion = "1.5.4"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
