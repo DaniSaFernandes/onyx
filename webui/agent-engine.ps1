@@ -1511,85 +1511,114 @@ function global:Invoke-ExecuteServerAgentLoop {
             $evalCount = 0; $evalDur = 0
             $thinkChunks = 0; $textChunks = 0; $brokeThinkLoop = $false; $brokeTextLoop = $false
             $httpReq = $null; $resp = $null; $rdr = $null
-            try {
-                $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
-                $httpReq.Method = "POST"; $httpReq.ContentType = "application/json; charset=utf-8"
-                $httpReq.Timeout = 180000; $httpReq.ReadWriteTimeout = 60000
-                if (-not (Register-ActiveChatStream -State $State -RequestId $reqId -HttpRequest $httpReq)) {
-                    throw [System.OperationCanceledException]::new("Cancelled.")
-                }
-                $rs = $httpReq.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
-                $resp = $httpReq.GetResponse()
-                Record-ModelLoadOutcome -State $State -ModelName $stepModel -Status "loaded" -ErrorText ""
-                $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $stepAttempts = 0; $stepCtxCur = $modelCtxLimit; $stepToolsCur = $stepToolsOk; $stepDoneHttp = $false
+            while (-not $stepDoneHttp) {
+                $stepAttempts++
+                $httpReq = $null; $resp = $null; $rdr = $null
+                $gotAnyChunk = $false
+                try {
+                    if ($stepAttempts -gt 1) {
+                        $estTokR = [int][Math]::Ceiling($promptChars / 3.4) + $(if ($stepToolsCur) { 1900 } else { 400 })
+                        $safePredR = [Math]::Max(512, [Math]::Min($(if ($stepCtxCur -le 12288) { 4096 } else { 6144 }), $stepCtxCur - $estTokR - 256))
+                        $optsR = @{ num_ctx = $stepCtxCur; num_predict = $safePredR }
+                        if ((-not $wantThink) -and ($stepModel -match 'qwen3')) { $optsR.temperature = 0.7; $optsR.top_p = 0.8; $optsR.top_k = 20; $optsR.repeat_penalty = 1.0 }
+                        if ($Run.Temperature -ne $null) { $optsR.temperature = [double]$Run.Temperature }
+                        $olPayloadR = @{ model = $stepModel; messages = $preparedMsgs; options = $optsR; stream = $true }
+                        if ($stepThinkOk) { $olPayloadR.think = if ($stepModel -match 'gpt-oss') { if ($wantThink) { $true } else { "low" } } else { $wantThink } }
+                        if ($stepToolsCur) { $olPayloadR.tools = $global:AgentToolsSchemaV2 }
+                        $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olPayloadR))
+                    }
+                    $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
+                    $httpReq.Method = "POST"; $httpReq.ContentType = "application/json; charset=utf-8"
+                    $httpReq.Timeout = 180000; $httpReq.ReadWriteTimeout = 60000
+                    if (-not (Register-ActiveChatStream -State $State -RequestId $reqId -HttpRequest $httpReq)) {
+                        throw [System.OperationCanceledException]::new("Cancelled.")
+                    }
+                    $rs = $httpReq.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
+                    $resp = $httpReq.GetResponse()
+                    Record-ModelLoadOutcome -State $State -ModelName $stepModel -Status "loaded" -ErrorText ""
+                    $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
 
-                $lastEmit = [DateTime]::UtcNow
-                while (-not $rdr.EndOfStream) {
-                    if ($Run.CancelRequested) { try { $httpReq.Abort() } catch {}; break }
-                    $ln = $rdr.ReadLine()
-                    if ([string]::IsNullOrWhiteSpace($ln)) { continue }
-                    # Use ConvertFrom-JsonLarge (plain Dictionary/object[]) so nested tool args NEVER wrap in PSCustomObject (fixes C1 circular-ref crash!)
-                    $ck = $null; try { $ck = ConvertFrom-JsonLarge -JsonText $ln } catch { continue }
-                    if ($null -eq $ck) { continue }
-                    if ($ck["error"]) { throw [System.Exception]::new([string]$ck["error"]) }
-                    $tDelta = ""; $cDelta = ""
-                    $msgDict = $ck["message"]
-                    if ($msgDict -is [System.Collections.IDictionary]) {
-                        if ($msgDict["thinking"]) { $tDelta = [string]$msgDict["thinking"]; [void]$partialThink.Append($tDelta); $thinkChunks++ }
-                        if ($msgDict["content"]) { $cDelta = [string]$msgDict["content"]; [void]$partialText.Append($cDelta); $textChunks++ }
-                        if ($msgDict["tool_calls"] -and @($msgDict["tool_calls"]).Count -gt 0) {
-                            foreach ($tc in @($msgDict["tool_calls"])) { [void]$partialToolCalls.Add($tc) }
+                    $lastEmit = [DateTime]::UtcNow
+                    while (-not $rdr.EndOfStream) {
+                        if ($Run.CancelRequested) { try { $httpReq.Abort() } catch {}; break }
+                        $ln = $rdr.ReadLine()
+                        if ([string]::IsNullOrWhiteSpace($ln)) { continue }
+                        # Use ConvertFrom-JsonLarge (plain Dictionary/object[]) so nested tool args NEVER wrap in PSCustomObject (fixes C1 circular-ref crash!)
+                        $ck = $null; try { $ck = ConvertFrom-JsonLarge -JsonText $ln } catch { continue }
+                        if ($null -eq $ck) { continue }
+                        if ($ck["error"]) { throw [System.Exception]::new([string]$ck["error"]) }
+                        $gotAnyChunk = $true
+                        $tDelta = ""; $cDelta = ""
+                        $msgDict = $ck["message"]
+                        if ($msgDict -is [System.Collections.IDictionary]) {
+                            if ($msgDict["thinking"]) { $tDelta = [string]$msgDict["thinking"]; [void]$partialThink.Append($tDelta); $thinkChunks++ }
+                            if ($msgDict["content"]) { $cDelta = [string]$msgDict["content"]; [void]$partialText.Append($cDelta); $textChunks++ }
+                            if ($msgDict["tool_calls"] -and @($msgDict["tool_calls"]).Count -gt 0) {
+                                foreach ($tc in @($msgDict["tool_calls"])) { [void]$partialToolCalls.Add($tc) }
+                            }
                         }
-                    }
-                    # Thinking repetition loop breaker + text chunk repetition loop breaker (Gemini CLI + Onyx stream guard)
-                    if ($tDelta -and $partialText.Length -eq 0 -and $partialToolCalls.Count -eq 0) {
-                        if (($thinkChunks -ge 1600) -or ($partialThink.Length -ge 6400) -or (($thinkChunks % 24 -eq 0) -and (Test-ThinkingRepetitionLoop -ThinkText $partialThink.ToString()))) {
-                            $brokeThinkLoop = $true; try { $httpReq.Abort() } catch {}; break
+                        # Thinking repetition loop breaker + text chunk repetition loop breaker (Gemini CLI + Onyx stream guard)
+                        if ($tDelta -and $partialText.Length -eq 0 -and $partialToolCalls.Count -eq 0) {
+                            if (($thinkChunks -ge 1600) -or ($partialThink.Length -ge 6400) -or (($thinkChunks % 24 -eq 0) -and (Test-ThinkingRepetitionLoop -ThinkText $partialThink.ToString()))) {
+                                $brokeThinkLoop = $true; try { $httpReq.Abort() } catch {}; break
+                            }
                         }
-                    }
-                    if ($cDelta -and ($textChunks % 20 -eq 0) -and (Test-TextChunkRepetitionLoop -Text $partialText.ToString())) {
-                        $brokeTextLoop = $true; try { $httpReq.Abort() } catch {}; break
-                    }
+                        if ($cDelta -and ($textChunks % 20 -eq 0) -and (Test-TextChunkRepetitionLoop -Text $partialText.ToString())) {
+                            $brokeTextLoop = $true; try { $httpReq.Abort() } catch {}; break
+                        }
 
-                    $isDone = [bool]$ck["done"]
-                    if ($isDone) {
-                        $doneReason = [string]$ck["done_reason"]
-                        if ($null -ne $ck["eval_count"]) { $evalCount = [int]$ck["eval_count"] }
-                        if ($null -ne $ck["eval_duration"]) { $evalDur = [int64]$ck["eval_duration"] }
-                    }
-                    if ($tDelta -or $cDelta -or $isDone) {
-                        $nowE = [DateTime]::UtcNow
-                        if ($isDone -or ($nowE - $lastEmit).TotalMilliseconds -ge 65) {
-                            $lastEmit = $nowE
-                            Add-AgentRunEvent -State $State -Run $Run -Type "delta" -Data @{ thinking = $partialThink.ToString(); content = $partialText.ToString(); step = $step }
+                        $isDone = [bool]$ck["done"]
+                        if ($isDone) {
+                            $doneReason = [string]$ck["done_reason"]
+                            if ($null -ne $ck["eval_count"]) { $evalCount = [int]$ck["eval_count"] }
+                            if ($null -ne $ck["eval_duration"]) { $evalDur = [int64]$ck["eval_duration"] }
+                        }
+                        if ($tDelta -or $cDelta -or $isDone) {
+                            $nowE = [DateTime]::UtcNow
+                            if ($isDone -or ($nowE - $lastEmit).TotalMilliseconds -ge 65) {
+                                $lastEmit = $nowE
+                                Add-AgentRunEvent -State $State -Run $Run -Type "delta" -Data @{ thinking = $partialThink.ToString(); content = $partialText.ToString(); step = $step }
+                            }
                         }
                     }
-                }
-            } catch {
-                if ($brokeThinkLoop -or $brokeTextLoop) {
-                    # Intentionally aborted due to repetition loop; handled cleanly below
-                } else {
-                    $isCanc = $Run.CancelRequested
-                    $curEx = $_.Exception; $d = 0
-                    while (-not $isCanc -and $curEx -and $d -lt 8) {
-                        if ($curEx -is [System.OperationCanceledException]) { $isCanc = $true; break }
-                        if ($curEx -is [System.Net.WebException] -and $curEx.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled) { $isCanc = $true; break }
-                        $curEx = $curEx.InnerException; $d++
+                    $stepDoneHttp = $true
+                } catch {
+                    if ($brokeThinkLoop -or $brokeTextLoop) {
+                        $stepDoneHttp = $true
+                    } else {
+                        $isCanc = $Run.CancelRequested
+                        $curEx = $_.Exception; $d = 0
+                        while (-not $isCanc -and $curEx -and $d -lt 8) {
+                            if ($curEx -is [System.OperationCanceledException]) { $isCanc = $true; break }
+                            if ($curEx -is [System.Net.WebException] -and $curEx.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled) { $isCanc = $true; break }
+                            $curEx = $curEx.InnerException; $d++
+                        }
+                        if ($isCanc) {
+                            $Run.Status = "cancelled"
+                            Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled by user." }
+                            return
+                        }
+                        $ei = Get-WebExceptionDetails -Exception $_.Exception
+                        # Self-heal transient Ollama HTTP 500/502/503 (slot unwind / VRAM OOM / parser crash) before emitting chunks
+                        if ((-not $gotAnyChunk) -and $stepAttempts -le 2 -and ($ei.StatusCode -in @(500, 502, 503) -or $ei.Message -match '500|503|runner|terminated|busy')) {
+                            $waitMs = if ($stepAttempts -eq 1) { 1500 } else { 2500 }
+                            $stepCtxCur = [Math]::Max(4096, [int]($stepCtxCur * 0.72))
+                            if ($stepAttempts -eq 2 -and $stepToolsCur) { $stepToolsCur = $false }
+                            $modelCtxLimit = $stepCtxCur
+                            Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Ollama returned HTTP $($ei.StatusCode) — retrying with safer context ($stepCtxCur)..." }
+                            Start-Sleep -Milliseconds $waitMs
+                            continue
+                        }
+                        Record-ModelLoadOutcome -State $State -ModelName $stepModel -Status "failed" -ErrorText $ei.Message
+                        throw [System.Exception]::new("Ollama error (HTTP $($ei.StatusCode)): $($ei.Message)")
                     }
-                    if ($isCanc) {
-                        $Run.Status = "cancelled"
-                        Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled by user." }
-                        return
-                    }
-                    $ei = Get-WebExceptionDetails -Exception $_.Exception
-                    Record-ModelLoadOutcome -State $State -ModelName $stepModel -Status "failed" -ErrorText $ei.Message
-                    throw
+                } finally {
+                    Unregister-ActiveChatStream -State $State -RequestId $reqId
+                    if ($httpReq) { try { $httpReq.Abort() } catch {} }
+                    if ($rdr) { try { $rdr.Close() } catch {} }
+                    if ($resp) { try { $resp.Close() } catch {} }
                 }
-            } finally {
-                Unregister-ActiveChatStream -State $State -RequestId $reqId
-                if ($httpReq) { try { $httpReq.Abort() } catch {} }
-                if ($rdr) { try { $rdr.Close() } catch {} }
-                if ($resp) { try { $resp.Close() } catch {} }
             }
 
             if ($Run.CancelRequested) {
@@ -1600,6 +1629,8 @@ function global:Invoke-ExecuteServerAgentLoop {
 
             if ($brokeThinkLoop) {
                 $wantThink = $false
+                # Let llama-server cleanly release slot 0 after HTTP Abort before next step
+                Start-Sleep -Milliseconds 650
                 Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Repetitive thinking detected — switching step to direct execution." }
                 continue
             }

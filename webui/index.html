@@ -2011,7 +2011,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.0</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.1</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -4401,7 +4401,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.0");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.1");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {

@@ -88,9 +88,13 @@ function global:Get-WebExceptionDetails {
     $webEx = $null
     $cur = $Exception
     $depth = 0
-    while ($cur -and $depth -lt 8) {
+    while ($cur -and $depth -lt 10) {
         if ($cur -is [System.Net.WebException]) { $webEx = $cur; break }
-        $cur = $cur.InnerException
+        if ($cur -is [System.AggregateException] -and $cur.InnerExceptions -and $cur.InnerExceptions.Count -gt 0) {
+            $cur = $cur.InnerExceptions[0]
+        } else {
+            $cur = $cur.InnerException
+        }
         $depth++
     }
     $msg = if ($Exception) { [string]$Exception.Message } else { "Unknown error" }
@@ -102,22 +106,28 @@ function global:Get-WebExceptionDetails {
                 if ($webEx.Response -is [System.Net.HttpWebResponse]) {
                     $statusCode = [int]$webEx.Response.StatusCode
                 }
-                $errSr = New-Object System.IO.StreamReader($webEx.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
-                try {
-                    $errBody = $errSr.ReadToEnd()
-                } finally {
-                    $errSr.Close()
-                }
-                if ($errBody) {
+                $respStream = $webEx.Response.GetResponseStream()
+                if ($respStream) {
+                    $errSr = New-Object System.IO.StreamReader($respStream, [System.Text.Encoding]::UTF8)
                     try {
-                        $ej = $errBody | ConvertFrom-Json
-                        if ($ej.error) { $msg = [string]$ej.error } else { $msg = $errBody }
-                    } catch { $msg = $errBody }
+                        $errBody = $errSr.ReadToEnd()
+                    } finally {
+                        $errSr.Close()
+                    }
+                    if ($errBody) {
+                        try {
+                            $ej = $errBody | ConvertFrom-Json
+                            if ($ej.error) { $msg = [string]$ej.error } else { $msg = $errBody.Trim() }
+                        } catch { $msg = $errBody.Trim() }
+                    }
                 }
             } catch {} finally {
                 try { $webEx.Response.Close() } catch {}
             }
         }
+    }
+    if ($msg -match '^Exception calling "[^"]+" with "\d+" argument\(s\):\s*"(.*)"$') {
+        $msg = $Matches[1]
     }
     return @{ Message = $msg; StatusCode = $statusCode; IsWebException = ($null -ne $webEx) }
 }
@@ -2592,11 +2602,12 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
         }
     }
 
-    function Start-UpstreamOllamaStream($BodyObj, [bool]$ThinkingActive = $false, [bool]$IncludeTools = $true) {
+    function Start-UpstreamOllamaStream($BodyObj, [bool]$ThinkingActive = $false, [bool]$IncludeTools = $true, [int]$CtxOverride = 0) {
         $mName = [string]$BodyObj.model
         $mSupportsThink = if ($activeMeta -and $mName -eq $activeMeta.id) { [bool]$activeMeta.supportsThink } else { ($mName -match 'qwen3|deepseek-r1|gpt-oss|gemma4|think|qwq|magistral') -and ($mName -notmatch 'qwen2\.5-coder|qwen25-coder|ministral') }
         $mSupportsTools = if ($activeMeta -and $mName -eq $activeMeta.id -and $null -ne $activeMeta.supportsTools) { [bool]$activeMeta.supportsTools } else { $supportsNativeTools }
         $mIsGptOss = ($mName -match 'gpt-oss')
+        $effCtx = if ($CtxOverride -gt 0) { [Math]::Max(2048, [Math]::Min($modelCtxLimit, $CtxOverride)) } else { $modelCtxLimit }
 
         $promptChars = 0
         foreach ($pm in @($BodyObj.messages)) {
@@ -2605,10 +2616,10 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
         }
         $schemaOverhead = if ($isAgentActive -and $IncludeTools -and $mSupportsTools) { 1800 } else { 350 }
         $estPromptTok = [int][math]::Ceiling($promptChars / 3.4) + $schemaOverhead
-        $baseMaxPred = if ($modelCtxLimit -le 8192) { 2048 } elseif ($modelCtxLimit -le 12288) { 4096 } else { 6144 }
-        $safeNumPredict = [Math]::Max(512, [Math]::Min($baseMaxPred, $modelCtxLimit - $estPromptTok - 256))
+        $baseMaxPred = if ($effCtx -le 8192) { 2048 } elseif ($effCtx -le 12288) { 4096 } else { 6144 }
+        $safeNumPredict = [Math]::Max(512, [Math]::Min($baseMaxPred, $effCtx - $estPromptTok - 256))
 
-        $opts = @{ num_ctx = $modelCtxLimit; num_predict = $safeNumPredict }
+        $opts = @{ num_ctx = $effCtx; num_predict = $safeNumPredict }
         if ((-not $ThinkingActive) -and ($mName -match 'qwen3')) {
             $opts.temperature = 0.70; $opts.top_p = 0.80; $opts.top_k = 20; $opts.repeat_penalty = 1.0
         }
@@ -2644,70 +2655,83 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
     $hasStartedRealContent = $false
     $loopBroken = $false
     $clientDisconnected = $false
-    $upstream = $null; $reader = $null
 
-    try {
-        $upstream = Start-UpstreamOllamaStream -BodyObj $reqObj -ThinkingActive $isThinkEnabled
-        Record-ModelLoadOutcome -State $State -ModelName $targetModel -Status "loaded" -ErrorText ""
-        $reader = New-Object System.IO.StreamReader($upstream.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
-        while (-not $reader.EndOfStream) {
-            $line = $reader.ReadLine()
-            if ([string]::IsNullOrWhiteSpace($line)) { continue }
-            $chunk = $null
-            try { $chunk = $line | ConvertFrom-Json } catch {}
-            if ($chunk -and $chunk.message) {
-                $thinkDelta = [string]$chunk.message.thinking
-                $contentDelta = [string]$chunk.message.content
-                if ($thinkDelta) { $thinkTokenCount++; [void]$accumulatedThink.Append($thinkDelta) }
-                if ($contentDelta -match '<think>') { $inContentTagThink = $true }
-                if ($contentDelta -match '</think>') { $inContentTagThink = $false }
-                if ($inContentTagThink) { $thinkTokenCount++; [void]$accumulatedThink.Append($contentDelta) }
-                if ($chunk.message.tool_calls -and $chunk.message.tool_calls.Count -gt 0) { $hasStartedRealContent = $true }
-                elseif ($contentDelta -and (-not $inContentTagThink) -and ($contentDelta -notmatch '^\s*</?think>\s*$')) { $hasStartedRealContent = $true }
+    $primaryDone = $false
+    for ($pAttempt = 1; $pAttempt -le 2 -and -not $primaryDone; $pAttempt++) {
+        $upstream = $null; $reader = $null
+        $streamedAnyChunk = $false
+        $pCtx = if ($pAttempt -eq 1) { 0 } else { [Math]::Max(4096, [int]($modelCtxLimit * 0.72)) }
+        try {
+            $upstream = Start-UpstreamOllamaStream -BodyObj $reqObj -ThinkingActive $isThinkEnabled -IncludeTools $isAgentActive -CtxOverride $pCtx
+            Record-ModelLoadOutcome -State $State -ModelName $targetModel -Status "loaded" -ErrorText ""
+            $reader = New-Object System.IO.StreamReader($upstream.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            while (-not $reader.EndOfStream) {
+                $line = $reader.ReadLine()
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $streamedAnyChunk = $true
+                $chunk = $null
+                try { $chunk = $line | ConvertFrom-Json } catch {}
+                if ($chunk -and $chunk.message) {
+                    $thinkDelta = [string]$chunk.message.thinking
+                    $contentDelta = [string]$chunk.message.content
+                    if ($thinkDelta) { $thinkTokenCount++; [void]$accumulatedThink.Append($thinkDelta) }
+                    if ($contentDelta -match '<think>') { $inContentTagThink = $true }
+                    if ($contentDelta -match '</think>') { $inContentTagThink = $false }
+                    if ($inContentTagThink) { $thinkTokenCount++; [void]$accumulatedThink.Append($contentDelta) }
+                    if ($chunk.message.tool_calls -and $chunk.message.tool_calls.Count -gt 0) { $hasStartedRealContent = $true }
+                    elseif ($contentDelta -and (-not $inContentTagThink) -and ($contentDelta -notmatch '^\s*</?think>\s*$')) { $hasStartedRealContent = $true }
 
-                if ((-not $hasStartedRealContent) -and ($thinkDelta -or $inContentTagThink) -and ($thinkTokenCount -gt 0)) {
-                    if (($thinkTokenCount -ge $effectiveMaxThink) -or ($accumulatedThink.Length -ge ($effectiveMaxThink * 4)) -or (($thinkTokenCount % 24 -eq 0) -and (Test-ThinkingRepetitionLoop -ThinkText $accumulatedThink.ToString()))) {
-                        $loopBroken = $true; break
+                    if ((-not $hasStartedRealContent) -and ($thinkDelta -or $inContentTagThink) -and ($thinkTokenCount -gt 0)) {
+                        if (($thinkTokenCount -ge $effectiveMaxThink) -or ($accumulatedThink.Length -ge ($effectiveMaxThink * 4)) -or (($thinkTokenCount % 24 -eq 0) -and (Test-ThinkingRepetitionLoop -ThinkText $accumulatedThink.ToString()))) {
+                            $loopBroken = $true; break
+                        }
                     }
                 }
+                try {
+                    $ob = [System.Text.Encoding]::UTF8.GetBytes($line + "`n")
+                    $ClientStream.Write($ob, 0, $ob.Length); $ClientStream.Flush()
+                } catch {
+                    $clientDisconnected = $true; $loopBroken = $false; break
+                }
             }
-            try {
-                $ob = [System.Text.Encoding]::UTF8.GetBytes($line + "`n")
-                $ClientStream.Write($ob, 0, $ob.Length); $ClientStream.Flush()
-            } catch {
-                $clientDisconnected = $true; $loopBroken = $false; break
+            $primaryDone = $true
+        } catch {
+            $loopBroken = $false
+            $isCancelled = $false
+            $curEx = $_.Exception; $exDepth = 0
+            while ($curEx -and $exDepth -lt 8) {
+                if ($curEx -is [System.OperationCanceledException]) { $isCancelled = $true; break }
+                if ($curEx -is [System.Net.WebException] -and $curEx.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled) { $isCancelled = $true; break }
+                $curEx = $curEx.InnerException; $exDepth++
             }
-        }
-    } catch {
-        $loopBroken = $false
-        $isCancelled = $false
-        $curEx = $_.Exception; $exDepth = 0
-        while ($curEx -and $exDepth -lt 8) {
-            if ($curEx -is [System.OperationCanceledException]) { $isCancelled = $true; break }
-            if ($curEx -is [System.Net.WebException] -and $curEx.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled) { $isCancelled = $true; break }
-            $curEx = $curEx.InnerException; $exDepth++
-        }
-        if ($isCancelled) {
-            $clientDisconnected = $true
-        } else {
-            $errInfo = Get-WebExceptionDetails -Exception $_.Exception
-            $errMsg = $errInfo.Message
-            Record-ModelLoadOutcome -State $State -ModelName $targetModel -Status "failed" -ErrorText $errMsg
-            if ($isAgentActive -and ($errInfo.StatusCode -eq 500 -or $errMsg -match '500|parse|tool')) {
-                $detailHint = if ($errMsg -and $errMsg -notmatch '^\s*(Exception calling|The remote server returned an error|O servidor remoto)') { " [Detail: $errMsg]" } else { "" }
-                $errMsg = "Ollama tool parser returned HTTP 500 (usually a single write_file call was too large, context overflowed, or runner crashed). Try splitting into smaller files or switching models.$detailHint"
+            if ($isCancelled) {
+                $clientDisconnected = $true
+                $primaryDone = $true
+            } else {
+                $errInfo = Get-WebExceptionDetails -Exception $_.Exception
+                if ((-not $streamedAnyChunk) -and $pAttempt -eq 1 -and ($errInfo.StatusCode -in @(500, 502, 503) -or $errInfo.Message -match '500|503|runner|terminated|busy')) {
+                    Start-Sleep -Milliseconds 1500
+                    continue
+                }
+                $errMsg = $errInfo.Message
+                Record-ModelLoadOutcome -State $State -ModelName $targetModel -Status "failed" -ErrorText $errMsg
+                if ($isAgentActive -and ($errInfo.StatusCode -eq 500 -or $errMsg -match '500|parse|tool')) {
+                    $detailHint = if ($errMsg -and $errMsg -notmatch '^\s*(Exception calling|The remote server returned an error|O servidor remoto)') { " [Detail: $errMsg]" } else { "" }
+                    $errMsg = "Ollama tool parser returned HTTP 500 (usually a single write_file call was too large, context overflowed, or runner crashed). Try splitting into smaller files or switching models.$detailHint"
+                }
+                try {
+                    $ej = (@{ error = "Ollama error: $errMsg"; done = $true } | ConvertTo-Json -Compress)
+                    $eb = [System.Text.Encoding]::UTF8.GetBytes($ej + "`n")
+                    $ClientStream.Write($eb, 0, $eb.Length); $ClientStream.Flush()
+                } catch { $clientDisconnected = $true }
+                $primaryDone = $true
             }
-            try {
-                $ej = (@{ error = "Ollama error: $errMsg"; done = $true } | ConvertTo-Json -Compress)
-                $eb = [System.Text.Encoding]::UTF8.GetBytes($ej + "`n")
-                $ClientStream.Write($eb, 0, $eb.Length); $ClientStream.Flush()
-            } catch { $clientDisconnected = $true }
+        } finally {
+            if ($requestId) { Unregister-ActiveChatStream -State $State -RequestId $requestId }
+            if ($upstream -and $upstream.Request) { try { $upstream.Request.Abort() } catch {} }
+            if ($reader) { try { $reader.Close() } catch {} }
+            if ($upstream -and $upstream.Response) { try { $upstream.Response.Close() } catch {} }
         }
-    } finally {
-        if ($requestId) { Unregister-ActiveChatStream -State $State -RequestId $requestId }
-        if ($upstream -and $upstream.Request) { try { $upstream.Request.Abort() } catch {} }
-        if ($reader) { try { $reader.Close() } catch {} }
-        if ($upstream -and $upstream.Response) { try { $upstream.Response.Close() } catch {} }
     }
 
     if ($loopBroken -and -not $clientDisconnected) {
@@ -2717,12 +2741,14 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
             $nb = [System.Text.Encoding]::UTF8.GetBytes($ov + "`n")
             $ClientStream.Write($nb, 0, $nb.Length); $ClientStream.Flush()
         } catch { return }
-        Start-Sleep -Milliseconds 400
+        Start-Sleep -Milliseconds 650
         $fallbackDone = $false
-        for ($attempt = 1; $attempt -le 2 -and -not $fallbackDone; $attempt++) {
+        for ($attempt = 1; $attempt -le 3 -and -not $fallbackDone; $attempt++) {
             $upstream2 = $null; $reader2 = $null
+            $fbCtx = if ($attempt -eq 1) { 0 } elseif ($attempt -eq 2) { [Math]::Max(4096, [int]($modelCtxLimit * 0.70)) } else { [Math]::Max(4096, [int]($modelCtxLimit * 0.50)) }
+            $fbTools = if ($attempt -lt 3) { $isAgentActive } else { $false }
             try {
-                $upstream2 = Start-UpstreamOllamaStream -BodyObj $reqObj -ThinkingActive $false -IncludeTools $isAgentActive
+                $upstream2 = Start-UpstreamOllamaStream -BodyObj $reqObj -ThinkingActive $false -IncludeTools $fbTools -CtxOverride $fbCtx
                 $reader2 = New-Object System.IO.StreamReader($upstream2.Response.GetResponseStream(), [System.Text.Encoding]::UTF8)
                 while (-not $reader2.EndOfStream) {
                     $ln2 = $reader2.ReadLine()
@@ -2743,8 +2769,8 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
                 }
                 if ($isCancel2) { $fallbackDone = $true; break }
                 $ei2 = Get-WebExceptionDetails -Exception $_.Exception
-                if ($attempt -eq 1 -and $ei2.IsWebException -and ($ei2.StatusCode -in @(500, 503))) {
-                    Start-Sleep -Milliseconds 1200; continue
+                if ($attempt -lt 3 -and ($ei2.StatusCode -in @(500, 502, 503) -or $ei2.Message -match '500|503|runner|terminated|busy')) {
+                    Start-Sleep -Milliseconds $(if ($attempt -eq 1) { 1500 } else { 2500 }); continue
                 }
                 $errMsg2 = $ei2.Message
                 if ($isAgentActive -and ($ei2.StatusCode -eq 500 -or $errMsg2 -match '500|parse|tool')) {
@@ -4282,7 +4308,7 @@ function global:Invoke-HandleClientConnection {
                     try { $payload = $safeJson | ConvertFrom-Json } catch {
                         $er = (@{ ok = $false; output = "Invalid tool call JSON: $($_.Exception.Message)" } | ConvertTo-Json -Compress)
                         Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($er)) -IsHttps $isHttpsOrigin
-                        $Client.Close(); return
+                        break
                     }
                 }
                 $aMode = if ($payload.agentMode) { [string]$payload.agentMode } else { "confirm" }
