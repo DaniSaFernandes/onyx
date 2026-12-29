@@ -2913,7 +2913,13 @@
           systemLocaleRaw = d.systemLocale;
           autoDetectedLang = detectAutoLanguage();
           if (autoDetectedLang !== currentLang) setLanguage(autoDetectedLang, false);
-          else applyStaticI18n();
+          else {
+            applyStaticI18n();
+            applyThinkUI(thinkMode);
+            updateAgentUI();
+            updateOllamaStatusDot(ollamaOnline);
+            updateModelTriggerUI();
+          }
         }
         updateSystemProfileTexts();
         if (currentRole === "admin") renderModelsManager();
