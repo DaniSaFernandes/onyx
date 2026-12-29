@@ -60,16 +60,20 @@ CORE EXECUTION RULES:
 1. ACT, DON'T NARRATE:
    - Call tools directly instead of announcing what you plan to do.
    - If the user says "continue", "proceed", "go ahead", or "do it", immediately execute the next unfinished tool call.
-2. INSPECT BEFORE EDITING:
+2. INSPECT ONCE, EDIT CLEANLY, TRUST DIFFS:
    - Use glob_files / grep_search / read_file (with start_line/end_line) to inspect existing files before editing.
-   - Prefer patch_file or multi_edit for targeted changes; avoid overwriting large files unnecessarily.
+   - Prefer patch_file or multi_edit for targeted changes; include 2-3 unique surrounding lines in target when a line might repeat.
+   - After write_file, patch_file, or multi_edit succeeds, trust the returned diff snippet — do NOT call read_file on that file again unless the diff was truncated or you need a different line range.
+   - If a patch returns a duplication or syntax warning, fix it immediately (or call undo_last_edit).
    - Never repeat the same exact tool call after it succeeds or returns the same error.
 3. WINDOWS POWERSHELL 5.1 RULES:
    - PowerShell 5.1 has NO && or || chaining. Use ';' and check `$LASTEXITCODE.
    - Do NOT assume POSIX commands (head, tail, grep, rm -rf). Use Select-Object, Select-String, Remove-Item -Recurse -Force.
+   - You are already inside PowerShell 5.1 — run cmdlets directly instead of wrapping them in nested powershell -Command "..." (which strips $_).
    - For large apps/reports, write a clean skeleton first, then add sections via patch_file / multi_edit / append_to_file.
 4. VERIFICATION IRON LAW:
-   - Never claim something works, is fixed, or passes without running fresh verification evidence in this session (EXITCODE=0, syntax check, or file check).
+   - Never claim something works, is fixed, or passes without running fresh verification evidence in this session (EXITCODE=0 with zero unexpected STDERR, syntax check, or actual output file check).
+   - Remember: powershell.exe -File can return EXITCODE=0 even when STDERR has errors — always read [STDERR] before claiming success.
    - If write_file / patch_file / multi_edit returns [SYNTAX ERROR], fix it immediately before continuing.
    - Never fabricate file contents, tool output, or URLs.
 5. PLANNING & PIVOTING:
@@ -83,8 +87,8 @@ $global:AgentToolsSchemaV2 = @(
     @{ type = "function"; function = @{ name = "grep_search"; description = "Search text or regex inside files in a directory and return matching file:line: text lines (skips .git/node_modules/binaries)."; parameters = @{ type = "object"; required = @("path", "pattern"); properties = @{ path = @{ type = "string"; description = "File or directory to search" }; pattern = @{ type = "string"; description = "Literal text or regex pattern" }; filter = @{ type = "string"; description = "Optional filename wildcard filter e.g. *.ps1" }; case_sensitive = @{ type = "boolean"; description = "Default false" }; literal = @{ type = "boolean"; description = "Treat pattern as plain literal string (default false)" }; max_results = @{ type = "integer"; description = "Max matches (default 60, max 120)" } } } } },
     @{ type = "function"; function = @{ name = "read_file"; description = "Read a UTF-8 file from disk with optional 1-based start_line and end_line."; parameters = @{ type = "object"; required = @("path"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; start_line = @{ type = "integer"; description = "1-based start line" }; end_line = @{ type = "integer"; description = "1-based end line (0 for EOF)" } } } } },
     @{ type = "function"; function = @{ name = "write_file"; description = "Create or overwrite a UTF-8 file cleanly. Creates parent folders, saves undo snapshot, and runs syntax check."; parameters = @{ type = "object"; required = @("path", "content"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; content = @{ type = "string"; description = "UTF-8 file content" } } } } },
-    @{ type = "function"; function = @{ name = "patch_file"; description = "Replace a text block (target -> replacement) using tolerant matching (exact, trimmed, Unicode-normalized, relative-indent). Saves undo snapshot and runs syntax check."; parameters = @{ type = "object"; required = @("path", "target", "replacement"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; target = @{ type = "string"; description = "Existing text block to replace" }; replacement = @{ type = "string"; description = "New replacement text" } } } } },
-    @{ type = "function"; function = @{ name = "multi_edit"; description = "Apply multiple edits atomically to a single file (validates all edits before touching disk, single undo snapshot, single syntax check)."; parameters = @{ type = "object"; required = @("path", "edits"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; edits = @{ type = "array"; description = "List of {target, replacement} edits"; items = @{ type = "object"; required = @("target", "replacement"); properties = @{ target = @{ type = "string" }; replacement = @{ type = "string" } } } } } } } },
+    @{ type = "function"; function = @{ name = "patch_file"; description = "Replace a UNIQUE text block (target -> replacement) using tolerant matching (exact, trimmed, Unicode-normalized, relative-indent). Returns a line-numbered diff snippet, saves undo snapshot, and runs syntax check — do not re-read the file afterward unless the diff is truncated."; parameters = @{ type = "object"; required = @("path", "target", "replacement"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; target = @{ type = "string"; description = "Unique existing text block to replace (include 2-3 context lines if needed)" }; replacement = @{ type = "string"; description = "New replacement text" } } } } },
+    @{ type = "function"; function = @{ name = "multi_edit"; description = "Apply multiple UNIQUE edits atomically to a single file (validates all edits before touching disk, single undo snapshot, returns diff snippet, single syntax check). Do not re-read the file afterward unless truncated."; parameters = @{ type = "object"; required = @("path", "edits"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; edits = @{ type = "array"; description = "List of {target, replacement} edits"; items = @{ type = "object"; required = @("target", "replacement"); properties = @{ target = @{ type = "string" }; replacement = @{ type = "string" } } } } } } } },
     @{ type = "function"; function = @{ name = "append_to_file"; description = "Append text/code chunks to the end of a file (saves undo snapshot)."; parameters = @{ type = "object"; required = @("path", "content"); properties = @{ path = @{ type = "string"; description = "Full Windows file path" }; content = @{ type = "string"; description = "Chunk to append" } } } } },
     @{ type = "function"; function = @{ name = "move_file"; description = "Move or rename a file (saves undo snapshot so Undo moves it back)."; parameters = @{ type = "object"; required = @("source", "destination"); properties = @{ source = @{ type = "string"; description = "Existing file path" }; destination = @{ type = "string"; description = "Target file path" } } } } },
     @{ type = "function"; function = @{ name = "delete_file"; description = "Delete a file (saves a backup snapshot first so Undo can restore it)."; parameters = @{ type = "object"; required = @("path"); properties = @{ path = @{ type = "string"; description = "File path to delete" } } } } },
@@ -259,7 +263,8 @@ ENVIRONMENT:
     }
 
     $remaining = [Math]::Max(0, $MaxSteps - $Step + 1)
-    $budgetNote = if ($remaining -le 4) {
+    $lowThresh = [Math]::Min(6, [Math]::Max(4, [int][Math]::Ceiling($MaxSteps * 0.15)))
+    $budgetNote = if ($remaining -le $lowThresh) {
         "`n<turn-budget>Step $Step/$MaxSteps ($remaining remaining). LOW BUDGET: stop exploring, batch final verification, and conclude clearly with observed results.</turn-budget>"
     } else {
         "`n<turn-budget>Step $Step/$MaxSteps ($remaining remaining).</turn-budget>"
@@ -364,15 +369,26 @@ function global:Find-TextBlockMatch {
     param([string]$Original, [string]$Target, [string]$Replacement = "")
     if ([string]::IsNullOrEmpty($Target)) { return @{ Found = $false; Reason = "Empty target block." } }
 
-    # Pass 1: Exact Ordinal match
+    # Pass 1: Exact Ordinal match (refuse ambiguous multi-matches like Claude Code / OpenHands)
     $idx = $Original.IndexOf($Target, [System.StringComparison]::Ordinal)
     if ($idx -ge 0) {
+        $matchLines = New-Object System.Collections.Generic.List[int]
+        $lineNum = 1 + ([regex]::Matches($Original.Substring(0, $idx), "`n")).Count
+        $matchLines.Add($lineNum)
         $extra = 0; $pos = $idx + $Target.Length
         while ($pos -lt $Original.Length) {
             $n = $Original.IndexOf($Target, $pos, [System.StringComparison]::Ordinal)
-            if ($n -lt 0) { break }; $extra++; $pos = $n + $Target.Length
+            if ($n -lt 0) { break }
+            $extra++
+            if ($matchLines.Count -lt 6) {
+                $matchLines.Add(1 + ([regex]::Matches($Original.Substring(0, $n), "`n")).Count)
+            }
+            $pos = $n + $Target.Length
         }
-        return @{ Found = $true; Start = $idx; Length = $Target.Length; Strategy = "exact"; ExtraMatches = $extra; LeadingIndent = ""; PatternIndent = "" }
+        if ($extra -gt 0) {
+            return @{ Found = $false; Ambiguous = $true; AlreadyApplied = $false; Reason = "Target block matched $($extra + 1) locations (lines $($matchLines -join ', ')). Include 2-3 surrounding lines in 'target' so it matches uniquely, or use multi_edit." }
+        }
+        return @{ Found = $true; Start = $idx; Length = $Target.Length; Strategy = "exact"; ExtraMatches = 0; LineNumber = $lineNum; LeadingIndent = ""; PatternIndent = "" }
     }
 
     # Normalize CRLF/LF for line-based passes while mapping exact char offsets back to original text
@@ -405,6 +421,7 @@ function global:Find-TextBlockMatch {
         foreach ($strategy in @("trim_end", "trim_both", "unicode_norm", "relative_indent", "whitespace_ignored")) {
             $hitLine = -1
             $extraHits = 0
+            $hitLines = New-Object System.Collections.Generic.List[int]
             $patRel = if ($strategy -eq "relative_indent") { ConvertTo-RelativeIndentLines -Lines $patLines } else { $null }
             $origRel = if ($strategy -eq "relative_indent") { ConvertTo-RelativeIndentLines -Lines $origLines } else { $null }
             for ($i = 0; $i -le $maxStart; $i++) {
@@ -425,9 +442,13 @@ function global:Find-TextBlockMatch {
                 }
                 if ($ok) {
                     if ($hitLine -lt 0) { $hitLine = $i } else { $extraHits++ }
+                    if ($hitLines.Count -lt 6) { $hitLines.Add($i + 1) }
                 }
             }
             if ($hitLine -ge 0) {
+                if ($extraHits -gt 0) {
+                    return @{ Found = $false; Ambiguous = $true; AlreadyApplied = $false; Reason = "Target block matched $($extraHits + 1) locations [$strategy] (lines $($hitLines -join ', ')). Include 2-3 surrounding lines in 'target' so it matches uniquely, or use multi_edit." }
+                }
                 $sOff = $lineStarts[$hitLine]
                 $lastLineIdx = $hitLine + $patLines.Length - 1
                 $eOff = if ($useTrailingNl) { $lineEnds[$lastLineIdx] } else {
@@ -486,6 +507,124 @@ function global:Apply-ReindentedReplacement {
         else { $ln }
     }
     return ($out -join $Eol)
+}
+
+function global:Format-CompactEditDiff {
+    param([string]$Before, [string]$After, [int]$ContextLines = 2, [int]$MaxLines = 48, [int]$MaxChars = 2200)
+    $bLines = ($Before -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
+    $aLines = ($After -replace "`r`n", "`n" -replace "`r", "`n").Split("`n")
+    $minLen = [Math]::Min($bLines.Length, $aLines.Length)
+    $prefix = 0
+    while ($prefix -lt $minLen -and $bLines[$prefix] -ceq $aLines[$prefix]) { $prefix++ }
+    if ($prefix -eq $bLines.Length -and $prefix -eq $aLines.Length) {
+        return @{ Text = "(No line changes)"; Truncated = $false; StartLine = 1; EndLine = 1; Changed = $false }
+    }
+    $suffix = 0
+    while ($suffix -lt ($bLines.Length - $prefix) -and $suffix -lt ($aLines.Length - $prefix) -and
+           $bLines[$bLines.Length - 1 - $suffix] -ceq $aLines[$aLines.Length - 1 - $suffix]) { $suffix++ }
+
+    $bEnd = $bLines.Length - $suffix - 1
+    $aEnd = $aLines.Length - $suffix - 1
+    $ctxStart = [Math]::Max(0, $prefix - $ContextLines)
+    $ctxAfterCount = [Math]::Min($ContextLines, $suffix)
+
+    $dl = New-Object System.Collections.Generic.List[string]
+    $truncated = $false
+    $hdrStart = $ctxStart + 1
+    $hdrEnd = [Math]::Min($aLines.Length, $aEnd + 1 + $ctxAfterCount)
+    $dl.Add("@@ lines $hdrStart-$hdrEnd of $($aLines.Length) @@")
+    for ($i = $ctxStart; $i -lt $prefix; $i++) { $dl.Add(" $($i + 1)| $($aLines[$i])") }
+    for ($i = $prefix; $i -le $bEnd; $i++) { $dl.Add("-$($i + 1)| $($bLines[$i])") }
+    for ($i = $prefix; $i -le $aEnd; $i++) { $dl.Add("+$($i + 1)| $($aLines[$i])") }
+    for ($i = 0; $i -lt $ctxAfterCount; $i++) {
+        $ai = $aEnd + 1 + $i
+        if ($ai -lt $aLines.Length) { $dl.Add(" $($ai + 1)| $($aLines[$ai])") }
+    }
+
+    $sb = New-Object System.Text.StringBuilder
+    $linesUsed = 0
+    foreach ($line in $dl) {
+        if ($linesUsed -ge $MaxLines -or ($sb.Length + $line.Length + 1) -gt $MaxChars) {
+            $truncated = $true
+            [void]$sb.Append("... (diff truncated — $($dl.Count - $linesUsed) more line(s))")
+            break
+        }
+        if ($sb.Length -gt 0) { [void]$sb.Append("`n") }
+        [void]$sb.Append($line)
+        $linesUsed++
+    }
+    return @{ Text = $sb.ToString(); Truncated = $truncated; StartLine = ($prefix + 1); EndLine = [Math]::Max($prefix + 1, $aEnd + 1); Changed = $true }
+}
+
+function global:Test-EditIntroducedDuplication {
+    param([string]$Before, [string]$After)
+    $bLines = @(($Before -replace "`r`n", "`n" -replace "`r", "`n").Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $aLines = @(($After -replace "`r`n", "`n" -replace "`r", "`n").Split("`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (($aLines.Count - $bLines.Count) -lt 4 -or $aLines.Count -lt 8) { return "" }
+    $win = 4
+    $bCounts = @{}
+    for ($i = 0; $i -le ($bLines.Count - $win); $i++) {
+        $k = ($bLines[$i..($i + $win - 1)] -join "`n")
+        if ($k.Length -lt 50) { continue }
+        $bCounts[$k] = if ($bCounts.ContainsKey($k)) { $bCounts[$k] + 1 } else { 1 }
+    }
+    $aCounts = @{}
+    for ($i = 0; $i -le ($aLines.Count - $win); $i++) {
+        $k = ($aLines[$i..($i + $win - 1)] -join "`n")
+        if ($k.Length -lt 50) { continue }
+        $aCounts[$k] = if ($aCounts.ContainsKey($k)) { $aCounts[$k] + 1 } else { 1 }
+    }
+    foreach ($k in $aCounts.Keys) {
+        $ac = $aCounts[$k]
+        $bc = if ($bCounts.ContainsKey($k)) { $bCounts[$k] } else { 0 }
+        if ($ac -ge 2 -and $ac -gt $bc) {
+            $preview = ($k.Split("`n")[0])
+            if ($preview.Length -gt 70) { $preview = $preview.Substring(0, 70) + "..." }
+            return "`n[WARNING — POSSIBLE DUPLICATION]: This edit introduced a repeated $win-line block (appears ${ac}x now, was ${bc}x), starting with: `"$preview`". Inspect the diff below and undo/remove duplicates if unintended."
+        }
+    }
+    return ""
+}
+
+function global:Compress-RepeatedStderrBlocks {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text) -or $Text.Length -lt 250) { return $Text }
+    $norm = $Text -replace "`r`n", "`n" -replace "`r", "`n"
+    # Collapse repeated blank-line-separated PowerShell error records (e.g. 10,000x CommandNotFoundException)
+    $blocks = [regex]::Split($norm, '\n{2,}')
+    if ($blocks.Count -ge 3) {
+        $out = New-Object System.Collections.Generic.List[string]
+        $i = 0
+        while ($i -lt $blocks.Count) {
+            $cur = $blocks[$i].Trim()
+            if (-not $cur) { $i++; continue }
+            $rep = 1
+            while (($i + $rep) -lt $blocks.Count -and $blocks[$i + $rep].Trim() -ceq $cur) { $rep++ }
+            $out.Add($blocks[$i])
+            if ($rep -ge 2) { $out.Add("[... identical error block repeated $($rep - 1) more time(s) ...]") }
+            $i += $rep
+        }
+        $norm = ($out -join "`n`n")
+    }
+    # Also collapse consecutive identical single lines repeated >= 3x
+    $lines = $norm.Split("`n")
+    if ($lines.Length -ge 4) {
+        $lo = New-Object System.Collections.Generic.List[string]
+        $j = 0
+        while ($j -lt $lines.Length) {
+            $cl = $lines[$j]
+            $r = 1
+            if ($cl.Trim()) {
+                while (($j + $r) -lt $lines.Length -and $lines[$j + $r] -ceq $cl) { $r++ }
+            }
+            $lo.Add($cl)
+            if ($r -ge 3) { $lo.Add("[... line repeated $($r - 1) more time(s) ...]") }
+            elseif ($r -eq 2) { $lo.Add($cl) }
+            $j += $r
+        }
+        $norm = ($lo -join "`n")
+    }
+    return $norm
 }
 
 function global:Test-CodeSyntaxAfterEdit {
@@ -958,23 +1097,32 @@ function global:Invoke-AgentToolV2 {
             $doneCnt = @($steps | Where-Object { $_.status -eq "done" }).Count
             $res = @{ ok = $true; planSteps = $steps; output = "Plan updated ($doneCnt/$($steps.Count) done)." }
         }
+        elseif ($action -eq "read_file") {
+            $p = [string]$Payload.path
+            if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for read_file." } }
+            $res = Invoke-AgentTool -State $State -Payload $Payload -IsLocal $IsLocal -RemoteIp $RemoteIp -IsSessionAuthenticated $true
+            Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok ([bool]$res.ok)
+        }
         elseif ($action -eq "write_file") {
             $p = [string]$Payload.path
             $hasContent = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("content")) -or ($null -ne $Payload.PSObject.Properties["content"])
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter." } }
             if (-not $hasContent -or $null -eq $Payload.content) { return @{ ok = $false; validationError = $true; output = "Missing required 'content' parameter for write_file (refusing to overwrite with empty content)." } }
             $snapId = Save-AgentSnapshot -State $State -ChatId $ChatId -Action $action -TargetPath $p
-            Write-FileAtomicSafe -FilePath $p -Content ([string]$Payload.content) -PreserveExistingBom $true
+            $contentStr = [string]$Payload.content
+            Write-FileAtomicSafe -FilePath $p -Content $contentStr -PreserveExistingBom $true
             $fi = Get-Item -LiteralPath $p
+            $lineCnt = 1 + ([regex]::Matches($contentStr, "`n")).Count
             $lint = Test-CodeSyntaxAfterEdit -FilePath $p
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $p -Ok $true
-            $res = @{ ok = $true; snapshotId = $snapId; path = $p; output = "Saved: $p ($($fi.Length) bytes).$lint" }
+            $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = $false; output = "Saved: $p ($lineCnt lines, $($fi.Length) bytes).$lint" }
         }
         elseif ($action -eq "patch_file") {
             $p = [string]$Payload.path
             $hasTgt = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("target")) -or ($null -ne $Payload.PSObject.Properties["target"])
             $hasRep = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("replacement")) -or ($null -ne $Payload.PSObject.Properties["replacement"])
-            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
+            if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for patch_file." } }
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
             if (-not $hasTgt -or [string]::IsNullOrEmpty([string]$Payload.target)) { return @{ ok = $false; validationError = $true; output = "Missing required 'target' parameter for patch_file." } }
             if (-not $hasRep -or $null -eq $Payload.replacement) { return @{ ok = $false; validationError = $true; output = "Missing required 'replacement' parameter for patch_file (pass empty string explicitly to delete)." } }
             $tgt = [string]$Payload.target; $rep = [string]$Payload.replacement
@@ -983,7 +1131,7 @@ function global:Invoke-AgentToolV2 {
             $m = Find-TextBlockMatch -Original $orig -Target $tgt -Replacement $rep
             if (-not $m.Found) {
                 Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$p (NOT FOUND)" -Ok $false
-                return @{ ok = $false; alreadyApplied = [bool]$m.AlreadyApplied; output = $m.Reason }
+                return @{ ok = $false; alreadyApplied = [bool]$m.AlreadyApplied; ambiguous = [bool]$m.Ambiguous; output = $m.Reason }
             }
             $snapId = Save-AgentSnapshot -State $State -ChatId $ChatId -Action $action -TargetPath $p
             $adjRep = if ($m.Strategy -in @("trim_both","relative_indent")) { Apply-ReindentedReplacement -Replacement $rep -ActualIndent $m.LeadingIndent -PatternIndent $m.PatternIndent -Eol $eol }
@@ -992,14 +1140,16 @@ function global:Invoke-AgentToolV2 {
             Write-FileAtomicSafe -FilePath $p -Content $updated -PreserveExistingBom $true
             $fi = Get-Item -LiteralPath $p
             $lint = Test-CodeSyntaxAfterEdit -FilePath $p
-            $extraNote = if ($m.ExtraMatches -gt 0) { " ($($m.ExtraMatches) additional match(es) untouched)" } else { "" }
+            $dupWarn = Test-EditIntroducedDuplication -Before $orig -After $updated
+            $diff = Format-CompactEditDiff -Before $orig -After $updated
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$p ($($m.Strategy))" -Ok $true
-            $res = @{ ok = $true; snapshotId = $snapId; path = $p; output = "Patched [$($m.Strategy)] in $p ($($fi.Length) bytes)$extraNote.$lint" }
+            $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = [bool]$diff.Truncated; output = "Patched [$($m.Strategy)] in $p ($($fi.Length) bytes).$lint$dupWarn`n$($diff.Text)" }
         }
         elseif ($action -eq "multi_edit") {
             $p = [string]$Payload.path
             $edits = @($Payload.edits)
-            if ([string]::IsNullOrWhiteSpace($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
+            if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for multi_edit." } }
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
             if (-not $edits -or $edits.Count -eq 0) { return @{ ok = $false; validationError = $true; output = "Missing non-empty 'edits' array." } }
             $orig = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
             $eol = if ($orig.Contains("`r`n")) { "`r`n" } else { "`n" }
@@ -1012,7 +1162,7 @@ function global:Invoke-AgentToolV2 {
                 }
                 $m = Find-TextBlockMatch -Original $working -Target ([string]$ed.target) -Replacement ([string]$ed.replacement)
                 if (-not $m.Found) {
-                    return @{ ok = $false; output = "multi_edit aborted (no files modified) at edit #$($ei + 1): $($m.Reason)" }
+                    return @{ ok = $false; ambiguous = [bool]$m.Ambiguous; output = "multi_edit aborted (no files modified) at edit #$($ei + 1): $($m.Reason)" }
                 }
                 $repS = [string]$ed.replacement
                 $adj = if ($m.Strategy -in @("trim_both","relative_indent")) { Apply-ReindentedReplacement -Replacement $repS -ActualIndent $m.LeadingIndent -PatternIndent $m.PatternIndent -Eol $eol }
@@ -1024,8 +1174,10 @@ function global:Invoke-AgentToolV2 {
             Write-FileAtomicSafe -FilePath $p -Content $working -PreserveExistingBom $true
             $fi = Get-Item -LiteralPath $p
             $lint = Test-CodeSyntaxAfterEdit -FilePath $p
+            $dupWarn = Test-EditIntroducedDuplication -Before $orig -After $working
+            $diff = Format-CompactEditDiff -Before $orig -After $working
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$p ($($edits.Count) edits)" -Ok $true
-            $res = @{ ok = $true; snapshotId = $snapId; path = $p; output = "Applied $($edits.Count) edits atomically [$($strategies -join ', ')] in $p ($($fi.Length) bytes).$lint" }
+            $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = [bool]$diff.Truncated; output = "Applied $($edits.Count) edits atomically [$($strategies -join ', ')] in $p ($($fi.Length) bytes).$lint$dupWarn`n$($diff.Text)" }
         }
         elseif ($action -eq "append_to_file") {
             $p = [string]$Payload.path
@@ -1137,13 +1289,22 @@ function global:Invoke-AgentToolV2 {
                     }
                     $combined = $rawOut
                     $cleanErr = if (Get-Command Format-StderrText -ErrorAction SilentlyContinue) { Format-StderrText -ErrText $errStr } else { $errStr }
-                    if ($cleanErr) { $combined += "`n[STDERR]:`n" + $cleanErr }
+                    $hasStderr = (-not [string]::IsNullOrWhiteSpace($cleanErr))
+                    if ($hasStderr) {
+                        $cleanErr = Compress-RepeatedStderrBlocks -Text $cleanErr
+                        $combined += "`n[STDERR]:`n" + $cleanErr
+                    }
                     if ([string]::IsNullOrWhiteSpace($combined)) {
                         $combined = if ($proc.ExitCode -eq 0) { "(Executed cleanly with no output. ExitCode: 0)" } else { "(Command failed with no output. ExitCode: $($proc.ExitCode))" }
                     }
                     $ok = ($proc.ExitCode -eq 0)
+                    $hdr = if ($proc.ExitCode -eq 0 -and $hasStderr) {
+                        "EXITCODE=0 (WARNING: STDERR is non-empty — inspect errors below before claiming success!)"
+                    } else {
+                        "EXITCODE=$($proc.ExitCode)"
+                    }
                     Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target $cmd -Ok $ok
-                    $res = @{ ok = $ok; exitCode = $proc.ExitCode; output = "EXITCODE=$($proc.ExitCode)`n$($combined.Trim())" }
+                    $res = @{ ok = $ok; exitCode = $proc.ExitCode; hasStderr = $hasStderr; output = "$hdr`n$($combined.Trim())" }
                 }
             } finally {
                 if ($proc) { try { $proc.Dispose() } catch {} }
@@ -1401,7 +1562,7 @@ function global:Invoke-ExecuteServerAgentLoop {
     $modelName = [string]$Run.Model
     $modeNorm = ([string]$Run.AgentMode -replace '\s+', '').ToLowerInvariant()
     if ($modeNorm -notin @("plan","confirm","turbo")) { $modeNorm = "confirm" }
-    $maxSteps = if ($Run.MaxSteps -gt 0 -and $Run.MaxSteps -le 40) { [int]$Run.MaxSteps } else { 25 }
+    $maxSteps = if ($Run.MaxSteps -gt 0) { [Math]::Max(5, [Math]::Min(150, [int]$Run.MaxSteps)) } else { 25 }
     $chatId = if ($Run.ChatId) { [string]$Run.ChatId } else { "default" }
     $remoteIp = if ($Run.RemoteIp) { [string]$Run.RemoteIp } else { "127.0.0.1" }
     $isLocal = [bool]$Run.IsLocal
@@ -1413,7 +1574,9 @@ function global:Invoke-ExecuteServerAgentLoop {
     $modelCtxLimit = if ($activeMeta -and $activeMeta.ctx -gt 0) { [int]$activeMeta.ctx }
                      elseif ($sysProf.defaultCtx) { [int]$sysProf.defaultCtx } else { 12288 }
     if ($Run.RequestedNumCtx -gt 0) {
-        $modelCtxLimit = [Math]::Max(2048, [Math]::Min($modelCtxLimit, [int]$Run.RequestedNumCtx))
+        $hardMax = if ($activeMeta -and $activeMeta.modelMaxCtx -gt 0) { [Math]::Min([int]$activeMeta.modelMaxCtx, 131072) } else { 65536 }
+        $adminMaxCtx = [Math]::Max($modelCtxLimit, $hardMax)
+        $modelCtxLimit = [Math]::Max(2048, [Math]::Min($adminMaxCtx, [int]$Run.RequestedNumCtx))
     }
 
     $nativeToolsSupported = if ($activeMeta -and $null -ne $activeMeta.supportsTools) { [bool]$activeMeta.supportsTools } else { $true }
@@ -1442,6 +1605,9 @@ function global:Invoke-ExecuteServerAgentLoop {
     $truncationRetries = 0
     $validationRetries = 0
     $nudgedOnce = $false
+    $editedCleanFiles = @{}
+    $dirtyExecFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $verifyNudged = $false
     $allowInSession = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
     try {
@@ -1738,8 +1904,16 @@ function global:Invoke-ExecuteServerAgentLoop {
                 continue
             }
 
-            # No tool calls -> final answer!
+            # No tool calls -> check post-edit verification gate once before concluding!
             if ($parsedCalls.Count -eq 0) {
+                if ($dirtyExecFiles.Count -gt 0 -and (-not $verifyNudged) -and ($maxSteps - $step) -ge 2) {
+                    $verifyNudged = $true
+                    $dirtyList = ($dirtyExecFiles | Select-Object -First 4) -join ", "
+                    [void]$messages.Add(@{ role = "assistant"; content = $replyStr })
+                    [void]$messages.Add(@{ role = "user"; content = "Before concluding: you modified ($dirtyList) since your last verification run. Run/verify it now (check EXITCODE, zero unexpected STDERR, and that the expected output file exists), then report only what the actual output shows." })
+                    Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Prompting agent to verify edited file(s) before finishing..." }
+                    continue
+                }
                 $Run.Status = "done"
                 break
             }
@@ -1817,6 +1991,35 @@ function global:Invoke-ExecuteServerAgentLoop {
                 elseif ($repeats -ge 2) { $loopHint = "`n`n" + $global:AgentRetryDirectives.RepeatWarning }
                 if ($execData.alreadyApplied) { $loopHint = "`n[Note: this edit is already present — continue to the next step.]" }
 
+                # Track freshly edited files so redundant post-edit read_file gets nudged and unverified scripts trigger a 1-time check
+                if ($execData.ok) {
+                    $normPath = if ($tp.path) { ([string]$tp.path).Trim().ToLowerInvariant() } else { "" }
+                    if ($tName -in @("write_file","patch_file","multi_edit","append_to_file") -and $normPath) {
+                        $editedCleanFiles[$normPath] = @{ Action = $tName; DiffTruncated = [bool]$execData.diffTruncated }
+                        $extDirty = [System.IO.Path]::GetExtension($normPath)
+                        if ($extDirty -in @(".ps1",".psm1",".py",".js",".mjs",".cjs",".bat",".cmd")) {
+                            [void]$dirtyExecFiles.Add([string]$tp.path)
+                            $verifyNudged = $false
+                        }
+                    } elseif ($tName -eq "read_file" -and $normPath -and $editedCleanFiles.ContainsKey($normPath)) {
+                        $ef = $editedCleanFiles[$normPath]
+                        $hasRange = ($null -ne $tp.start_line -and [int]$tp.start_line -gt 1) -or ($null -ne $tp.end_line -and [int]$tp.end_line -gt 0)
+                        if (-not $ef.DiffTruncated -and (-not $hasRange)) {
+                            $loopHint += "`n[Hint: This file has not changed since the complete diff returned by $($ef.Action) above. Trust the diff snippet to save steps.]"
+                        }
+                    } elseif ($tName -in @("undo_last_edit","delete_file","move_file")) {
+                        $editedCleanFiles.Clear()
+                    } elseif ($tName -eq "run_powershell") {
+                        $editedCleanFiles.Clear()
+                        $dirtyExecFiles.Clear()
+                    } elseif ($tName -eq "export_pdf") {
+                        $dirtyExecFiles.Clear()
+                    }
+                } elseif ($tName -eq "run_powershell") {
+                    $editedCleanFiles.Clear()
+                    $dirtyExecFiles.Clear()
+                }
+
                 Add-AgentRunEvent -State $State -Run $Run -Type "tool_result" -Data @{
                     id = $pc.id; action = $tName; ok = [bool]$execData.ok
                     output = [string]$execData.output
@@ -1893,7 +2096,14 @@ function global:Start-ServerAgentRun {
     } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
 
     $runId = "ar_" + [DateTime]::UtcNow.ToString("yyyyMMddHHmmss") + "_" + [guid]::NewGuid().ToString("N").Substring(0, 8)
-    $reqCtx = if ($Payload.options -and $null -ne $Payload.options.num_ctx) { [int]$Payload.options.num_ctx } else { 0 }
+    $reqCtx = 0
+    if ($Payload.options -and $null -ne $Payload.options.num_ctx) {
+        try { $reqCtx = [int]$Payload.options.num_ctx } catch { $reqCtx = 0 }
+    }
+    $parsedMaxSteps = 25
+    if ($Payload.maxSteps) {
+        try { $parsedMaxSteps = [Math]::Max(5, [Math]::Min(150, [int]$Payload.maxSteps)) } catch { $parsedMaxSteps = 25 }
+    }
     $run = [hashtable]::Synchronized(@{
         Id = $runId
         ChatId = if ($Payload.chatId) { [string]$Payload.chatId } else { "default" }
@@ -1904,7 +2114,7 @@ function global:Start-ServerAgentRun {
         Temperature = if ($Payload.options -and $null -ne $Payload.options.temperature) { [double]$Payload.options.temperature } else { $null }
         RequestedNumCtx = $reqCtx
         UserSystemPrompt = if ($Payload.userSystemPrompt) { [string]$Payload.userSystemPrompt } else { "" }
-        MaxSteps = if ($Payload.maxSteps) { [int]$Payload.maxSteps } else { 25 }
+        MaxSteps = $parsedMaxSteps
         InitialMessages = @($Payload.messages)
         IsLocal = $IsLocal
         RemoteIp = $RemoteIp

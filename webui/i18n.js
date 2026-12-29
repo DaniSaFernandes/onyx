@@ -260,6 +260,12 @@
       "chat.undone": "Undone",
       "chat.undoFailed": "Undo failed: {msg}",
       "chat.resumingRun": "Resuming active agent task...",
+      "settings.contextLabel": "Context Length",
+      "settings.contextHintAuto": "Auto-tuned for this PC ({auto} for {model}). Steps down automatically on 500/503.",
+      "settings.contextHintManual": "Custom limit: {val} tokens (recommended {auto} for {model}).",
+      "settings.contextHintHigh": "Above recommended {auto} for this PC — uses more VRAM and falls back automatically on 500/503.",
+      "settings.maxStepsLabel": "Max Agent Steps",
+      "settings.maxStepsHint": "Default is 25. Increase for longer multi-file tasks so the agent doesn't stop early.",
       "chat.turbo": "Turbo",
       "chat.agent": "Agent",
       "chat.ok": "OK",
@@ -582,6 +588,12 @@
       "chat.undone": "Desfeito",
       "chat.undoFailed": "Falha ao desfazer: {msg}",
       "chat.resumingRun": "A retomar tarefa ativa do agente...",
+      "settings.contextLabel": "Janela de Contexto",
+      "settings.contextHintAuto": "Ajustada automaticamente para este PC ({auto} para {model}). Reduz sozinha em caso de erro 500/503.",
+      "settings.contextHintManual": "Limite manual: {val} tokens (recomendado {auto} para {model}).",
+      "settings.contextHintHigh": "Acima do recomendado ({auto}) para este PC — usa mais VRAM e reduz automaticamente em caso de 500/503.",
+      "settings.maxStepsLabel": "Máx. de Passos do Agente",
+      "settings.maxStepsHint": "O padrão é 25. Aumenta para tarefas longas com vários ficheiros para o agente não parar cedo demais.",
       "chat.turbo": "Turbo",
       "chat.agent": "Agente",
       "chat.ok": "OK",
@@ -904,6 +916,12 @@
       "chat.undone": "Desfeito",
       "chat.undoFailed": "Falha ao desfazer: {msg}",
       "chat.resumingRun": "Retomando tarefa ativa do agente...",
+      "settings.contextLabel": "Janela de Contexto",
+      "settings.contextHintAuto": "Ajustada automaticamente para este PC ({auto} para {model}). Reduz sozinha em caso de erro 500/503.",
+      "settings.contextHintManual": "Limite manual: {val} tokens (recomendado {auto} para {model}).",
+      "settings.contextHintHigh": "Acima do recomendado ({auto}) para este PC — usa mais VRAM e reduz automaticamente em caso de 500/503.",
+      "settings.maxStepsLabel": "Máx. de Passos do Agente",
+      "settings.maxStepsHint": "O padrão é 25. Aumenta para tarefas longas com vários ficheiros para o agente não parar cedo demais.",
       "chat.turbo": "Turbo",
       "chat.agent": "Agente",
       "chat.ok": "OK",
@@ -1158,6 +1176,12 @@
       "chat.undone": "Deshecho",
       "chat.undoFailed": "Error al deshacer: {msg}",
       "chat.resumingRun": "Reanudando tarea activa del agente...",
+      "settings.contextLabel": "Ventana de contexto",
+      "settings.contextHintAuto": "Ajustada automáticamente para este PC ({auto} para {model}). Se reduce sola ante errores 500/503.",
+      "settings.contextHintManual": "Límite manual: {val} tokens (recomendado {auto} para {model}).",
+      "settings.contextHintHigh": "Por encima de lo recomendado ({auto}) para este PC — usa más VRAM y se reduce automáticamente ante 500/503.",
+      "settings.maxStepsLabel": "Máx. de pasos del agente",
+      "settings.maxStepsHint": "El valor predeterminado es 25. Súbelo para tareas largas con varios archivos.",
       "chat.agent": "Agente",
       "tier.ultra": "Ultra (24 GB+)",
       "tier.high": "Alto (14–22 GB)",
@@ -1318,6 +1342,12 @@
       "chat.undone": "Annulé",
       "chat.undoFailed": "Échec d'annulation : {msg}",
       "chat.resumingRun": "Reprise de la tâche active de l'agent...",
+      "settings.contextLabel": "Fenêtre de contexte",
+      "settings.contextHintAuto": "Réglée automatiquement pour ce PC ({auto} pour {model}). Réduit automatiquement en cas de 500/503.",
+      "settings.contextHintManual": "Limite manuelle : {val} tokens (recommandé {auto} pour {model}).",
+      "settings.contextHintHigh": "Au-dessus de la valeur recommandée ({auto}) — consomme plus de VRAM et se réduit automatiquement en cas de 500/503.",
+      "settings.maxStepsLabel": "Étapes max de l'agent",
+      "settings.maxStepsHint": "25 par défaut. Augmentez pour les tâches longues sur plusieurs fichiers.",
       "tier.ultra": "Ultra (24 Go+)",
       "tier.high": "Élevé (14–22 Go)",
       "tier.mid": "Moyen (8–12 Go)",
@@ -1463,6 +1493,12 @@
       "chat.undone": "Wiederhergestellt",
       "chat.undoFailed": "Rückgängig fehlgeschlagen: {msg}",
       "chat.resumingRun": "Aktive Agenten-Aufgabe wird fortgesetzt...",
+      "settings.contextLabel": "Kontextlänge",
+      "settings.contextHintAuto": "Automatisch auf diesen PC abgestimmt ({auto} für {model}). Senkt sich bei 500/503 automatisch.",
+      "settings.contextHintManual": "Manuelles Limit: {val} Tokens (empfohlen {auto} für {model}).",
+      "settings.contextHintHigh": "Über dem empfohlenen Wert ({auto}) — benötigt mehr VRAM und fällt bei 500/503 automatisch zurück.",
+      "settings.maxStepsLabel": "Max. Agenten-Schritte",
+      "settings.maxStepsHint": "Standard ist 25. Für längere Aufgaben erhöhen, damit der Agent nicht vorzeitig stoppt.",
       "tier.ultra": "Ultra (24 GB+)",
       "tier.high": "Hoch (14–22 GB)",
       "tier.mid": "Mittelklasse (8–12 GB)",
@@ -1565,7 +1601,13 @@
       "chat.undo": "Annulla",
       "chat.undone": "Annullato",
       "chat.undoFailed": "Annullamento fallito: {msg}",
-      "chat.resumingRun": "Ripresa attività agente in corso..."
+      "chat.resumingRun": "Ripresa attività agente in corso...",
+      "settings.contextLabel": "Lunghezza contesto",
+      "settings.contextHintAuto": "Regolata automaticamente per questo PC ({auto} per {model}). Si riduce automaticamente in caso di 500/503.",
+      "settings.contextHintManual": "Limite manuale: {val} token (consigliato {auto} per {model}).",
+      "settings.contextHintHigh": "Sopra il valore consigliato ({auto}) — usa più VRAM e si riduce automaticamente in caso di 500/503."
+      ,"settings.maxStepsLabel": "Passi max dell'agente",
+      "settings.maxStepsHint": "Predefinito: 25. Aumenta per attività lunghe multi-file."
     },
 
     "nl": {
@@ -1655,7 +1697,13 @@
       "chat.undo": "Ongedaan",
       "chat.undone": "Ongedaan gemaakt",
       "chat.undoFailed": "Ongedaan maken mislukt: {msg}",
-      "chat.resumingRun": "Actieve agenttaak hervatten..."
+      "chat.resumingRun": "Actieve agenttaak hervatten...",
+      "settings.contextLabel": "Contextlengte",
+      "settings.contextHintAuto": "Automatisch afgestemd op deze PC ({auto} voor {model}). Verlaagt automatisch bij 500/503.",
+      "settings.contextHintManual": "Handmatige limiet: {val} tokens (aanbevolen {auto} voor {model}).",
+      "settings.contextHintHigh": "Boven aanbevolen {auto} voor deze PC — gebruikt meer VRAM en valt automatisch terug bij 500/503."
+      ,"settings.maxStepsLabel": "Max. agentstappen",
+      "settings.maxStepsHint": "Standaard is 25. Verhoog voor langere taken zodat de agent niet te vroeg stopt."
     },
 
     "zh-CN": {
@@ -1775,7 +1823,13 @@
       "chat.undo": "撤销",
       "chat.undone": "已撤销",
       "chat.undoFailed": "撤销失败：{msg}",
-      "chat.resumingRun": "正在恢复活动代理任务..."
+      "chat.resumingRun": "正在恢复活动代理任务...",
+      "settings.contextLabel": "上下文长度",
+      "settings.contextHintAuto": "已根据此电脑自动调整（{model} 为 {auto}）。遇到 500/503 时自动降级。",
+      "settings.contextHintManual": "手动限制：{val} tokens（{model} 推荐 {auto}）。",
+      "settings.contextHintHigh": "高于此电脑推荐值（{auto}）— 会占用更多显存，遇到 500/503 时自动回退。"
+      ,"settings.maxStepsLabel": "代理最大步数",
+      "settings.maxStepsHint": "默认 25。调高后可让长任务不会提前结束。"
     },
 
     "ja": {
@@ -1895,7 +1949,13 @@
       "chat.undo": "元に戻す",
       "chat.undone": "元に戻しました",
       "chat.undoFailed": "元に戻せませんでした: {msg}",
-      "chat.resumingRun": "実行中のエージェントタスクを再開中..."
+      "chat.resumingRun": "実行中のエージェントタスクを再開中...",
+      "settings.contextLabel": "コンテキスト長",
+      "settings.contextHintAuto": "このPC向けに自動調整済み（{model}: {auto}）。500/503エラー時は自動で下げます。",
+      "settings.contextHintManual": "手動上限: {val} トークン（{model} 推奨: {auto}）。",
+      "settings.contextHintHigh": "推奨値（{auto}）を超えています — VRAM消費が増え、500/503発生時は自動でフォールバックします。"
+      ,"settings.maxStepsLabel": "エージェント最大ステップ数",
+      "settings.maxStepsHint": "既定値は25です。長いタスクが途中で止まらないよう増やせます。"
     }
   };
 

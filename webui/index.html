@@ -1608,6 +1608,22 @@
       transition: width 0.3s ease;
     }
     .hint-text { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; }
+    .hint-text.warn { color: var(--warn); }
+    .ctx-presets { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+    .ctx-preset-btn {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s, color 0.15s, opacity 0.15s;
+    }
+    .ctx-preset-btn:hover:not(:disabled) { background: #262626; color: var(--text-primary); border-color: #3a3a3a; }
+    .ctx-preset-btn.active { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #34d399; }
+    .ctx-preset-btn:disabled { opacity: 0.45; cursor: default; }
     .lightbox-img { max-width: 94vw; max-height: 90dvh; border-radius: 10px; }
 
     /* Responsive & iOS Standalone Safe Areas */
@@ -2007,11 +2023,30 @@
           </label>
           <input type="range" id="temp-slider" min="0" max="1.5" step="0.1" value="0.7" disabled oninput="document.getElementById('temp-val').textContent=this.value; saveSettings();" />
         </div>
+        <div class="field-group" id="admin-ctx-section">
+          <label class="field-label">
+            <span><span data-i18n="settings.contextLabel">Context Length</span> (<span id="ctx-val">Auto</span>)</span>
+            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="ctx-auto-chk" checked onchange="toggleAutoCtx(this.checked)" /> <span data-i18n="settings.auto">Auto</span>
+            </label>
+          </label>
+          <input type="range" id="ctx-slider" min="0" max="9" step="1" value="6" disabled oninput="onCtxSliderInput(this.value)" />
+          <div class="ctx-presets" id="ctx-presets"></div>
+          <div class="hint-text" id="ctx-hint"></div>
+        </div>
+        <div class="field-group" id="admin-max-steps-section">
+          <label class="field-label">
+            <span><span data-i18n="settings.maxStepsLabel">Max Agent Steps</span> (<span id="max-steps-val">25</span>)</span>
+          </label>
+          <input type="range" id="max-steps-slider" min="5" max="150" step="5" value="25" oninput="onMaxStepsInput(this.value)" />
+          <div class="ctx-presets" id="max-steps-presets"></div>
+          <div class="hint-text" data-i18n="settings.maxStepsHint">Default is 25. Increase for longer multi-file tasks so the agent doesn't stop early.</div>
+        </div>
         <div class="hint-text" data-i18n="settings.thinkHint">Thinking mode starts OFF by default for snappy replies. Toggle the lightbulb icon in the composer when you want step-by-step reasoning.</div>
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.1</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.5.2</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -2389,6 +2424,7 @@
       const tempAuto = document.getElementById("temp-auto-chk");
       const tempValEl = document.getElementById("temp-val");
       if (tempAuto && tempValEl && tempAuto.checked) tempValEl.textContent = t("settings.auto");
+      updateCtxUI();
       const tsHint = document.getElementById("tailscale-hint");
       if (tsHint && lastTailscaleInstalled !== null) {
         tsHint.innerHTML = lastTailscaleInstalled ? t("access.tsHintInstalled") : t("access.tsHintMissing");
@@ -2491,6 +2527,13 @@
       if (mgmtRow) mgmtRow.style.display = isGuest ? "none" : "flex";
       const updSec = document.getElementById("admin-update-section");
       if (updSec) updSec.style.display = isGuest ? "none" : "flex";
+      const ctxSec = document.getElementById("admin-ctx-section");
+      if (ctxSec) ctxSec.style.display = isGuest ? "none" : "flex";
+      const msSec = document.getElementById("admin-max-steps-section");
+      if (msSec) msSec.style.display = isGuest ? "none" : "flex";
+      updateCtxUI();
+      updateMaxStepsUI();
+      updateContextEstimate(getCurrentChat());
       if (isGuest) {
         const b = document.getElementById("update-banner"); if (b) b.classList.remove("open");
         const dot = document.getElementById("settings-update-dot"); if (dot) dot.classList.remove("show");
@@ -2629,6 +2672,7 @@
         updateGpuTelemetry();
         loadAuditLog();
         if (!updateStatusCache) checkForUpdates(false, false); else renderUpdateUI();
+        updateCtxUI();
       }
       document.getElementById("settings-modal").classList.add("open");
     }
@@ -3139,6 +3183,7 @@
           currentModel = "";
         }
         updateModelTriggerUI();
+        updateCtxUI();
         updateContextEstimate(getCurrentChat());
         if (document.getElementById("model-picker-popover").classList.contains("open")) renderModelPickerPopover();
       } catch (e) {}
@@ -3226,6 +3271,7 @@
       if (currentRole === "guest" && !guestPermissions.allowUncensored && meta.uncensored) return;
       currentModel = modelName;
       updateModelTriggerUI();
+      updateCtxUI();
       updateContextEstimate(getCurrentChat());
       const chat = getCurrentChat();
       if (chat && updateChatModel) {
@@ -3267,6 +3313,128 @@
       updateAgentUI(); savePrefs();
     }
 
+    const CTX_STEPS = [2048, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536, 98304, 131072];
+    const CTX_PRESETS = [4096, 8192, 16384, 24576, 32768, 65536, 131072];
+    let savedCtxAuto = true;
+    let savedNumCtx = 24576;
+
+    function formatCtxK(val) {
+      return `${Math.round(Math.max(2048, val) / 1024)}K`;
+    }
+    function getCtxLimits(modelId = currentModel) {
+      const meta = modelId ? MODEL_CATALOG[modelId] : null;
+      const autoCtx = (meta && meta.ctx > 0) ? meta.ctx : (systemProfile && systemProfile.defaultCtx > 0 ? systemProfile.defaultCtx : 12288);
+      const rawMax = (meta && meta.modelMaxCtx > 0) ? Math.min(meta.modelMaxCtx, 131072) : 65536;
+      const hardMax = Math.max(autoCtx, rawMax);
+      const steps = CTX_STEPS.filter(v => v <= hardMax);
+      if (!steps.length) steps.push(Math.max(2048, hardMax));
+      if (steps[steps.length - 1] < hardMax && hardMax <= 131072) steps.push(hardMax);
+      const label = (meta && meta.shortName) ? meta.shortName : (modelId || "model");
+      return { autoCtx, hardMax, steps, label };
+    }
+    function getEffectiveNumCtx(modelId = currentModel) {
+      const { autoCtx, hardMax } = getCtxLimits(modelId);
+      if (currentRole === "guest" || savedCtxAuto) return autoCtx;
+      return Math.max(2048, Math.min(hardMax, Number.isFinite(savedNumCtx) && savedNumCtx > 0 ? savedNumCtx : autoCtx));
+    }
+    function findNearestCtxIdx(steps, val) {
+      let best = 0, bestDiff = Infinity;
+      for (let i = 0; i < steps.length; i++) {
+        const d = Math.abs(steps[i] - val);
+        if (d < bestDiff) { bestDiff = d; best = i; }
+      }
+      return best;
+    }
+    function updateCtxUI() {
+      const chk = document.getElementById("ctx-auto-chk");
+      const slider = document.getElementById("ctx-slider");
+      const valEl = document.getElementById("ctx-val");
+      const hintEl = document.getElementById("ctx-hint");
+      const presetsEl = document.getElementById("ctx-presets");
+      if (!chk || !slider || !valEl) return;
+      const { autoCtx, hardMax, steps, label } = getCtxLimits(currentModel);
+      const effCtx = getEffectiveNumCtx(currentModel);
+      chk.checked = savedCtxAuto;
+      slider.disabled = savedCtxAuto;
+      slider.min = "0";
+      slider.max = String(Math.max(0, steps.length - 1));
+      slider.value = String(findNearestCtxIdx(steps, effCtx));
+      valEl.textContent = savedCtxAuto ? `${t("settings.auto")} · ${formatCtxK(autoCtx)}` : `${formatCtxK(effCtx)} · ${effCtx.toLocaleString()}`;
+      if (presetsEl) {
+        const chips = CTX_PRESETS.filter(v => v <= hardMax);
+        presetsEl.innerHTML = chips.map(v => {
+          const active = !savedCtxAuto && Math.abs(effCtx - v) < 512;
+          return `<button type="button" class="ctx-preset-btn${active ? " active" : ""}" onclick="selectCtxPreset(${v})">${formatCtxK(v)}</button>`;
+        }).join("");
+      }
+      if (hintEl) {
+        const isHigh = !savedCtxAuto && effCtx > autoCtx;
+        hintEl.classList.toggle("warn", isHigh);
+        if (savedCtxAuto) {
+          hintEl.textContent = t("settings.contextHintAuto", { auto: formatCtxK(autoCtx), model: label });
+        } else if (isHigh) {
+          hintEl.textContent = t("settings.contextHintHigh", { auto: formatCtxK(autoCtx), model: label, val: effCtx.toLocaleString() });
+        } else {
+          hintEl.textContent = t("settings.contextHintManual", { auto: formatCtxK(autoCtx), model: label, val: effCtx.toLocaleString() });
+        }
+      }
+    }
+    function toggleAutoCtx(isAuto) {
+      savedCtxAuto = !!isAuto;
+      if (!savedCtxAuto) {
+        const { autoCtx, hardMax } = getCtxLimits(currentModel);
+        if (!Number.isFinite(savedNumCtx) || savedNumCtx < 2048) savedNumCtx = autoCtx;
+        savedNumCtx = Math.max(2048, Math.min(hardMax, savedNumCtx));
+      }
+      saveSettings();
+      updateCtxUI();
+      updateContextEstimate(getCurrentChat());
+    }
+    function onCtxSliderInput(idxStr) {
+      const { steps } = getCtxLimits(currentModel);
+      const idx = Math.max(0, Math.min(steps.length - 1, parseInt(idxStr, 10) || 0));
+      savedCtxAuto = false;
+      savedNumCtx = steps[idx];
+      saveSettings();
+      updateCtxUI();
+      updateContextEstimate(getCurrentChat());
+    }
+    function selectCtxPreset(val) {
+      const { hardMax } = getCtxLimits(currentModel);
+      savedCtxAuto = false;
+      savedNumCtx = Math.max(2048, Math.min(hardMax, val));
+      saveSettings();
+      updateCtxUI();
+      updateContextEstimate(getCurrentChat());
+    }
+    const MAX_STEPS_PRESETS = [15, 25, 40, 60, 100, 150];
+    let savedMaxSteps = 25;
+    function getAgentMaxSteps() {
+      return Math.max(5, Math.min(150, Number.isFinite(savedMaxSteps) ? savedMaxSteps : 25));
+    }
+    function updateMaxStepsUI() {
+      const sl = document.getElementById("max-steps-slider");
+      const valEl = document.getElementById("max-steps-val");
+      const presetsEl = document.getElementById("max-steps-presets");
+      const v = getAgentMaxSteps();
+      if (sl) sl.value = String(v);
+      if (valEl) valEl.textContent = String(v);
+      if (presetsEl) {
+        presetsEl.innerHTML = MAX_STEPS_PRESETS.map(p =>
+          `<button type="button" class="ctx-preset-btn${v === p ? " active" : ""}" onclick="selectMaxStepsPreset(${p})">${p}</button>`
+        ).join("");
+      }
+    }
+    function onMaxStepsInput(valStr) {
+      savedMaxSteps = Math.max(5, Math.min(150, parseInt(valStr, 10) || 25));
+      saveSettings();
+      updateMaxStepsUI();
+    }
+    function selectMaxStepsPreset(val) {
+      savedMaxSteps = Math.max(5, Math.min(150, val));
+      saveSettings();
+      updateMaxStepsUI();
+    }
     function toggleAutoTemp(isAuto) {
       const slider = document.getElementById("temp-slider");
       slider.disabled = isAuto;
@@ -3287,6 +3455,9 @@
         localStorage.setItem(getSysPromptStorageKey(), document.getElementById("system-prompt-input").value);
         localStorage.setItem("onyx_temp", document.getElementById("temp-slider").value);
         localStorage.setItem("onyx_temp_auto", document.getElementById("temp-auto-chk").checked ? "true" : "false");
+        localStorage.setItem("onyx_ctx_auto", savedCtxAuto ? "true" : "false");
+        localStorage.setItem("onyx_num_ctx", String(savedNumCtx));
+        localStorage.setItem("onyx_agent_max_steps", String(getAgentMaxSteps()));
       } catch (e) {}
     }
     function loadSettings() {
@@ -3294,11 +3465,19 @@
       const temp = localStorage.getItem("onyx_temp") || "0.7";
       const tempAutoSaved = localStorage.getItem("onyx_temp_auto");
       const isAutoTemp = tempAutoSaved === null ? true : (tempAutoSaved === "true");
+      const ctxAutoSaved = localStorage.getItem("onyx_ctx_auto");
+      savedCtxAuto = ctxAutoSaved === null ? true : (ctxAutoSaved === "true");
+      const ctxRaw = parseInt(localStorage.getItem("onyx_num_ctx") || "", 10);
+      savedNumCtx = (Number.isFinite(ctxRaw) && ctxRaw >= 2048) ? ctxRaw : 24576;
+      const msRaw = parseInt(localStorage.getItem("onyx_agent_max_steps") || "", 10);
+      savedMaxSteps = (Number.isFinite(msRaw) && msRaw >= 5 && msRaw <= 150) ? msRaw : 25;
       document.getElementById("system-prompt-input").value = sp;
       document.getElementById("temp-slider").value = temp;
       document.getElementById("temp-auto-chk").checked = isAutoTemp;
       document.getElementById("temp-slider").disabled = isAutoTemp;
       document.getElementById("temp-val").textContent = isAutoTemp ? t("settings.auto") : temp;
+      updateCtxUI();
+      updateMaxStepsUI();
       try {
         const prefsRaw = localStorage.getItem("onyx_prefs_v1");
         if (prefsRaw) {
@@ -3578,8 +3757,7 @@
 
     function updateContextEstimate(chat) {
       const el = document.getElementById("ctx-metric"); if (!el) return;
-      const meta = MODEL_CATALOG[currentModel];
-      const maxCtx = meta ? meta.ctx : (systemProfile ? systemProfile.defaultCtx : 12288);
+      const maxCtx = getEffectiveNumCtx(currentModel);
       if (!chat || !chat.messages) { el.textContent = `0/${Math.round(maxCtx / 1024)}K`; el.classList.remove("ctx-warn", "ctx-crit"); return; }
       let chars = 0, imgTokens = 0;
       chat.messages.forEach(m => {
@@ -4101,12 +4279,13 @@
           const isAutoTemp = document.getElementById("temp-auto-chk").checked;
           const parsedTemp = parseFloat(document.getElementById("temp-slider").value);
           const streamOptions = (!isAutoTemp && Number.isFinite(parsedTemp)) ? { temperature: parsedTemp } : {};
+          if (currentRole === "admin" && !savedCtxAuto) streamOptions.num_ctx = getEffectiveNumCtx(currentModel);
           const startRes = await fetch("/api/agent/run", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chatId: chat.id, model: currentModel, messages: apiMessages,
               agentMode: agentAutonomy, thinkMode, thinkEnabled,
-              userSystemPrompt: userSysPrompt, options: streamOptions, maxSteps: 25
+              userSystemPrompt: userSysPrompt, options: streamOptions, maxSteps: getAgentMaxSteps()
             }),
             signal: abortController.signal
           });
@@ -4169,6 +4348,7 @@
           const isAutoTemp = document.getElementById("temp-auto-chk").checked;
           const parsedTemp = parseFloat(document.getElementById("temp-slider").value);
           const streamOptions = (!isAutoTemp && Number.isFinite(parsedTemp)) ? { temperature: parsedTemp } : {};
+          if (currentRole === "admin" && !savedCtxAuto) streamOptions.num_ctx = getEffectiveNumCtx(currentModel);
 
           const reqId = mintRequestId();
           activeChatRequestId = reqId;
@@ -4407,7 +4587,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.1");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.5.2");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -4724,7 +4904,7 @@
         for (const ev of (pd.events || [])) {
           const ed = ev.data || {};
           if (ev.type === "step_start") {
-            stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.generatingStep", { n: ed.step || 1 }))} (${ed.step || 1}/${ed.maxSteps || 25})</span>`;
+            stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.generatingStep", { n: ed.step || 1 }))} (${ed.step || 1}/${ed.maxSteps || getAgentMaxSteps()})</span>`;
           } else if (ev.type === "delta") {
             lastLiveThink = ed.thinking || ""; lastLiveReply = ed.content || "";
             onDelta(lastLiveThink, lastLiveReply);

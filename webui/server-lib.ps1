@@ -2577,10 +2577,15 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
     $supportsNativeTools = if ($activeMeta -and $null -ne $activeMeta.supportsTools) { [bool]$activeMeta.supportsTools } else { $true }
     $isGptOss = ($targetModel -match 'gpt-oss')
     $modelCtxLimit = if ($activeMeta -and $activeMeta.ctx -gt 0) { [int]$activeMeta.ctx } else { [int]$sys.defaultCtx }
-    # Clamp client num_ctx strictly to [2048, $modelCtxLimit] and ignore Guest overrides (prevents GPU OOM DoS!)
+    # Allow Admin/local to tune num_ctx within [2048, min(modelMaxCtx, 131072)] (fallback 65536); ignore Guest overrides (prevents GPU OOM DoS!)
     if ($AllowAgent -and $reqObj.options -and $null -ne $reqObj.options.num_ctx) {
-        $reqCtxVal = [int]$reqObj.options.num_ctx
-        if ($reqCtxVal -gt 0) { $modelCtxLimit = [Math]::Max(2048, [Math]::Min($modelCtxLimit, $reqCtxVal)) }
+        $reqCtxVal = 0
+        try { $reqCtxVal = [int]$reqObj.options.num_ctx } catch {}
+        if ($reqCtxVal -gt 0) {
+            $hardMax = if ($activeMeta -and $activeMeta.modelMaxCtx -gt 0) { [Math]::Min([int]$activeMeta.modelMaxCtx, 131072) } else { 65536 }
+            $adminMaxCtx = [Math]::Max($modelCtxLimit, $hardMax)
+            $modelCtxLimit = [Math]::Max(2048, [Math]::Min($adminMaxCtx, $reqCtxVal))
+        }
     }
 
     $thinkModeStr = if ($reqObj.thinkMode) { ([string]$reqObj.thinkMode).ToLowerInvariant() }
