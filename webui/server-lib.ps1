@@ -2534,7 +2534,13 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
         }
     } catch {
         $loopBroken = $false
-        $isCancelled = ($_.Exception -is [System.OperationCanceledException]) -or ($_.Exception.InnerException -is [System.OperationCanceledException])
+        $isCancelled = $false
+        $curEx = $_.Exception; $exDepth = 0
+        while ($curEx -and $exDepth -lt 8) {
+            if ($curEx -is [System.OperationCanceledException]) { $isCancelled = $true; break }
+            if ($curEx -is [System.Net.WebException] -and $curEx.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled) { $isCancelled = $true; break }
+            $curEx = $curEx.InnerException; $exDepth++
+        }
         if ($isCancelled) {
             $clientDisconnected = $true
         } else {
@@ -2582,7 +2588,13 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
                 }
                 $fallbackDone = $true
             } catch {
-                $isCancel2 = ($_.Exception -is [System.OperationCanceledException]) -or ($_.Exception.InnerException -is [System.OperationCanceledException])
+                $isCancel2 = $false
+                $curEx2 = $_.Exception; $exDepth2 = 0
+                while ($curEx2 -and $exDepth2 -lt 8) {
+                    if ($curEx2 -is [System.OperationCanceledException]) { $isCancel2 = $true; break }
+                    if ($curEx2 -is [System.Net.WebException] -and $curEx2.Status -eq [System.Net.WebExceptionStatus]::RequestCanceled) { $isCancel2 = $true; break }
+                    $curEx2 = $curEx2.InnerException; $exDepth2++
+                }
                 if ($isCancel2) { $fallbackDone = $true; break }
                 $ei2 = Get-WebExceptionDetails -Exception $_.Exception
                 if ($attempt -eq 1 -and $ei2.IsWebException -and ($ei2.StatusCode -in @(500, 503))) {
