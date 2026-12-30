@@ -14,6 +14,9 @@ function global:ConvertFrom-JsonLarge {
 function global:ConvertTo-PlainGraph {
     param($Obj, [int]$Depth = 0)
     if ($null -eq $Obj -or $Depth -gt 24) { return $Obj }
+    if ($Obj -is [System.Management.Automation.PSObject] -and $null -ne $Obj.BaseObject -and -not ($Obj.BaseObject -is [System.Management.Automation.PSCustomObject])) {
+        $Obj = $Obj.BaseObject
+    }
     if ($Obj -is [string] -or $Obj -is [ValueType]) { return $Obj }
     if ($Obj -is [System.Collections.IDictionary]) {
         $ht = @{}
@@ -866,7 +869,7 @@ function global:ConvertTo-SanitizedRuntimeOpts {
 function global:Get-ServerSettings {
     param($State)
     $defGroups = @{ files = $true; shell = $true; planning = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
-    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups; runtimeOpts = (Get-DefaultRuntimeOpts) }
+    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups; runtimeOpts = (Get-DefaultRuntimeOpts); modelContexts = @{} }
     if (-not $State -or -not $State.SettingsFile -or -not (Test-Path -LiteralPath $State.SettingsFile)) { return $def }
     $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
     [System.Threading.Monitor]::Enter($lk)
@@ -885,6 +888,14 @@ function global:Get-ServerSettings {
         if ($p -and $p.runtimeOpts) {
             $def.runtimeOpts = ConvertTo-SanitizedRuntimeOpts -RawOpts $p.runtimeOpts -BaseOpts $def.runtimeOpts
         }
+        if ($p -and $p.modelContexts) {
+            $mc = @{}
+            foreach ($cp in $p.modelContexts.PSObject.Properties) {
+                $cv = 0; try { $cv = [int]$cp.Value } catch {}
+                if ($cp.Name -and $cv -ge 2048) { $mc[[string]$cp.Name] = [Math]::Min(131072, $cv) }
+            }
+            $def.modelContexts = $mc
+        }
         return $def
     } catch {
         return $def
@@ -902,7 +913,8 @@ function global:Save-ServerSettings {
     try {
         $curGroups = @{ files = $true; shell = $true; planning = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
         $curRt = Get-DefaultRuntimeOpts
-        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups; runtimeOpts = $curRt }
+        $curMc = @{}
+        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups; runtimeOpts = $curRt; modelContexts = $curMc }
         if (Test-Path -LiteralPath $State.SettingsFile) {
             try {
                 $rawOld = ([System.IO.File]::ReadAllText($State.SettingsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
@@ -918,6 +930,12 @@ function global:Save-ServerSettings {
                     }
                     if ($pOld.runtimeOpts) {
                         $curRt = ConvertTo-SanitizedRuntimeOpts -RawOpts $pOld.runtimeOpts -BaseOpts $curRt
+                    }
+                    if ($pOld.modelContexts) {
+                        foreach ($cp in $pOld.modelContexts.PSObject.Properties) {
+                            $cv = 0; try { $cv = [int]$cp.Value } catch {}
+                            if ($cp.Name -and $cv -ge 2048) { $curMc[[string]$cp.Name] = [Math]::Min(131072, $cv) }
+                        }
                     }
                 }
             } catch {}
@@ -938,9 +956,19 @@ function global:Save-ServerSettings {
             if ($Cfg.ContainsKey("runtimeOpts") -and $Cfg.runtimeOpts) {
                 $curRt = ConvertTo-SanitizedRuntimeOpts -RawOpts $Cfg.runtimeOpts -BaseOpts $curRt
             }
+            if ($Cfg.ContainsKey("modelContexts") -and ($Cfg.modelContexts -is [System.Collections.IDictionary])) {
+                foreach ($mk in @($Cfg.modelContexts.Keys)) {
+                    $ms = ([string]$mk).Trim()
+                    if (-not $ms) { continue }
+                    $mv = 0; try { $mv = [int]$Cfg.modelContexts[$mk] } catch {}
+                    if ($mv -le 0) { if ($curMc.ContainsKey($ms)) { $curMc.Remove($ms) } }
+                    else { $curMc[$ms] = [Math]::Max(2048, [Math]::Min(131072, $mv)) }
+                }
+            }
         }
         $cur.enabledToolGroups = $curGroups
         $cur.runtimeOpts = $curRt
+        $cur.modelContexts = $curMc
         $tmp = "$($State.SettingsFile).tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
         [System.IO.File]::WriteAllText($tmp, ($cur | ConvertTo-Json -Depth 5 -Compress), $utf8NoBom)
         Move-Item -Path $tmp -Destination $State.SettingsFile -Force
@@ -1834,6 +1862,8 @@ function global:Get-AvailableModels {
     $ollamaOnline = $false
     $models = New-Object System.Collections.ArrayList
     $idx = 0
+    $srvCfgFitL = Get-ServerSettings -State $State
+    $kvTypeL = if ($srvCfgFitL.runtimeOpts -and $srvCfgFitL.runtimeOpts.ollamaKvCacheType) { [string]$srvCfgFitL.runtimeOpts.ollamaKvCacheType } else { "q8_0" }
     try {
         $tagsResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method GET -TimeoutSec 3
         $ollamaOnline = $true
@@ -1879,9 +1909,9 @@ function global:Get-AvailableModels {
                 $pSizeStr = if ($showInfo) { [string]$showInfo.paramSize } else { "" }
                 $pBill = 0.0
                 if ($pSizeStr -match '([\d.]+)\s*B') { [void][double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$pBill) }
-                $srvCfgFitL = Get-ServerSettings -State $State
-                $kvTypeL = if ($srvCfgFitL.runtimeOpts -and $srvCfgFitL.runtimeOpts.ollamaKvCacheType) { [string]$srvCfgFitL.runtimeOpts.ollamaKvCacheType } else { "q8_0" }
-                $fitLocal = Get-ModelFitEstimate -WeightGb $sizeGb -ParamBillions $pBill -CtxTokens $baseCtx -KvType $kvTypeL -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb) -BlockCount $bcVal -KvHeadCount $kvHVal -EmbLen $embVal
+                $savedCtxL = if ($srvCfgFitL.modelContexts -and $srvCfgFitL.modelContexts.ContainsKey($id)) { [int]$srvCfgFitL.modelContexts[$id] } else { 0 }
+                $effFitCtxL = if ($savedCtxL -ge 2048) { $savedCtxL } else { $baseCtx }
+                $fitLocal = Get-ModelFitEstimate -WeightGb $sizeGb -ParamBillions $pBill -CtxTokens $effFitCtxL -KvType $kvTypeL -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb) -BlockCount $bcVal -KvHeadCount $kvHVal -EmbLen $embVal
 
                 if ($matched) {
                     [void]$models.Add(@{
@@ -1890,9 +1920,10 @@ function global:Get-AvailableModels {
                         reason = $matched.reason
                         title = "$($matched.shortName) $($matched.reason)"
                         badge = $matched.shortName
-                        meta = "$([int][Math]::Round($baseCtx / 1024))K"
+                        meta = "$([int][Math]::Round($effFitCtxL / 1024))K"
                         color = $matched.color
                         ctx = $baseCtx
+                        savedCtx = $savedCtxL
                         modelMaxCtx = $modelMaxCtx
                         uncensored = $isUnc
                         vision = $isVis
@@ -1925,9 +1956,10 @@ function global:Get-AvailableModels {
                         reason = $reason
                         title = "$shortName $reason"
                         badge = $shortName
-                        meta = "$([int][Math]::Round($baseCtx / 1024))K"
+                        meta = "$([int][Math]::Round($effFitCtxL / 1024))K"
                         color = $color
                         ctx = $baseCtx
+                        savedCtx = $savedCtxL
                         modelMaxCtx = $modelMaxCtx
                         uncensored = $isUnc
                         vision = $isVis
@@ -2915,10 +2947,19 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
     $supportsNativeTools = if ($activeMeta -and $null -ne $activeMeta.supportsTools) { [bool]$activeMeta.supportsTools } else { $true }
     $isGptOss = ($targetModel -match 'gpt-oss')
     $modelCtxLimit = if ($activeMeta -and $activeMeta.ctx -gt 0) { [int]$activeMeta.ctx } else { [int]$sys.defaultCtx }
-    # Allow Admin/local to tune num_ctx within [2048, min(modelMaxCtx, 131072)] (fallback 65536); ignore Guest overrides (prevents GPU OOM DoS!)
-    if ($AllowAgent -and $reqObj.options -and $null -ne $reqObj.options.num_ctx) {
+    # Allow Admin/local to tune num_ctx per model (savedCtx) or per request (options.num_ctx), clamped safely; ignore Guest overrides
+    if ($AllowAgent) {
         $reqCtxVal = 0
-        try { $reqCtxVal = [int]$reqObj.options.num_ctx } catch {}
+        if ($reqObj.options -and $null -ne $reqObj.options.num_ctx) {
+            try { $reqCtxVal = [int]$reqObj.options.num_ctx } catch {}
+        } elseif ($activeMeta -and $activeMeta.savedCtx -and [int]$activeMeta.savedCtx -ge 2048) {
+            $reqCtxVal = [int]$activeMeta.savedCtx
+        } else {
+            $srvCfgCtx = Get-ServerSettings -State $State
+            if ($srvCfgCtx.modelContexts -and $srvCfgCtx.modelContexts.ContainsKey($targetModel)) {
+                $reqCtxVal = [int]$srvCfgCtx.modelContexts[$targetModel]
+            }
+        }
         if ($reqCtxVal -gt 0) {
             $hardMax = if ($activeMeta -and $activeMeta.modelMaxCtx -gt 0) { [Math]::Min([int]$activeMeta.modelMaxCtx, 131072) } else { 65536 }
             $adminMaxCtx = [Math]::Max($modelCtxLimit, $hardMax)
@@ -3416,7 +3457,7 @@ function global:Search-OllamaRegistry {
     $url = "https://ollama.com/search?q=$qEnc$sortParam"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.7"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -3491,7 +3532,7 @@ function global:Search-HuggingFaceGguf {
     $url = "https://huggingface.co/api/models?filter=gguf&search=$qEnc&sort=$sortParam&direction=-1&limit=$Limit"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.7"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -3509,7 +3550,7 @@ function global:Search-HuggingFaceGguf {
             $cls = Get-CatalogClassification -Id $id -Description "" -ExtraTags $tags
             $szInfo = Get-EstimatedModelSizeRange -Id $id -Sizes @()
             $prettyName = ($id -split '/', 2)[1]
-            $desc = "Hugging Face GGUF repository by $(($id -split '/', 2)[0]). Click Tags / Quants to pick exact quantization."
+            $desc = "Hugging Face GGUF · $(($id -split '/', 2)[0])"
             [void]$out.Add(@{
                 source = "hf"
                 id = $id
@@ -3777,7 +3818,7 @@ function global:Get-RemoteModelTags {
         $escId = [regex]::Escape($id)
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.7"
         $resp = $null; $sr = $null
         try {
             $resp = $req.GetResponse()
@@ -3794,6 +3835,14 @@ function global:Get-RemoteModelTags {
                 $pullTag = "${id}:${tName}"
                 $fitD = Get-ModelFitEstimate -WeightGb $sizeGb -CtxTokens $ctxUseT -KvType $kvTypeT -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb)
                 $fit = if ($fitD.status -eq "partial") { "tight" } elseif ($fitD.status -eq "too_large") { "slow" } else { [string]$fitD.status }
+                $hKey = if ($tName -match '(?i)q8|bf16|fp16|f16') { "qMax" }
+                        elseif ($tName -match '(?i)q6|q5') { "qQuality" }
+                        elseif ($tName -match '(?i)q4') { "qBalanced" }
+                        elseif ($tName -match '(?i)q2|q3|iq2|iq3') { "qCompact" }
+                        elseif ($sizeGb -gt 0 -and $sizeGb -le 3.5) { "qFast" }
+                        elseif ($sizeGb -gt 24) { "qHuge" }
+                        elseif ($tName -eq "latest") { "qDefault" }
+                        else { "qBalanced" }
                 [void]$tagsOut.Add(@{
                     tag = $tName
                     pullTag = $pullTag
@@ -3801,21 +3850,23 @@ function global:Get-RemoteModelTags {
                     sizeLabel = "$($m.Groups[2].Value) $unit"
                     fitStatus = $fit
                     fitDetail = $fitD
+                    hintKey = $hKey
+                    recommended = $false
                 })
-                if ($tagsOut.Count -ge 25) { break }
+                if ($tagsOut.Count -ge 30) { break }
             }
         } finally {
             if ($sr) { try { $sr.Close() } catch {} }
             if ($resp) { try { $resp.Close() } catch {} }
         }
         if ($tagsOut.Count -eq 0) {
-            [void]$tagsOut.Add(@{ tag = "latest"; pullTag = $id; sizeGb = 0; sizeLabel = "default"; fitStatus = "unknown" })
+            [void]$tagsOut.Add(@{ tag = "latest"; pullTag = $id; sizeGb = 0; sizeLabel = "default"; fitStatus = "unknown"; hintKey = "qDefault"; recommended = $true })
         }
     } else {
         $url = "https://huggingface.co/api/models/$id`?blobs=true"
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.5"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.7"
         $resp = $null; $sr = $null
         try {
             $resp = $req.GetResponse()
@@ -3827,7 +3878,7 @@ function global:Get-RemoteModelTags {
                 if (-not ($sib -is [System.Collections.IDictionary])) { continue }
                 $fn = [string]$sib["rfilename"]
                 if ($fn -notmatch '\.gguf$') { continue }
-                if ($fn -match '(?i)mmproj|lora|dflash|mtp.*lora') { continue }
+                if ($fn -match '(?i)(?:^|/)mmproj|lora|dflash|(?:^|/)mtp[-_/]|(?:^|/)draft[-_/]|imatrix') { continue }
                 $sz = if ($null -ne $sib["size"]) { [int64]$sib["size"] } else { [int64]0 }
                 $quant = ""
                 if ($fn -match '(?i)(UD-(?:IQ\d_[A-Z]+|Q\d_K(?:_[A-Z]+)?)|IQ\d_[A-Z]+|Q\d_K(?:_[A-Z]+)?|Q\d_0|Q\d_1|Q8_0|BF16|F16)') {
@@ -3859,6 +3910,10 @@ function global:Get-RemoteModelTags {
                 $pullTag = "hf.co/${id}:${q}"
                 $fitD = Get-ModelFitEstimate -WeightGb $sizeGb -CtxTokens $ctxUseT -KvType $kvTypeT -SysProfile $sys -LiveUsableVramGb ([double]$sys.usableVramGb)
                 $fit = if ($fitD.status -eq "partial") { "tight" } elseif ($fitD.status -eq "too_large") { "slow" } else { [string]$fitD.status }
+                $hKey = if ($q -match 'Q8|BF16|F16') { "qMax" }
+                        elseif ($q -match 'Q6|Q5') { "qQuality" }
+                        elseif ($q -match 'Q4|IQ4') { "qBalanced" }
+                        else { "qCompact" }
                 [void]$tagsOut.Add(@{
                     tag = $q
                     pullTag = $pullTag
@@ -3866,8 +3921,10 @@ function global:Get-RemoteModelTags {
                     sizeLabel = "$sizeGb GB"
                     fitStatus = $fit
                     fitDetail = $fitD
+                    hintKey = $hKey
+                    recommended = $false
                 })
-                if ($tagsOut.Count -ge 20) { break }
+                if ($tagsOut.Count -ge 24) { break }
             }
         } finally {
             if ($sr) { try { $sr.Close() } catch {} }
@@ -3875,7 +3932,24 @@ function global:Get-RemoteModelTags {
         }
     }
 
-    return @{ ok = $true; source = $src; id = $id; tags = @($tagsOut.ToArray()) }
+    # Highlight the single best fitting option for this PC (preferring Q4_K_M / balanced / latest that fits 100% GPU)
+    $bestIdx = -1; $bestScore = -999
+    for ($ti = 0; $ti -lt $tagsOut.Count; $ti++) {
+        $tg = $tagsOut[$ti]
+        $sc = 0
+        if ($tg.fitStatus -eq "fits") { $sc += 100 }
+        elseif ($tg.fitStatus -eq "tight") { $sc += 40 }
+        elseif ($tg.fitStatus -eq "unknown") { $sc += 10 }
+        if ($tg.hintKey -eq "qBalanced") { $sc += 25 }
+        elseif ($tg.hintKey -eq "qQuality") { $sc += 20 }
+        elseif ($tg.hintKey -eq "qDefault") { $sc += 15 }
+        if ($tg.tag -match '(?i)^q4_k_m$|^ud-q4_k_xl$') { $sc += 12 }
+        if ($tg.sizeGb -gt 0 -and $tg.fitStatus -eq "fits") { $sc += [Math]::Min(10, $tg.sizeGb * 0.5) }
+        if ($sc -gt $bestScore) { $bestScore = $sc; $bestIdx = $ti }
+    }
+    if ($bestIdx -ge 0 -and $tagsOut[$bestIdx].fitStatus -in @("fits","tight","unknown")) { $tagsOut[$bestIdx].recommended = $true }
+
+    return @{ ok = $true; source = $src; id = $id; ctxTokens = $ctxUseT; tags = [object[]]@($tagsOut.ToArray()) }
 }
 
 function global:Get-UpdateConfig {
@@ -3927,7 +4001,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.5.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.0" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -4055,7 +4129,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.5.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.0" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
@@ -4353,7 +4427,7 @@ function global:Send-HttpResponse {
               "X-Content-Type-Options: nosniff`r`n" +
               "X-Frame-Options: SAMEORIGIN`r`n" +
               "Referrer-Policy: no-referrer`r`n" +
-              "Permissions-Policy: camera=(), microphone=(), geolocation=()`r`n" +
+              "Permissions-Policy: camera=(), microphone=(self), geolocation=()`r`n" +
               $hstsHdr +
               $ExtraHeaders +
               $connHdr + "`r`n"
@@ -5035,6 +5109,35 @@ function global:Invoke-HandleClientConnection {
                     $outObj = $sysNew.Clone()
                     $outObj.ok = $true
                     Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outObj | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/models/context") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $mcp = $null; try { $mcp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $mIdC = if ($mcp -and $mcp["model"]) { ([string]$mcp["model"]).Trim() } else { "" }
+                $ctxIn = 0; if ($mcp -and $null -ne $mcp["ctx"]) { try { $ctxIn = [int]$mcp["ctx"] } catch {} }
+                if (-not $mIdC) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Missing model id."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $cleanCtx = if ($ctxIn -le 0) { 0 } else { [Math]::Max(2048, [Math]::Min(131072, $ctxIn)) }
+                    [void](Save-ServerSettings -State $State -Cfg @{ modelContexts = @{ $mIdC = $cleanCtx } })
+                    $sysC = Get-SystemHardwareProfile -State $State
+                    $srvC = Get-ServerSettings -State $State
+                    $kvC = if ($srvC.runtimeOpts -and $srvC.runtimeOpts.ollamaKvCacheType) { [string]$srvC.runtimeOpts.ollamaKvCacheType } else { "q8_0" }
+                    $availC = Get-AvailableModels -State $State -AllowUncensored $true -AllowCloudModels $false
+                    $mObjC = $null; foreach ($am in @($availC.models)) { if ($am.id -eq $mIdC) { $mObjC = $am; break } }
+                    $fitOutC = if ($mObjC) {
+                        $effC = if ($cleanCtx -gt 0) { $cleanCtx } else { [int]$mObjC.ctx }
+                        $pBillC = 0.0; if ($mObjC.paramSize -match '([\d.]+)\s*B') { [void][double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$pBillC) }
+                        Get-ModelFitEstimate -WeightGb ([double]$mObjC.sizeGb) -ParamBillions $pBillC -CtxTokens $effC -KvType $kvC -SysProfile $sysC -LiveUsableVramGb ([double]$sysC.usableVramGb) -BlockCount ([int]$mObjC.blockCount) -KvHeadCount ([int]$mObjC.kvHeadCount) -EmbLen ([int]$mObjC.embLen)
+                    } else { $null }
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "MODEL_CTX" -Target "$mIdC -> $(if($cleanCtx -eq 0){'auto'}else{$cleanCtx})" -Ok $true
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ ok = $true; model = $mIdC; savedCtx = $cleanCtx; fitDetail = $fitOutC }))) -IsHttps $isHttpsOrigin
                 }
             }
         }
@@ -6024,6 +6127,148 @@ function global:Invoke-HandleClientConnection {
                 $widR = if ($wrp -and $wrp["workspaceId"]) { [string]$wrp["workspaceId"] } else { "" }
                 $rx = Invoke-ReindexWorkspace -State $State -WorkspaceId $widR
                 Send-HttpResponse -Stream $stream -StatusCode $(if ($rx.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $rx))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/workspaces/url") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rlU = Test-RateLimit -State $State -BucketName "wsurl" -Key $rateLimitIp -Limit 20 -WindowSec 60
+                if ($rlU -gt 0) {
+                    Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Too many URL imports. Please wait a moment."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $wup = $null; try { $wup = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                    $widU = if ($wup -and $wup["workspaceId"]) { [string]$wup["workspaceId"] } else { "" }
+                    $urlIn = if ($wup -and $wup["url"]) { ([string]$wup["url"]).Trim() } else { "" }
+                    $forceU = [bool]($wup -and $wup.ContainsKey("force") -and $wup["force"])
+                    if (-not $widU -or -not $urlIn) {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Missing workspaceId or url."}')) -IsHttps $isHttpsOrigin
+                    } else {
+                        $addU = Add-WorkspaceUrl -State $State -WorkspaceId $widU -Url $urlIn -Force $forceU
+                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "WS_ADD_URL" -Target $urlIn -Ok ([bool]$addU.ok)
+                        Send-HttpResponse -Stream $stream -StatusCode $(if ($addU.ok) { 200 } elseif ($addU.duplicate) { 409 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $addU))) -IsHttps $isHttpsOrigin
+                    }
+                }
+            }
+        }
+        elseif ($path -eq "/api/docs/ocr-status") {
+            if ($method -ne "GET") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $ocrInfo = if (Get-Command Get-WinOcrInfo -ErrorAction SilentlyContinue) { Get-WinOcrInfo } else { @{ available = $false; languages = @(); activeLanguage = ""; error = "OCR module not loaded." } }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $ocrInfo))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/docs/ocr") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rlO = Test-RateLimit -State $State -BucketName "ocr" -Key $rateLimitIp -Limit 20 -WindowSec 60
+                if ($rlO -gt 0) {
+                    Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Too many OCR requests. Wait a moment."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $op = $null; try { $op = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                    $fO = if ($op -and $op["fileName"]) { [string]$op["fileName"] } else { "image.png" }
+                    $b64O = if ($op -and $op["base64"]) { ([string]$op["base64"]).Trim() -replace '^data:[^;]+;base64,', '' } else { "" }
+                    if (-not $b64O -or $b64O.Length -gt 28000000) {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid or oversized file for OCR (max 20 MB)."}')) -IsHttps $isHttpsOrigin
+                    } else {
+                        try {
+                            $ocrBytes = [Convert]::FromBase64String($b64O)
+                            $extO = [System.IO.Path]::GetExtension($fO).ToLowerInvariant()
+                            $ocrOut = if ($extO -eq ".pdf") { Invoke-WinOcrPdfBytes -Bytes $ocrBytes -MaxPages 20 } else { Invoke-WinOcrImageBytes -Bytes $ocrBytes }
+                            Send-HttpResponse -Stream $stream -StatusCode $(if ($ocrOut.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $ocrOut))) -IsHttps $isHttpsOrigin
+                        } catch {
+                            Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                        }
+                    }
+                }
+            }
+        }
+        elseif ($path -eq "/api/backup/export") {
+            if ($method -ne "GET") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $incSec = ((Get-QueryParamValue -QueryString $queryStr -Key "includeSecrets") -in @("1","true"))
+                $bk = New-OnyxBackupZipBytes -State $State -IncludeSecrets $incSec
+                if ($bk.ok -and $bk.bytes) {
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "BACKUP_EXPORT" -Target "secrets=$incSec bytes=$($bk.bytes.Length)" -Ok $true
+                    $hdrsBk = "Content-Disposition: attachment; filename=`"$($bk.fileName)`"`r`nCache-Control: no-store`r`n"
+                    Send-HttpResponse -Stream $stream -ContentType "application/zip" -BodyBytes $bk.bytes -ExtraHeaders $hdrsBk -IsHttps $isHttpsOrigin
+                } else {
+                    Send-HttpResponse -Stream $stream -StatusCode 500 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $bk))) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/backup/import") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $bpIn = $null; try { $bpIn = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $b64B = if ($bpIn -and $bpIn["base64"]) { ([string]$bpIn["base64"]).Trim() -replace '^data:[^;]+;base64,', '' } else { "" }
+                if (-not $b64B -or $b64B.Length -gt 48000000) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid or oversized backup archive (max ~35 MB)."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    try {
+                        $zipBytes = [Convert]::FromBase64String($b64B)
+                        $rst = Restore-OnyxBackupZipBytes -State $State -Bytes $zipBytes
+                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "BACKUP_IMPORT" -Target "restored=$($rst.restored) skipped=$($rst.skipped)" -Ok ([bool]$rst.ok)
+                        Send-HttpResponse -Stream $stream -StatusCode $(if ($rst.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $rst))) -IsHttps $isHttpsOrigin
+                    } catch {
+                        Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    }
+                }
+            }
+        }
+        elseif ($path -eq "/api/image-gen/config") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "GET") {
+                $igC = Get-ImageGenConfig -State $State -MaskSecrets $true
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ ok = $true; config = $igC }))) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "POST") {
+                $igIn = $null; try { $igIn = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $svIg = Save-ImageGenConfig -State $State -Cfg $igIn
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "IMAGE_GEN_CONFIG" -Target "mode=$($svIg.config.mode) enabled=$($svIg.config.enabled)" -Ok ([bool]$svIg.ok)
+                Send-HttpResponse -Stream $stream -StatusCode $(if ($svIg.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $svIg))) -IsHttps $isHttpsOrigin
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/image-gen/test") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $igT = $null; try { $igT = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $trIg = Test-ImageGenConnection -State $State -OverrideCfg $igT
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $trIg))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/image-gen/generate") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rlI = Test-RateLimit -State $State -BucketName "imggen" -Key $rateLimitIp -Limit 15 -WindowSec 60
+                if ($rlI -gt 0) {
+                    Send-HttpResponse -Stream $stream -StatusCode 429 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Too many image requests. Wait a moment."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $igG = $null; try { $igG = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                    $prG = if ($igG -and $igG["prompt"]) { [string]$igG["prompt"] } else { "" }
+                    $szG = if ($igG -and $igG["size"]) { [string]$igG["size"] } else { "" }
+                    $genRes = Invoke-ImageGeneration -State $State -Prompt $prG -SizeOverride $szG
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "IMAGE_GEN" -Target "mode=$($genRes.mode) model=$($genRes.model)" -Ok ([bool]$genRes.ok)
+                    Send-HttpResponse -Stream $stream -StatusCode $(if ($genRes.ok) { 200 } else { 400 }) -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $genRes))) -IsHttps $isHttpsOrigin
+                }
             }
         }
         elseif ($path -eq "/api/workspaces/query") {

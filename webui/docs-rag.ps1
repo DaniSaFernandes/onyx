@@ -452,7 +452,16 @@ function global:Extract-DocumentText {
         ".docx" { return Extract-DocxText -Bytes $Bytes }
         ".xlsx" { return Extract-XlsxText -Bytes $Bytes }
         ".pptx" { return Extract-PptxText -Bytes $Bytes }
-        ".pdf"  { return Extract-PdfText -Bytes $Bytes }
+        ".pdf"  {
+            $pdfRes = Extract-PdfText -Bytes $Bytes
+            if ((($pdfRes.scannedWarning -or $pdfRes.garbledWarning) -or ($pdfRes.chars -lt 40)) -and (Get-Command Invoke-WinOcrPdfBytes -ErrorAction SilentlyContinue)) {
+                $ocrRes = Invoke-WinOcrPdfBytes -Bytes $Bytes -MaxPages 20
+                if ($ocrRes.ok -and $ocrRes.chars -gt [Math]::Max(20, [int]$pdfRes.chars)) {
+                    return @{ ok = $true; text = [string]$ocrRes.text; pages = [int]$ocrRes.pages; chars = [int]$ocrRes.chars; format = "pdf"; scannedWarning = $false; garbledWarning = $false; ocrUsed = $true; ocrLang = [string]$ocrRes.lang; error = "" }
+                }
+            }
+            return $pdfRes
+        }
         default {
             try {
                 $txt = ([System.Text.Encoding]::UTF8.GetString($Bytes) -replace "^\uFEFF", "").Trim()
@@ -655,7 +664,7 @@ function global:Split-DocumentIntoCitedChunks {
 }
 
 function global:Add-WorkspaceDocument {
-    param($State, [string]$WorkspaceId, [string]$FileName, [byte[]]$Bytes, [bool]$Force = $false)
+    param($State, [string]$WorkspaceId, [string]$FileName, [byte[]]$Bytes, [bool]$Force = $false, [string]$SourceUrl = "")
     $sid = Get-SafeWorkspaceId -WorkspaceId $WorkspaceId
     if (-not $sid) { return @{ ok = $false; error = "Invalid workspace id." } }
     if (-not $Bytes -or $Bytes.Length -eq 0) { return @{ ok = $false; error = "Empty file." } }
@@ -739,6 +748,7 @@ function global:Add-WorkspaceDocument {
             id = $docId; name = $safeName; format = [string]$extRes.format; hash = $fileHash
             pages = [int]$extRes.pages; chars = [int]$extRes.chars; chunks = $newChunks.Count
             scannedWarning = [bool]$extRes.scannedWarning; garbledWarning = [bool]$extRes.garbledWarning
+            ocrUsed = [bool]$extRes.ocrUsed; ocrLang = [string]$extRes.ocrLang; url = [string]$SourceUrl
             mode = $usedMode; addedUtc = [DateTime]::UtcNow.ToString("o")
         }
         $docsList = New-Object System.Collections.ArrayList

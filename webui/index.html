@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.6.0"></script>
+  <script src="/i18n.js?v=1.7.0"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -2056,6 +2056,111 @@
       color: var(--text-muted);
       font-size: 13.5px;
     }
+    /* Redesigned clean Model Browser cards & Quantization Picker detail view */
+    .browser-card {
+      cursor: pointer;
+    }
+    .browser-card:hover { border-color: rgba(96,165,250,0.45); background: #1c1d21; }
+    .browser-card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .browser-fit-dot {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .browser-fit-dot::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #6b7280;
+      flex-shrink: 0;
+    }
+    .browser-fit-dot.fits { color: #6ee7b7; }
+    .browser-fit-dot.fits::before { background: #10b981; }
+    .browser-fit-dot.tight, .browser-fit-dot.partial { color: #fcd34d; }
+    .browser-fit-dot.tight::before, .browser-fit-dot.partial::before { background: #f59e0b; }
+    .browser-fit-dot.slow, .browser-fit-dot.disk_low { color: #fca5a5; }
+    .browser-fit-dot.slow::before, .browser-fit-dot.disk_low::before { background: #ef4444; }
+    .browser-detail-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .browser-detail-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--text-primary);
+      word-break: break-word;
+    }
+    .browser-detail-desc {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+      margin-bottom: 14px;
+    }
+    .quant-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .quant-row {
+      background: #171717;
+      border: 1px solid #262626;
+      border-radius: 10px;
+      padding: 11px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.14s, background 0.14s;
+    }
+    .quant-row:hover { border-color: #3a3a3a; background: #1b1b1b; }
+    .quant-row.recommended {
+      border-color: rgba(16,185,129,0.5);
+      background: rgba(16,185,129,0.06);
+    }
+    .quant-row-main {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .quant-info { display: flex; flex-direction: column; gap: 2px; min-width: 170px; flex: 1; }
+    .quant-name-line { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .quant-name { font-size: 13px; font-weight: 600; font-family: "Cascadia Code", Consolas, monospace; color: var(--text-primary); }
+    .quant-hint { font-size: 11.5px; color: var(--text-muted); }
+    .quant-fit-col { display: flex; flex-direction: column; gap: 4px; min-width: 145px; align-items: flex-end; }
+    .quant-size-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+    .quant-bar { width: 120px; height: 4px; border-radius: 999px; background: #262626; overflow: hidden; }
+    .quant-bar-fill { height: 100%; border-radius: 999px; background: #10b981; }
+    .quant-bar-fill.partial, .quant-bar-fill.tight { background: #f59e0b; }
+    .quant-bar-fill.slow, .quant-bar-fill.disk_low { background: #ef4444; }
+    .model-ctx-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #222;
+      flex-wrap: wrap;
+    }
+    .model-ctx-controls { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--text-secondary); }
+    .model-ctx-sel { padding: 3px 7px; font-size: 11.5px; min-width: 96px; }
     .browser-foot {
       padding: 10px 20px;
       border-top: 1px solid var(--border);
@@ -2068,9 +2173,11 @@
       flex-shrink: 0;
       gap: 10px;
     }
+    #browser-status-text { white-space: nowrap; }
     @media (max-width: 680px) {
       .browser-modal-card { width: 98vw; height: 92vh; }
       .browser-grid { grid-template-columns: 1fr; }
+      #browser-pick-hint { display: none !important; }
     }
     .lightbox-img { max-width: 94vw; max-height: 90dvh; border-radius: 10px; }
 
@@ -2513,6 +2620,10 @@
               <span data-i18n="compare.title">Compare two models side by side</span>
               <span id="tools-pop-cmp-state" style="font-size:11px; color:var(--text-muted);"></span>
             </button>
+            <button type="button" class="tools-pop-item" id="tools-pop-img-btn" onclick="closeComposerToolsPopover(); startImaginePrompt();">
+              <span data-i18n="imgGen.menuBtn">Generate image (/imagine)</span>
+              <span style="font-size:11px; color:var(--text-muted);">🎨</span>
+            </button>
           </div>
           <input type="file" id="image-input" accept="image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.xml,.yaml,.yml,.ps1,.bat,.cmd,.py,.js,.ts,.html,.css,.log,.ini,.conf,.sql,.sh,.cs,.cpp,.c,.h,.java,.go,.rs,.php,.toml,.env" multiple style="display:none" onchange="handleFileSelect(event)" />
           <textarea id="prompt-input" rows="1" placeholder="Ask anything..." data-i18n-placeholder="composer.placeholder" onkeydown="handleKey(event)" oninput="autoResize(this); handleSlashInput(this);"></textarea>
@@ -2646,7 +2757,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.6.0</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.0</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -2731,6 +2842,22 @@
           <span class="hint-text" style="font-size:12px; color:var(--text-secondary);" data-i18n="feedback.settingsPrompt">Found a bug or have an idea?</span>
           <button type="button" class="btn-secondary" onclick="closeSettingsModal(); openFeedbackModal();" data-i18n="feedback.sidebarBtn">Report Bug / Idea</button>
         </div>
+        <div class="field-group" id="admin-backup-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span data-i18n="backup.title">Backup &amp; Restore</span>
+            <span class="hint-text" style="font-size:11px;" data-i18n="backup.hint">.zip archive</span>
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:6px; font-size:11.5px; color:var(--text-secondary); margin-bottom:4px;">
+            <input type="checkbox" id="backup-include-secrets-chk" />
+            <span data-i18n="backup.includeSecrets">Include API keys, PINs &amp; accounts (keep file private)</span>
+          </label>
+          <div class="field-row" style="gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="exportOnyxBackup()" data-i18n="backup.exportBtn">Export Backup (.zip)</button>
+            <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:12px;" onclick="document.getElementById('backup-import-input').click()" data-i18n="backup.importBtn">Restore Backup (.zip)</button>
+            <input type="file" id="backup-import-input" accept=".zip" style="display:none;" onchange="handleBackupImportFile(event)" />
+          </div>
+          <div class="hint-text" id="backup-status-msg" style="font-size:11px;"></div>
+        </div>
         <div class="field-row" id="admin-chats-mgmt-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
           <button type="button" class="btn-secondary" onclick="exportAllChatsJson()" data-i18n="settings.exportAll">Export All (.json)</button>
           <button type="button" class="btn-secondary" style="color:#fca5a5; border-color:rgba(239,68,68,0.35);" onclick="requestClearAllChats()" data-i18n="settings.clearAll">Clear All Chats</button>
@@ -2744,33 +2871,78 @@
         </button>
         <div class="field-group">
           <label class="field-label">
+            <span data-i18n="models.installedTitle">Installed Models</span>
+            <span class="hint-text" style="font-size:11px; font-weight:400;" data-i18n="models.perModelCtxHint">Context saves per model</span>
+          </label>
+          <div class="model-card-list" id="installed-models-list"></div>
+        </div>
+        <div class="field-group" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
             <span data-i18n="models.recommended">Recommended for this PC</span>
             <span class="model-tag-pill" id="models-tier-badge" data-i18n="models.detecting" style="cursor:pointer;" onclick="switchSettingsTab('system')" title="Click to switch Total / Free VRAM mode">Detecting...</span>
           </label>
           <div class="hint-text" id="models-hw-hint" data-i18n="models.hwChecking">Checking your hardware to match the best local Ollama models.</div>
           <div class="model-card-list" id="recommended-models-list"></div>
         </div>
-        <div class="field-group" style="border-top:1px solid var(--border); padding-top:12px;">
-          <label class="field-label" data-i18n="models.installCustom">Install any Ollama tag</label>
-          <div class="field-row">
-            <input type="text" class="field-input" id="custom-model-input" placeholder="e.g. mistral:7b or phi4:latest" data-i18n-placeholder="models.customPlaceholder" onkeydown="if(event.key==='Enter') installCustomModel();" />
-            <button type="button" class="btn-secondary" onclick="installCustomModel()" data-i18n="models.install">Install</button>
+        <details style="border-top:1px solid var(--border); padding-top:10px; font-size:12px; color:var(--text-muted);">
+          <summary style="cursor:pointer; user-select:none;" data-i18n="models.installCustomAdvanced">Advanced: Install by exact tag</summary>
+          <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+            <div class="field-row">
+              <input type="text" class="field-input" id="custom-model-input" placeholder="e.g. mistral:7b or phi4:latest" data-i18n-placeholder="models.customPlaceholder" onkeydown="if(event.key==='Enter') installCustomModel();" />
+              <button type="button" class="btn-secondary" onclick="installCustomModel()" data-i18n="models.install">Install</button>
+            </div>
+            <div class="pull-progress-wrap" id="custom-pull-progress">
+              <div class="pull-progress-label"><span id="custom-pull-status" data-i18n="models.starting">Starting...</span><span id="custom-pull-pct">0%</span></div>
+              <div class="vram-bar-bg"><div class="vram-bar-fill" id="custom-pull-bar"></div></div>
+            </div>
           </div>
-          <div class="pull-progress-wrap" id="custom-pull-progress">
-            <div class="pull-progress-label"><span id="custom-pull-status" data-i18n="models.starting">Starting...</span><span id="custom-pull-pct">0%</span></div>
-            <div class="vram-bar-bg"><div class="vram-bar-fill" id="custom-pull-bar"></div></div>
-          </div>
-        </div>
-        <div class="field-group" style="border-top:1px solid var(--border); padding-top:12px;">
-          <label class="field-label" data-i18n="models.installedTitle">Installed Models</label>
-          <div class="model-card-list" id="installed-models-list"></div>
-        </div>
+        </details>
       </div>
 
       <div class="settings-pane" id="pane-providers">
         <div class="hint-text" data-i18n="providers.hint">Add OpenAI, Anthropic, OpenRouter, Groq, DeepSeek, Gemini, or any OpenAI-compatible server (LM Studio, llama-server, vLLM). Keys stay encrypted by Windows NTFS ACLs and are never shown back to the browser.</div>
         <div class="preset-pills-row" id="provider-presets-row"></div>
         <div class="sys-item-list" id="providers-list"><div class="sys-item-empty" data-i18n="providers.empty">No cloud providers configured yet. Click a preset above to add one.</div></div>
+        <div class="field-group" id="image-gen-section" style="border-top:1px solid var(--border); padding-top:14px; margin-top:6px;">
+          <label class="field-label">
+            <span data-i18n="imgGen.title">Image Generation (/imagine)</span>
+            <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--text-secondary); font-weight:400;">
+              <input type="checkbox" id="imggen-enabled-chk" />
+              <span data-i18n="access.enabled">Enabled</span>
+            </label>
+          </label>
+          <div class="hint-text" data-i18n="imgGen.hint">Generate images inline using /imagine in chat via an OpenAI-compatible API, Automatic1111/Forge, or ComfyUI.</div>
+          <div class="runtime-grid">
+            <select class="browser-select" id="imggen-mode-select" style="width:100%;" onchange="onImageGenModeChange()">
+              <option value="openai" data-i18n="imgGen.modeOpenai">OpenAI / Compatible API</option>
+              <option value="provider" data-i18n="imgGen.modeProvider">Reuse Saved Provider</option>
+              <option value="a1111" data-i18n="imgGen.modeA1111">Automatic1111 / Forge (Local)</option>
+              <option value="comfyui" data-i18n="imgGen.modeComfy">ComfyUI (Local)</option>
+            </select>
+            <select class="browser-select" id="imggen-size-select" style="width:100%;">
+              <option value="512x512">512×512</option>
+              <option value="768x768">768×768</option>
+              <option value="1024x1024" selected>1024×1024</option>
+              <option value="1024x1792">1024×1792</option>
+              <option value="1792x1024">1792×1024</option>
+            </select>
+          </div>
+          <div id="imggen-provider-row" style="display:none;">
+            <select class="browser-select" id="imggen-provider-select" style="width:100%;"></select>
+          </div>
+          <div class="runtime-grid" id="imggen-endpoint-row">
+            <input type="text" class="field-input" id="imggen-url-input" placeholder="https://api.openai.com/v1" oninput="this.dataset.touched='1'" />
+            <input type="password" class="field-input" id="imggen-key-input" placeholder="API Key (optional for local)" />
+          </div>
+          <input type="text" class="field-input" id="imggen-model-input" placeholder="Model / checkpoint (e.g. gpt-image-1, dall-e-3)" data-i18n-placeholder="imgGen.modelPlaceholder" />
+          <div class="field-row" style="justify-content:space-between;">
+            <span class="hint-text" id="imggen-status-msg" style="font-size:11px;"></span>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn-secondary" style="padding:4px 10px; font-size:11px;" onclick="testImageGenConfig(this)" data-i18n="providers.testBtn">Test &amp; Load</button>
+              <button type="button" class="btn-primary" style="padding:4px 10px; font-size:11px;" onclick="saveImageGenConfig()" data-i18n="access.save">Save</button>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="settings-pane" id="pane-access">
@@ -3028,67 +3200,64 @@
     </div>
   </div>
 
-  <!-- Model Browser Modal (Big Pop-Out Search & Downloader) -->
+  <!-- Model Browser Modal (Clean Browse Grid + Quantization Picker Drawer) -->
   <div class="modal-overlay" id="model-browser-modal" role="dialog" aria-modal="true" aria-labelledby="model-browser-title" onclick="if(event.target===this) closeModelBrowserModal();">
     <div class="browser-modal-card">
       <div class="browser-head">
         <div class="browser-head-top">
           <div class="browser-head-title">
+            <button type="button" class="btn-secondary" id="browser-back-btn" style="display:none; padding:4px 10px; font-size:12px;" onclick="closeBrowserDetail()">← <span data-i18n="browser.backBtn">Back</span></button>
             <h3 id="model-browser-title" data-i18n="browser.title">Model Library &amp; Search</h3>
             <span class="model-tag-pill" id="browser-vram-pill">--</span>
           </div>
           <button type="button" class="icon-btn" aria-label="Close" onclick="closeModelBrowserModal()">✕</button>
         </div>
-        <div class="browser-search-row">
-          <input type="text" class="browser-search-input" id="browser-search-input" placeholder="Search any model (e.g. qwen3-coder, gemma, llama, abliterated)..." data-i18n-placeholder="browser.searchPlaceholder" oninput="scheduleModelBrowserSearch()" onkeydown="if(event.key==='Enter') runModelBrowserSearch(true);" />
-          <button type="button" class="btn-secondary" onclick="runModelBrowserSearch(true)" data-i18n="browser.searchBtn">Search</button>
-          <button type="button" class="btn-secondary" onclick="clearModelBrowserSearch()" data-i18n="browser.clearBtn">Clear</button>
-        </div>
-        <div class="browser-filter-bar">
-          <div class="browser-pills" id="browser-category-pills">
-            <button type="button" class="browser-pill active" data-cat="all" onclick="setBrowserCategory('all')" data-i18n="browser.catAll">All</button>
-            <button type="button" class="browser-pill" data-cat="coding" onclick="setBrowserCategory('coding')" data-i18n="browser.catCoding">Coding</button>
-            <button type="button" class="browser-pill" data-cat="text" onclick="setBrowserCategory('text')" data-i18n="browser.catText">Text / General</button>
-            <button type="button" class="browser-pill" data-cat="vision" onclick="setBrowserCategory('vision')" data-i18n="browser.catVision">Vision</button>
+        <div id="browser-browse-controls">
+          <div class="browser-search-row">
+            <input type="text" class="browser-search-input" id="browser-search-input" placeholder="Search any model (e.g. qwen, gemma, llama, coding, uncensored)..." data-i18n-placeholder="browser.searchPlaceholder" oninput="scheduleModelBrowserSearch()" onkeydown="if(event.key==='Enter') runModelBrowserSearch(true);" />
+            <button type="button" class="btn-secondary" onclick="runModelBrowserSearch(true)" data-i18n="browser.searchBtn">Search</button>
+            <button type="button" class="btn-secondary" onclick="clearModelBrowserSearch()" data-i18n="browser.clearBtn">Clear</button>
           </div>
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <select class="browser-select" id="browser-source-select" onchange="runModelBrowserSearch(true)">
-              <option value="all" data-i18n="browser.srcAll">All sources</option>
-              <option value="ollama">Ollama Library</option>
-              <option value="hf">Hugging Face GGUF</option>
-            </select>
-            <select class="browser-select" id="browser-ctx-select" onchange="browserTagsCache.clear(); runModelBrowserSearch(true);" title="Context size for VRAM fit estimate">
-              <option value="4096">Fit @ 4K</option>
-              <option value="8192" selected>Fit @ 8K</option>
-              <option value="16384">Fit @ 16K</option>
-              <option value="32768">Fit @ 32K</option>
-            </select>
-            <select class="browser-select" id="browser-sort-select" onchange="runModelBrowserSearch(true)">
-              <option value="popular" data-i18n="browser.sortPopular">Most popular</option>
-              <option value="newest" data-i18n="browser.sortNewest">Newest</option>
-            </select>
+          <div class="browser-filter-bar" style="margin-top:8px;">
+            <div class="browser-pills" id="browser-category-pills">
+              <button type="button" class="browser-pill active" data-cat="all" onclick="setBrowserQuickFilter('all')" data-i18n="browser.catAll">All</button>
+              <button type="button" class="browser-pill" data-cat="coding" onclick="setBrowserQuickFilter('coding')" data-i18n="browser.catCoding">Coding</button>
+              <button type="button" class="browser-pill" data-cat="text" onclick="setBrowserQuickFilter('text')" data-i18n="browser.catText">General</button>
+              <button type="button" class="browser-pill" data-cat="vision" onclick="setBrowserQuickFilter('vision')" data-i18n="browser.catVision">Vision</button>
+              <button type="button" class="browser-pill uncensored" data-cat="uncensored" onclick="setBrowserQuickFilter('uncensored')" data-i18n="browser.uncOnly">Uncensored</button>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--text-secondary); cursor:pointer;">
+                <input type="checkbox" id="browser-fits-chk" onchange="renderModelBrowserResults()" />
+                <span data-i18n="browser.fitsOnly">Fits my PC</span>
+              </label>
+              <select class="browser-select" id="browser-ctx-select" onchange="onBrowserCtxChange(this.value)" title="Context size for VRAM fit estimate">
+                <option value="4096">Fit @ 4K</option>
+                <option value="8192" selected>Fit @ 8K</option>
+                <option value="16384">Fit @ 16K</option>
+                <option value="32768">Fit @ 32K</option>
+              </select>
+              <select class="browser-select" id="browser-source-select" onchange="runModelBrowserSearch(true)">
+                <option value="all" data-i18n="browser.srcAll">All sources</option>
+                <option value="ollama">Ollama</option>
+                <option value="hf">HF GGUF</option>
+              </select>
+              <select class="browser-select" id="browser-sort-select" onchange="runModelBrowserSearch(true)">
+                <option value="popular" data-i18n="browser.sortPopular">Most popular</option>
+                <option value="newest" data-i18n="browser.sortNewest">Newest</option>
+              </select>
+            </div>
           </div>
-        </div>
-        <div class="browser-subfilter-row">
-          <div class="browser-pills">
-            <span class="browser-subfilter-label" id="browser-subfilter-label" data-i18n="browser.subFilterAll">Filter:</span>
-            <button type="button" class="browser-subpill active" data-unc="all" onclick="setBrowserUncensored('all')" data-i18n="browser.uncAll">All</button>
-            <button type="button" class="browser-subpill" data-unc="exclude" onclick="setBrowserUncensored('exclude')" data-i18n="browser.uncStandard">Standard</button>
-            <button type="button" class="browser-subpill uncensored" data-unc="only" onclick="setBrowserUncensored('only')" data-i18n="browser.uncOnly">Unfiltered / Abliterated</button>
-          </div>
-          <label style="display:inline-flex; align-items:center; gap:5px; font-size:11.5px; color:var(--text-secondary); cursor:pointer;">
-            <input type="checkbox" id="browser-fits-chk" onchange="renderModelBrowserResults()" />
-            <span data-i18n="browser.fitsOnly">Fits my VRAM</span>
-          </label>
         </div>
       </div>
       <div class="browser-body">
         <div class="browser-warn-bar" id="browser-warn-bar"></div>
         <div class="browser-grid" id="browser-results-grid"></div>
+        <div id="browser-detail-view" style="display:none;"></div>
       </div>
       <div class="browser-foot">
         <span id="browser-status-text">--</span>
-        <span data-i18n="browser.hfNote">HF GGUF models pull directly via Ollama (hf.co/owner/repo:quant).</span>
+        <span id="browser-pick-hint" data-i18n="browser.pickHint">Click any model to pick a quantization and size before downloading.</span>
       </div>
     </div>
   </div>
@@ -3520,6 +3689,10 @@
       const canAgent = (currentRole === "admin" || (currentRole === "member" && !!guestPermissions.allowAgent));
       document.getElementById("logout-btn").style.display = (!isLocalClient || isRestricted) ? "inline-flex" : "none";
       document.getElementById("guest-mode-badge").style.display = isGuest ? "inline-flex" : "none";
+      const bkpSec = document.getElementById("admin-backup-section");
+      if (bkpSec) bkpSec.style.display = (currentRole === "admin") ? "flex" : "none";
+      const imgMenuBtn = document.getElementById("tools-pop-img-btn");
+      if (imgMenuBtn) imgMenuBtn.style.display = (currentRole === "admin") ? "flex" : "none";
       document.getElementById("agent-pill-btn").style.display = canAgent ? "inline-flex" : "none";
       document.getElementById("shutdown-all-btn").style.display = isRestricted ? "none" : "inline-flex";
       document.getElementById("tab-btn-models").style.display = isRestricted ? "none" : "inline-flex";
@@ -3706,11 +3879,12 @@
         if (!updateStatusCache) checkForUpdates(false, false); else renderUpdateUI();
         updateCtxUI();
       }
+      if (typeof loadImageGenConfig === "function" && currentRole === "admin") loadImageGenConfig();
       document.getElementById("settings-modal").classList.add("open");
     }
     function closeSettingsModal() { document.getElementById("settings-modal").classList.remove("open"); }
     function getFeedbackSysInfoText() {
-      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.6.0").replace(/^v/i, "");
+      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.0").replace(/^v/i, "");
       const sp = systemProfile || {};
       const lines = [
         `Onyx version: v${ver}`,
@@ -3745,7 +3919,7 @@
       document.querySelectorAll(".settings-tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
       document.querySelectorAll(".settings-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${tab}`));
       if (tab === "system" && currentRole === "admin") { loadRuntimeOpts(); loadAuditLog(); loadSystemTools(); loadRagStatus(); loadBgJobs(); loadMcpServers(); }
-      if (tab === "providers" && currentRole === "admin") { loadProviders(); }
+      if (tab === "providers" && currentRole === "admin") { loadProviders(); if (typeof loadImageGenConfig === "function") loadImageGenConfig(); }
       if (tab === "access" && currentRole === "admin") { loadTeamUsers(); }
       if (tab === "models" && currentRole === "admin") { fetchSystemProfile(); renderModelsManager(); }
     }
@@ -4128,10 +4302,100 @@
       }
     }
 
+    function buildCtxOptionsForModel(m) {
+      const hardMax = (m && m.modelMaxCtx > 0) ? Math.min(m.modelMaxCtx, 131072) : 65536;
+      const autoLabel = `${t("settings.auto")} (${formatCtxK(m.ctx || (systemProfile?.defaultCtx || 12288))})`;
+      const presets = [4096, 8192, 16384, 24576, 32768, 65536, 131072].filter(v => v <= Math.max(hardMax, m.savedCtx || 0, 24576));
+      if (m.savedCtx > 0 && !presets.includes(m.savedCtx)) presets.push(m.savedCtx);
+      presets.sort((a, b) => a - b);
+      let html = `<option value="0" ${!(m.savedCtx > 0) ? "selected" : ""}>${escapeHtml(autoLabel)}</option>`;
+      presets.forEach(v => {
+        html += `<option value="${v}" ${m.savedCtx === v ? "selected" : ""}>${formatCtxK(v)}</option>`;
+      });
+      return html;
+    }
+
+    async function savePerModelContext(modelId, ctxVal, selEl) {
+      if (currentRole !== "admin" || !modelId) return;
+      const numVal = parseInt(ctxVal, 10) || 0;
+      if (selEl) selEl.disabled = true;
+      try {
+        const r = await fetch("/api/models/context", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: modelId, ctx: numVal })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        if (MODEL_CATALOG[modelId]) {
+          MODEL_CATALOG[modelId].savedCtx = d.savedCtx || 0;
+          if (d.fitDetail) MODEL_CATALOG[modelId].fitDetail = d.fitDetail;
+          const effCtx = d.savedCtx > 0 ? d.savedCtx : MODEL_CATALOG[modelId].ctx;
+          MODEL_CATALOG[modelId].meta = formatCtxK(effCtx);
+        }
+        renderModelsManager();
+        updateCtxUI();
+        updateModelTriggerUI();
+        showToast(numVal > 0 ? t("models.ctxSavedToast", { model: MODEL_CATALOG[modelId]?.shortName || modelId, ctx: formatCtxK(numVal) }) : t("models.ctxResetToast", { model: MODEL_CATALOG[modelId]?.shortName || modelId }), "success", 2200);
+      } catch (e) {
+        showToast(e.message || t("chat.saveFailed"), "error");
+        renderModelsManager();
+      } finally {
+        if (selEl) selEl.disabled = false;
+      }
+    }
+
+    function openRecommendedInBrowser(tag) {
+      if (!tag) return;
+      const baseId = String(tag).split(":")[0];
+      openModelBrowserModal();
+      openBrowserDetail({ source: "ollama", id: baseId, pullTag: tag, description: "", url: `https://ollama.com/library/${baseId}` });
+    }
+
     function renderModelsManager() {
       const recBox = document.getElementById("recommended-models-list");
       const instBox = document.getElementById("installed-models-list");
       if (!recBox || !instBox) return;
+
+      const installed = getAllowedModels().filter(m => !m.isCloud);
+      if (installed.length === 0) {
+        instBox.innerHTML = `<div class="hint-text">${escapeHtml(t("models.noInstalled"))}</div>`;
+      } else {
+        instBox.innerHTML = installed.map(m => {
+          const fd = m.fitDetail || null;
+          const fitCls = fd ? (fd.status === "fits" ? "fits" : (fd.status === "partial" || fd.status === "tight" ? "tight" : (fd.status === "too_large" || fd.status === "disk_low" ? "slow" : ""))) : "";
+          const fitTxt = formatDetailFitLabel(m);
+          const capsShort = [m.vision ? t("models.visionBadge") : "", m.supportsThink ? t("browser.badgeReasoning") : ""].filter(Boolean).join(" · ");
+          return `
+          <div class="model-mgr-card">
+            <div class="model-mgr-top">
+              <div class="model-mgr-info">
+                <div class="model-mgr-title">
+                  <span class="model-dot" style="background:${escapeHtml(m.color || '#94a3b8')};"></span>
+                  <span>${escapeHtml(m.shortName)}</span>
+                  ${m.sizeGb > 0 ? `<span class="model-tag-pill">${escapeHtml(String(m.sizeGb))} GB</span>` : ""}
+                  ${capsShort ? `<span class="hint-text" style="font-size:11px;">${escapeHtml(capsShort)}</span>` : ""}
+                </div>
+                <div class="model-mgr-sub" style="font-family:var(--font-mono); font-size:11px; color:var(--text-muted);">${escapeHtml(m.id)}</div>
+              </div>
+              <button type="button" class="btn-secondary" style="padding:4px 9px; font-size:11px; color:#fca5a5; border-color:rgba(239,68,68,0.3); flex-shrink:0;" data-delete-id="${escapeHtml(m.id)}">${escapeHtml(t("models.delete"))}</button>
+            </div>
+            <div class="model-ctx-row">
+              <label class="model-ctx-controls">
+                <span>${escapeHtml(t("settings.contextLabel"))}</span>
+                <select class="browser-select model-ctx-sel" data-ctx-model="${escapeHtml(m.id)}">${buildCtxOptionsForModel(m)}</select>
+              </label>
+              ${fitTxt ? `<span class="browser-fit-dot ${escapeHtml(fitCls)}">${escapeHtml(fitTxt)}</span>` : ""}
+            </div>
+          </div>`;
+        }).join("");
+        instBox.querySelectorAll("[data-delete-id]").forEach(btn => {
+          btn.addEventListener("click", () => requestDeleteModel(btn.dataset.deleteId));
+        });
+        instBox.querySelectorAll("[data-ctx-model]").forEach(sel => {
+          sel.addEventListener("change", () => savePerModelContext(sel.dataset.ctxModel, sel.value, sel));
+        });
+      }
 
       const recs = (systemProfile && Array.isArray(systemProfile.recommendedModels)) ? systemProfile.recommendedModels : [];
       if (recs.length === 0) {
@@ -4143,7 +4407,10 @@
           const prog = pullProgressMap.get(m.id) || { status: t("models.downloading"), pct: 0 };
           const actionHtml = m.installed
             ? `<span class="model-installed-pill">${escapeHtml(t("models.installedPill"))}</span>`
-            : `<button type="button" class="btn-secondary" style="padding:4px 10px; font-size:11.5px; flex-shrink:0;" data-pull-id="${escapeHtml(m.id)}" data-pull-slug="${slug}" ${pulling ? "disabled" : ""}>${escapeHtml(pulling ? t("models.installing") : t("models.install"))}</button>`;
+            : `<div style="display:flex; gap:5px; flex-shrink:0;">
+                <button type="button" class="btn-secondary" style="padding:4px 8px; font-size:11px;" data-browse-rec="${escapeHtml(m.id)}">${escapeHtml(t("browser.versionsBtn"))}</button>
+                <button type="button" class="btn-primary" style="padding:4px 10px; font-size:11.5px;" data-pull-id="${escapeHtml(m.id)}" data-pull-slug="${slug}" ${pulling ? "disabled" : ""}>${escapeHtml(pulling ? t("models.installing") : t("models.install"))}</button>
+              </div>`;
           return `
             <div class="model-mgr-card">
               <div class="model-mgr-top">
@@ -4151,7 +4418,6 @@
                   <div class="model-mgr-title">
                     <span class="model-dot" style="background:${escapeHtml(m.color || '#94a3b8')};"></span>
                     <span>${escapeHtml(m.shortName)}</span>
-                    <span class="model-tag-pill">${escapeHtml(m.id)}</span>
                     <span class="model-tag-pill">${escapeHtml(m.sizeLabel || "")}</span>
                     ${m.vision ? `<span class="model-tag-pill">${escapeHtml(t("models.visionBadge"))}</span>` : ""}
                   </div>
@@ -4168,28 +4434,8 @@
         recBox.querySelectorAll("[data-pull-id]").forEach(btn => {
           btn.addEventListener("click", () => pullModel(btn.dataset.pullId, btn.dataset.pullSlug, btn));
         });
-      }
-
-      const installed = getAllowedModels();
-      if (installed.length === 0) {
-        instBox.innerHTML = `<div class="hint-text">${escapeHtml(t("models.noInstalled"))}</div>`;
-      } else {
-        instBox.innerHTML = installed.map(m => `
-          <div class="model-mgr-card">
-            <div class="model-mgr-top">
-              <div class="model-mgr-info">
-                <div class="model-mgr-title">
-                  <span class="model-dot" style="background:${escapeHtml(m.color || '#94a3b8')};"></span>
-                  <span>${escapeHtml(m.shortName)}</span>
-                  <span class="model-tag-pill">${escapeHtml(m.id)}</span>
-                  ${m.sizeGb > 0 ? `<span class="model-tag-pill">${escapeHtml(String(m.sizeGb))} GB</span>` : ""}
-                </div>
-              </div>
-              <button type="button" class="btn-secondary" style="padding:4px 9px; font-size:11px; color:#fca5a5; border-color:rgba(239,68,68,0.3); flex-shrink:0;" data-delete-id="${escapeHtml(m.id)}">${escapeHtml(t("models.delete"))}</button>
-            </div>
-          </div>`).join("");
-        instBox.querySelectorAll("[data-delete-id]").forEach(btn => {
-          btn.addEventListener("click", () => requestDeleteModel(btn.dataset.deleteId));
+        recBox.querySelectorAll("[data-browse-rec]").forEach(btn => {
+          btn.addEventListener("click", () => openRecommendedInBrowser(btn.dataset.browseRec));
         });
       }
     }
@@ -4260,50 +4506,60 @@
           if (wrap) setTimeout(() => wrap.classList.remove("active"), 1600);
         }
         renderModelsManager();
-        if (document.getElementById("model-browser-modal")?.classList.contains("open")) renderModelBrowserResults();
+        if (document.getElementById("model-browser-modal")?.classList.contains("open")) {
+          if (browserDetailModel) renderBrowserDetail();
+          else renderModelBrowserResults();
+        }
       }
     }
 
-    /* Big Model Search & Downloader Modal */
+    /* Clean Model Browser & Quantization Picker Drawer */
     let browserCategory = "all";
     let browserUncensored = "all";
     let browserResults = [];
     let browserTagsCache = new Map();
     let browserSearchTimer = null;
     let browserReqSeq = 0;
+    let browserDetailModel = null;
+    let browserDetailSort = "best";
 
     function openModelBrowserModal() {
       if (currentRole !== "admin") return;
       document.getElementById("model-browser-modal").classList.add("open");
       updateSystemProfileTexts();
+      closeBrowserDetail();
       if (browserResults.length === 0) runModelBrowserSearch(true);
       else renderModelBrowserResults();
       setTimeout(() => document.getElementById("browser-search-input")?.focus(), 80);
     }
     function closeModelBrowserModal() {
+      browserDetailModel = null;
       document.getElementById("model-browser-modal")?.classList.remove("open");
     }
-    function setBrowserCategory(cat) {
-      browserCategory = cat || "all";
-      document.querySelectorAll("#browser-category-pills .browser-pill").forEach(b => b.classList.toggle("active", b.dataset.cat === browserCategory));
-      const lbl = document.getElementById("browser-subfilter-label");
-      if (lbl) {
-        const key = browserCategory === "coding" ? "browser.subFilterCoding"
-                  : browserCategory === "text" ? "browser.subFilterText"
-                  : browserCategory === "vision" ? "browser.subFilterVision"
-                  : "browser.subFilterAll";
-        lbl.textContent = t(key);
+    function setBrowserQuickFilter(val) {
+      if (val === "uncensored") {
+        browserCategory = "all";
+        browserUncensored = "only";
+      } else {
+        browserCategory = val || "all";
+        browserUncensored = "all";
       }
+      document.querySelectorAll("#browser-category-pills .browser-pill").forEach(b => b.classList.toggle("active", b.dataset.cat === val));
       runModelBrowserSearch(true);
     }
-    function setBrowserUncensored(unc) {
-      browserUncensored = unc || "all";
-      document.querySelectorAll(".browser-subpill").forEach(b => b.classList.toggle("active", b.dataset.unc === browserUncensored));
-      runModelBrowserSearch(true);
+    function setBrowserCategory(cat) { setBrowserQuickFilter(cat); }
+    function setBrowserUncensored(unc) { setBrowserQuickFilter(unc === "only" ? "uncensored" : "all"); }
+    function onBrowserCtxChange(val) {
+      browserTagsCache.clear();
+      if (browserDetailModel) {
+        loadBrowserDetailTags(browserDetailModel, val);
+      } else {
+        runModelBrowserSearch(true);
+      }
     }
     function scheduleModelBrowserSearch() {
       if (browserSearchTimer) clearTimeout(browserSearchTimer);
-      browserSearchTimer = setTimeout(() => runModelBrowserSearch(true), 360);
+      browserSearchTimer = setTimeout(() => runModelBrowserSearch(true), 320);
     }
     function clearModelBrowserSearch() {
       const inp = document.getElementById("browser-search-input");
@@ -4344,15 +4600,17 @@
         if (statusEl) statusEl.textContent = t("browser.searchFailed");
       }
     }
-    function renderFitBadge(fit) {
-      if (fit === "fits") return `<span class="b-badge fit-fits">${escapeHtml(t("browser.fitFits"))}</span>`;
-      if (fit === "tight") return `<span class="b-badge fit-tight">${escapeHtml(t("browser.fitTight"))}</span>`;
-      if (fit === "disk_low") return `<span class="b-badge fit-disk_low">${escapeHtml(t("browser.fitDiskLow"))}</span>`;
-      if (fit === "slow") return `<span class="b-badge fit-slow">${escapeHtml(t("browser.fitSlow"))}</span>`;
-      return "";
-    }
     function getBrowserSlug(key) {
       return "br_" + key.replace(/[^a-zA-Z0-9]/g, "_");
+    }
+    function formatSimpleFit(m) {
+      const fd = m && m.fitDetail ? m.fitDetail : null;
+      const st = (fd && fd.status) || (m && m.fitStatus) || "unknown";
+      if (st === "fits") return { cls: "fits", txt: t("browser.fitShortGpu") };
+      if (st === "tight" || st === "partial") return { cls: "tight", txt: fd && fd.gpuPct ? `~${fd.gpuPct}% GPU` : t("browser.fitShortPartial") };
+      if (st === "disk_low") return { cls: "disk_low", txt: t("browser.fitDiskLow") };
+      if (st === "slow" || st === "too_large") return { cls: "slow", txt: t("browser.fitShortHeavy") };
+      return { cls: "", txt: t("browser.pickVersionShort") };
     }
     function renderModelBrowserResults() {
       const grid = document.getElementById("browser-results-grid");
@@ -4365,100 +4623,204 @@
         grid.innerHTML = `<div class="browser-empty" style="grid-column:1/-1;">${escapeHtml(t("browser.noResults"))}</div>`;
         return;
       }
+      const installedBases = new Set(getAllowedModels().filter(im => !im.isCloud).map(im => im.id.toLowerCase().split(":")[0]));
       grid.innerHTML = list.map((m, idx) => {
-        const key = `${m.source}:${m.id}`;
-        const slug = getBrowserSlug(key);
-        const safeUrl = (typeof m.url === "string" && /^https:\/\//i.test(m.url)) ? m.url : "#";
-        const cachedTags = browserTagsCache.get(key) || null;
-        const selectedTag = cachedTags && cachedTags.length > 0 ? cachedTags[0].pullTag : m.pullTag;
-        const pullingTag = activePulls.has(selectedTag) ? selectedTag : (activePulls.has(m.pullTag) ? m.pullTag : "");
-        const prog = pullingTag ? (pullProgressMap.get(pullingTag) || { status: t("models.downloading"), pct: 0 }) : { status: t("models.downloading"), pct: 0 };
-        const installedSet = new Set(getAllowedModels().map(im => im.id.toLowerCase()));
-        const isInst = m.installed || installedSet.has(selectedTag.toLowerCase()) || installedSet.has((selectedTag + ":latest").toLowerCase());
-        const estText = m.sizeRangeLabel || (m.estGb > 0 ? `~${m.estGb} GB` : (m.tagCount || ""));
-        const badges = [];
-        badges.push(`<span class="b-badge ${m.source === "hf" ? "src-hf" : "src-ollama"}">${m.source === "hf" ? "HF GGUF" : "Ollama"}</span>`);
-        if (m.isCoding) badges.push(`<span class="b-badge cat-coding">${escapeHtml(t("browser.catCoding"))}</span>`);
-        if (m.isVision) badges.push(`<span class="b-badge cat-vision">${escapeHtml(t("browser.catVision"))}</span>`);
-        if (m.isReasoning) badges.push(`<span class="b-badge cat-reason">${escapeHtml(t("browser.badgeReasoning"))}</span>`);
-        if (m.isAbliterated) badges.push(`<span class="b-badge unc">Abliterated</span>`);
-        else if (m.isUncensored) badges.push(`<span class="b-badge unc">${escapeHtml(t("browser.badgeUnfiltered"))}</span>`);
-        if (m.fitDetail && m.fitDetail.label) {
-          const fCls = `fit-${m.fitDetail.status || m.fitStatus || "unknown"}`;
-          badges.push(`<span class="b-badge ${escapeHtml(fCls)}" title="${escapeHtml(m.fitDetail.ctxUsed ? `${Math.round(m.fitDetail.ctxUsed/1024)}K ctx · ${m.fitDetail.kvType}` : "")}">${escapeHtml(m.fitDetail.label)}</span>`);
-        } else {
-          badges.push(renderFitBadge(m.fitStatus));
-        }
-
-        const tagControl = cachedTags && cachedTags.length > 0
-          ? `<select class="browser-tag-select" id="sel-${slug}" data-card-key="${escapeHtml(key)}">${cachedTags.map(tg => `<option value="${escapeHtml(tg.pullTag)}">${escapeHtml(tg.tag)} · ${escapeHtml(tg.sizeLabel)}${tg.fitDetail && tg.fitDetail.gpuPct === 100 ? " · 100% GPU" : (tg.fitDetail && tg.fitDetail.status === "partial" ? ` · ~${tg.fitDetail.gpuPct}% GPU` : (tg.fitStatus === "fits" ? " ✓" : tg.fitStatus === "tight" ? " !" : ""))}</option>`).join("")}</select>`
-          : `<button type="button" class="btn-secondary" style="padding:5px 9px; font-size:11px; flex-shrink:0;" data-load-tags-src="${escapeHtml(m.source)}" data-load-tags-id="${escapeHtml(m.id)}" data-load-tags-slug="${slug}">${escapeHtml(t("browser.tagsBtn"))}</button>`;
-
-        const btnLabel = pullingTag ? t("models.installing") : (isInst ? t("models.installedPill") : t("models.install"));
-        const actionBtn = isInst && !pullingTag
-          ? `<span class="model-installed-pill" style="flex-shrink:0;">${escapeHtml(t("models.installedPill"))}</span>`
-          : `<button type="button" class="btn-secondary" style="padding:5px 11px; font-size:11.5px; flex-shrink:0; border-color:rgba(16,185,129,0.45); color:#6ee7b7;" data-br-pull-slug="${slug}" data-br-default="${escapeHtml(m.pullTag)}" data-br-src="${escapeHtml(m.source)}" data-br-id="${escapeHtml(m.id)}" ${pullingTag ? "disabled" : ""}>${escapeHtml(btnLabel)}</button>`;
-
+        const fit = formatSimpleFit(m);
+        const isInst = m.installed || installedBases.has(String(m.id || "").toLowerCase());
+        const estText = m.sizeRangeLabel || (m.estGb > 0 ? `~${m.estGb} GB` : "");
+        const srcBadge = `<span class="b-badge ${m.source === "hf" ? "src-hf" : "src-ollama"}" style="flex-shrink:0;">${m.source === "hf" ? "HF" : "Ollama"}</span>`;
+        const instBadge = isInst ? `<span class="model-installed-pill" style="font-size:10px; padding:1px 6px; flex-shrink:0;">✓</span>` : "";
         return `
-          <div class="browser-card">
-            <div class="browser-card-head">
-              <div class="browser-card-name"><a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(m.id)}</a></div>
+          <div class="browser-card" data-open-idx="${idx}" role="button" tabindex="0">
+            <div class="browser-card-top">
+              <div class="browser-card-name">${escapeHtml(m.id)}</div>
+              <div style="display:flex; gap:4px; align-items:center; flex-shrink:0;">${instBadge}${srcBadge}</div>
             </div>
-            <div class="browser-badges">${badges.join("")}</div>
-            <div class="browser-card-desc">${escapeHtml(m.description || "")}</div>
-            <div class="browser-card-meta">
-              <span>${m.downloadsLabel ? `↓ ${escapeHtml(m.downloadsLabel)}` : ""}${m.updated ? ` · ${escapeHtml(m.updated)}` : ""}</span>
-              <span>${escapeHtml(estText)}</span>
-            </div>
-            <div class="browser-card-actions">${tagControl}${actionBtn}</div>
-            <div class="pull-progress-wrap ${pullingTag ? "active" : ""}" id="pull-wrap-${slug}">
-              <div class="pull-progress-label"><span id="pull-status-${slug}">${escapeHtml(prog.status)}</span><span id="pull-pct-${slug}">${Math.round(prog.pct || 0)}%</span></div>
-              <div class="vram-bar-bg"><div class="vram-bar-fill" id="pull-bar-${slug}" style="width:${Math.round(prog.pct || 0)}%;"></div></div>
+            <div class="browser-card-desc">${escapeHtml(String(m.description || "").replace(/^Hugging Face GGUF repository by ([^.]+)\..*$/i, "Hugging Face GGUF · $1"))}</div>
+            <div class="browser-card-meta" style="margin-top:auto; padding-top:4px;">
+              <span>${m.downloadsLabel ? `↓ ${escapeHtml(m.downloadsLabel)}` : ""}${estText ? ` · ${escapeHtml(estText)}` : ""}</span>
+              <span class="browser-fit-dot ${escapeHtml(fit.cls)}">${escapeHtml(fit.txt)}</span>
             </div>
           </div>`;
       }).join("");
-
-      grid.querySelectorAll("[data-load-tags-id]").forEach(btn => {
-        btn.addEventListener("click", () => loadModelTagsForCard(btn.dataset.loadTagsSrc, btn.dataset.loadTagsId, btn.dataset.loadTagsSlug, btn));
-      });
-      grid.querySelectorAll("[data-br-pull-slug]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const sl = btn.dataset.brSlug || btn.dataset.brPullSlug;
-          const sel = document.getElementById(`sel-${sl}`);
-          let targetTag = sel ? sel.value : btn.dataset.brDefault;
-          // For Hugging Face repos, fetch real quant tags first so we pull an exact valid quant!
-          if (!sel && btn.dataset.brSrc === "hf") {
-            const loaded = await loadModelTagsForCard("hf", btn.dataset.brId, sl, null);
-            if (!loaded || loaded.length === 0) { showToast(t("browser.noQuants"), "warn"); return; }
-            targetTag = loaded[0].pullTag;
-          }
-          pullModel(targetTag, sl, btn, false);
-        });
+      grid.querySelectorAll("[data-open-idx]").forEach(card => {
+        const openFn = () => {
+          const item = list[parseInt(card.dataset.openIdx, 10)];
+          if (item) openBrowserDetail(item);
+        };
+        card.addEventListener("click", openFn);
+        card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openFn(); } });
       });
     }
-    async function loadModelTagsForCard(source, modelId, slug, btnEl) {
-      const key = `${source}:${modelId}`;
-      if (btnEl) { btnEl.disabled = true; btnEl.textContent = "..."; }
+    function formatDetailFitLabel(tg) {
+      const fd = tg && tg.fitDetail ? tg.fitDetail : null;
+      const st = (fd && fd.status) || (tg && tg.fitStatus) || "unknown";
+      if (st === "fits") return `100% GPU${fd && fd.kvGb ? ` · +${fd.kvGb}G KV` : ""}`;
+      if (st === "tight" || st === "partial") return `${fd && fd.gpuPct ? `~${fd.gpuPct}% GPU` : t("browser.fitShortPartial")}${fd && fd.totalGb ? ` · ${fd.totalGb}G` : ""}`;
+      if (st === "disk_low") return `${t("browser.fitDiskLow")}${fd && fd.totalGb ? ` · ${fd.totalGb}G` : ""}`;
+      if (st === "slow" || st === "too_large") return `${t("browser.fitShortHeavy")}${fd && fd.totalGb ? ` · ${fd.totalGb}G` : ""}`;
+      return "";
+    }
+    function openBrowserDetail(modelObj) {
+      browserDetailModel = modelObj;
+      browserDetailSort = "best";
+      document.getElementById("browser-browse-controls").style.display = "none";
+      document.getElementById("browser-results-grid").style.display = "none";
+      document.getElementById("browser-back-btn").style.display = "inline-flex";
+      document.getElementById("browser-detail-view").style.display = "block";
+      const tt = document.getElementById("model-browser-title"); if (tt) tt.style.display = "none";
+      const ph = document.getElementById("browser-pick-hint"); if (ph) ph.style.display = "none";
+      loadBrowserDetailTags(modelObj, document.getElementById("browser-ctx-select")?.value || "8192");
+    }
+    function closeBrowserDetail() {
+      browserDetailModel = null;
+      const bc = document.getElementById("browser-browse-controls"); if (bc) bc.style.display = "block";
+      const gr = document.getElementById("browser-results-grid"); if (gr) gr.style.display = "grid";
+      const bb = document.getElementById("browser-back-btn"); if (bb) bb.style.display = "none";
+      const dv = document.getElementById("browser-detail-view"); if (dv) dv.style.display = "none";
+      const tt = document.getElementById("model-browser-title"); if (tt) { tt.style.display = ""; tt.textContent = t("browser.title"); }
+      const ph = document.getElementById("browser-pick-hint"); if (ph) ph.style.display = "";
+      renderModelBrowserResults();
+    }
+    async function loadBrowserDetailTags(modelObj, ctxVal) {
+      const dv = document.getElementById("browser-detail-view");
+      const statusEl = document.getElementById("browser-status-text");
+      if (!dv) return;
+      const key = `${modelObj.source}:${modelObj.id}:${ctxVal}`;
+      if (browserTagsCache.has(key)) { renderBrowserDetail(); return; }
+      dv.innerHTML = `<div class="browser-empty">${escapeHtml(t("browser.loadingVersions"))}</div>`;
+      if (statusEl) statusEl.textContent = t("browser.loadingVersions");
       try {
-        const ctxVal = document.getElementById("browser-ctx-select")?.value || "8192";
-        const qs = new URLSearchParams({ source, id: modelId, ctx: ctxVal });
+        const qs = new URLSearchParams({ source: modelObj.source, id: modelObj.id, ctx: ctxVal });
         const r = await fetch(`/api/models/tags?${qs.toString()}`);
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
         const tags = Array.isArray(d.tags) ? d.tags : [];
-        // Prefer the best tag that fits the user's VRAM first
-        tags.sort((a, b) => {
-          const score = (x) => x.fitStatus === "fits" ? 0 : (x.fitStatus === "tight" ? 1 : (x.fitStatus === "unknown" ? 2 : 3));
-          return score(a) - score(b);
-        });
         browserTagsCache.set(key, tags);
-        renderModelBrowserResults();
-        return tags;
+        if (browserDetailModel && browserDetailModel.id === modelObj.id) renderBrowserDetail();
       } catch (e) {
-        showToast(e.message || t("browser.tagsFailed"), "error");
-        if (btnEl) { btnEl.disabled = false; btnEl.textContent = t("browser.tagsBtn"); }
-        return null;
+        dv.innerHTML = `<div class="browser-empty" style="color:#fca5a5;">${escapeHtml(e.message || t("browser.tagsFailed"))}</div>`;
       }
+    }
+    function getQuantHintLabel(hintKey) {
+      const map = {
+        qBalanced: t("browser.qBalanced"),
+        qQuality: t("browser.qQuality"),
+        qMax: t("browser.qMax"),
+        qCompact: t("browser.qCompact"),
+        qFast: t("browser.qFast"),
+        qHuge: t("browser.qHuge"),
+        qDefault: t("browser.qDefault")
+      };
+      return map[hintKey] || t("browser.qBalanced");
+    }
+    function setBrowserDetailSort(sortMode) {
+      browserDetailSort = sortMode;
+      renderBrowserDetail();
+    }
+    function renderBrowserDetail() {
+      const dv = document.getElementById("browser-detail-view");
+      const statusEl = document.getElementById("browser-status-text");
+      const m = browserDetailModel;
+      if (!dv || !m) return;
+      const ctxVal = document.getElementById("browser-ctx-select")?.value || "8192";
+      const key = `${m.source}:${m.id}:${ctxVal}`;
+      const rawTags = browserTagsCache.get(key) || [];
+      const installedSet = new Set(getAllowedModels().filter(im => !im.isCloud).map(im => im.id.toLowerCase()));
+      const safeUrl = (typeof m.url === "string" && /^https:\/\//i.test(m.url)) ? m.url : "#";
+
+      const tags = [...rawTags];
+      if (browserDetailSort === "smallest") {
+        tags.sort((a, b) => (a.sizeGb || 999) - (b.sizeGb || 999));
+      } else if (browserDetailSort === "quality") {
+        tags.sort((a, b) => (b.sizeGb || 0) - (a.sizeGb || 0));
+      } else {
+        tags.sort((a, b) => {
+          if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
+          const sc = x => x.fitStatus === "fits" ? 0 : (x.fitStatus === "tight" ? 1 : (x.fitStatus === "unknown" ? 2 : 3));
+          return sc(a) - sc(b) || (b.sizeGb || 0) - (a.sizeGb || 0);
+        });
+      }
+      if (statusEl) statusEl.textContent = `${tags.length} ${t("browser.versionsWord")}`;
+
+      const sortBar = tags.length > 2 ? `
+        <div class="browser-pills" style="margin-bottom:10px;">
+          <button type="button" class="browser-pill ${browserDetailSort === "best" ? "active" : ""}" onclick="setBrowserDetailSort('best')">${escapeHtml(t("browser.sortBestFit"))}</button>
+          <button type="button" class="browser-pill ${browserDetailSort === "smallest" ? "active" : ""}" onclick="setBrowserDetailSort('smallest')">${escapeHtml(t("browser.sortSmallest"))}</button>
+          <button type="button" class="browser-pill ${browserDetailSort === "quality" ? "active" : ""}" onclick="setBrowserDetailSort('quality')">${escapeHtml(t("browser.sortQuality"))}</button>
+        </div>` : "";
+
+      const rowsHtml = tags.length === 0
+        ? `<div class="browser-empty">${escapeHtml(t("browser.noQuants"))}</div>`
+        : tags.map(tg => {
+            const slug = getBrowserSlug(`${m.source}:${tg.pullTag}`);
+            const pulling = activePulls.has(tg.pullTag);
+            const prog = pullProgressMap.get(tg.pullTag) || { status: t("models.downloading"), pct: 0 };
+            const isInst = installedSet.has(String(tg.pullTag || "").toLowerCase()) || installedSet.has(`${String(tg.pullTag || "").toLowerCase()}:latest`);
+            const fd = tg.fitDetail || null;
+            const gpuPct = fd && typeof fd.gpuPct === "number" ? Math.max(0, Math.min(100, fd.gpuPct)) : (tg.fitStatus === "fits" ? 100 : (tg.fitStatus === "tight" ? 65 : 20));
+            const fCls = fd ? fd.status : tg.fitStatus;
+            const fitText = formatDetailFitLabel(tg);
+            const recPill = tg.recommended ? `<span class="rt-badge live">★ ${escapeHtml(t("browser.bestForPc"))}</span>` : "";
+            const actBtn = isInst && !pulling
+              ? `<span class="model-installed-pill">${escapeHtml(t("models.installedPill"))}</span>`
+              : `<button type="button" class="${tg.recommended ? "btn-primary" : "btn-secondary"}" style="padding:5px 14px; font-size:12px; min-width:80px;" data-detail-pull="${escapeHtml(tg.pullTag)}" data-detail-slug="${slug}" ${pulling ? "disabled" : ""}>${escapeHtml(pulling ? t("models.installing") : t("models.install"))}</button>`;
+            return `
+              <div class="quant-row ${tg.recommended ? "recommended" : ""}">
+                <div class="quant-row-main">
+                  <div class="quant-info">
+                    <div class="quant-name-line">
+                      <span class="quant-name">${escapeHtml(tg.tag)}</span>
+                      ${recPill}
+                    </div>
+                    <span class="quant-hint">${escapeHtml(getQuantHintLabel(tg.hintKey))}</span>
+                  </div>
+                  <div class="quant-fit-col">
+                    <div class="quant-size-line">
+                      <strong>${escapeHtml(tg.sizeLabel || "")}</strong>
+                    </div>
+                    ${tg.sizeGb > 0 ? `<div class="quant-bar"><div class="quant-bar-fill ${escapeHtml(fCls)}" style="width:${gpuPct}%;"></div></div><span class="hint-text" style="font-size:10.5px;">${escapeHtml(fitText)}</span>` : ""}
+                  </div>
+                  ${actBtn}
+                </div>
+                <div class="pull-progress-wrap ${pulling ? "active" : ""}" id="pull-wrap-${slug}">
+                  <div class="pull-progress-label"><span id="pull-status-${slug}">${escapeHtml(prog.status)}</span><span id="pull-pct-${slug}">${Math.round(prog.pct || 0)}%</span></div>
+                  <div class="vram-bar-bg"><div class="vram-bar-fill" id="pull-bar-${slug}" style="width:${Math.round(prog.pct || 0)}%;"></div></div>
+                </div>
+              </div>`;
+          }).join("");
+
+      dv.innerHTML = `
+        <div class="browser-detail-head">
+          <div>
+            <div class="browser-detail-title">
+              <span>${escapeHtml(m.id)}</span>
+              <span class="b-badge ${m.source === "hf" ? "src-hf" : "src-ollama"}">${m.source === "hf" ? "HF GGUF" : "Ollama"}</span>
+              ${safeUrl !== "#" ? `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" class="btn-secondary" style="padding:2px 7px; font-size:11px; text-decoration:none;">↗</a>` : ""}
+            </div>
+          </div>
+          <label class="model-ctx-controls">
+            <span>${escapeHtml(t("browser.fitAtCtx"))}</span>
+            <select class="browser-select" id="browser-detail-ctx-select">
+              <option value="4096" ${ctxVal === "4096" ? "selected" : ""}>4K</option>
+              <option value="8192" ${ctxVal === "8192" ? "selected" : ""}>8K</option>
+              <option value="16384" ${ctxVal === "16384" ? "selected" : ""}>16K</option>
+              <option value="32768" ${ctxVal === "32768" ? "selected" : ""}>32K</option>
+            </select>
+          </label>
+        </div>
+        ${m.description ? `<div class="browser-detail-desc">${escapeHtml(m.description)}</div>` : ""}
+        ${sortBar}
+        <div class="quant-list">${rowsHtml}</div>`;
+
+      dv.querySelector("#browser-detail-ctx-select")?.addEventListener("change", e => {
+        const mainSel = document.getElementById("browser-ctx-select");
+        if (mainSel) mainSel.value = e.target.value;
+        onBrowserCtxChange(e.target.value);
+      });
+      dv.querySelectorAll("[data-detail-pull]").forEach(btn => {
+        btn.addEventListener("click", () => pullModel(btn.dataset.detailPull, btn.dataset.detailSlug, btn, false));
+      });
     }
 
     function installCustomModel() {
@@ -5153,7 +5515,7 @@
     }
     function getCtxLimits(modelId = currentModel) {
       const meta = modelId ? MODEL_CATALOG[modelId] : null;
-      const autoCtx = (meta && meta.ctx > 0) ? meta.ctx : (systemProfile && systemProfile.defaultCtx > 0 ? systemProfile.defaultCtx : 12288);
+      const autoCtx = (meta && meta.savedCtx > 0) ? meta.savedCtx : ((meta && meta.ctx > 0) ? meta.ctx : (systemProfile && systemProfile.defaultCtx > 0 ? systemProfile.defaultCtx : 12288));
       const rawMax = (meta && meta.modelMaxCtx > 0) ? Math.min(meta.modelMaxCtx, 131072) : 65536;
       const hardMax = Math.max(autoCtx, rawMax);
       const steps = CTX_STEPS.filter(v => v <= hardMax);
@@ -5663,15 +6025,17 @@
           div.innerHTML = `<div class="message-bubble">${imgsHtml}${filesHtml}<div>${escapeHtml(msg.displayText || msg.content)}</div></div><div class="message-actions"><button type="button" class="msg-act-btn" onclick="editUserMessage(${index})">${escapeHtml(t("chat.edit"))}</button></div>`;
         } else {
           const meta = MODEL_CATALOG[msg.model];
-          const modelLabel = meta ? meta.badge : (msg.model || "Local LLM");
+          const modelLabel = msg.generatedImage ? t("imgGen.label") : (meta ? meta.badge : (msg.model || "Local LLM"));
           const isCloudMsg = !!(meta && meta.isCloud) || /^provider:/.test(String(msg.model || ""));
-          const originBadge = `<span class="cloud-pill-tag ${isCloudMsg ? 'cloud' : 'local'}">${isCloudMsg ? 'Cloud' : 'Local'}</span>`;
+          const originBadge = msg.generatedImage ? `<span class="cloud-pill-tag cloud">${escapeHtml(msg.generatedImage.mode || "image")}</span>` : `<span class="cloud-pill-tag ${isCloudMsg ? 'cloud' : 'local'}">${isCloudMsg ? 'Cloud' : 'Local'}</span>`;
           const speedInfo = msg.speed ? ` · ${escapeHtml(String(msg.speed))} t/s` : "";
           const keepOpen = (keepLastThinkOpen && index === lastAssistantIdx);
           const isSpeakingThis = (speakingMsgIdx === index);
+          const genImgUrl = msg.generatedImage ? sanitizeUrl(msg.generatedImage.url || "") : "";
+          const genImgHtml = (genImgUrl && genImgUrl !== "#") ? `<div style="display:inline-flex; flex-direction:column; max-width:100%; margin:6px 0;"><img src="${escapeHtml(genImgUrl)}" alt="${escapeHtml(msg.generatedImage.prompt || "")}" style="max-width:100%; max-height:460px; border-radius:10px; border:1px solid #2a2a2a; cursor:pointer; display:block;" onclick="openLightbox(this.src)" /><div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:6px; font-size:11.5px; color:var(--text-muted);"><span>${escapeHtml(msg.generatedImage.prompt || "")}</span><a href="${escapeHtml(genImgUrl)}" download="onyx-image.png" class="btn-secondary" style="padding:2px 8px; font-size:11px; text-decoration:none; white-space:nowrap;">${escapeHtml(t("preview.download"))}</a></div></div>` : "";
           div.innerHTML = `
             <div class="message-header">${escapeHtml(modelLabel)}${originBadge}${speedInfo} · ${escapeHtml(msg.time || "")}</div>
-            <div class="message-bubble">${formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
+            <div class="message-bubble">${genImgHtml}${genImgHtml ? "" : formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
             <div class="message-actions">
               <button type="button" class="msg-act-btn" onclick="copyMessageText(${index}, this)">${escapeHtml(t("chat.copy"))}</button>
               <button type="button" class="msg-act-btn" onclick="speakMessageAtIndex(${index}, this)" title="${escapeHtml(isSpeakingThis ? t("voice.stopTitle") : t("voice.speakTitle"))}">${isSpeakingThis ? "⏹" : "🔊"}</button>
@@ -5835,7 +6199,7 @@
       if (attachedImages.length === 0 && attachedFiles.length === 0) { bar.style.display = "none"; bar.innerHTML = ""; box.classList.remove("has-attachments"); return; }
       bar.style.display = "flex"; box.classList.add("has-attachments");
       bar.innerHTML =
-        attachedImages.map((img, i) => `<div class="attachment-item"><img src="${img.dataUrl}" alt="preview" onclick="openLightbox(this.src)" /><button type="button" class="attachment-remove" onclick="attachedImages.splice(${i},1); renderAttachmentPreviews();">×</button></div>`).join("") +
+        attachedImages.map((img, i) => `<div class="attachment-item"><img src="${img.dataUrl}" alt="preview" onclick="openLightbox(this.src)" />${currentRole === "admin" ? `<button type="button" class="btn-secondary" style="position:absolute; bottom:3px; left:3px; padding:1px 5px; font-size:9.5px; line-height:1.2; background:rgba(15,15,15,0.85);" onclick="runOcrOnAttachedImage(${i}, this)" title="${escapeHtml(t("ocr.btnTitle"))}">OCR</button>` : ""}<button type="button" class="attachment-remove" onclick="attachedImages.splice(${i},1); renderAttachmentPreviews();">×</button></div>`).join("") +
         attachedFiles.map((f, i) => `<div class="attachment-item file-item" title="${escapeHtml(f.name)}"><span>${escapeHtml(f.name)}</span><button type="button" class="attachment-remove" onclick="attachedFiles.splice(${i},1); renderAttachmentPreviews();">×</button></div>`).join("");
     }
 
@@ -6039,6 +6403,16 @@
       if (!text && currentImages.length > 0) text = t("chat.analyzeImage");
       else if (!text && currentFiles.length > 0) text = t("chat.analyzeFiles");
       if (!text && currentImages.length === 0 && currentFiles.length === 0) return;
+
+      // Intercept /imagine <prompt> for inline Image Generation (Admin/local only)
+      if (/^\/imagine\s+/i.test(text) && currentImages.length === 0 && currentFiles.length === 0) {
+        if (currentRole !== "admin") { showToast(t("imgGen.adminOnly"), "warn"); return; }
+        const imgPrompt = text.replace(/^\/imagine\s+/i, "").trim();
+        if (!imgPrompt) return;
+        if (!isOverride) { input.value = ""; input.style.height = "auto"; }
+        await runImagineInChat(imgPrompt);
+        return;
+      }
 
       let chat = getCurrentChat();
       if (!chat || !Array.isArray(chat.messages)) { createNewChat(false); chat = getCurrentChat(); }
@@ -6513,7 +6887,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.6.0");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.0");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -7065,7 +7439,7 @@
         if (document.getElementById("feedback-modal")?.classList.contains("open")) { closeFeedbackModal(); return; }
         if (document.getElementById("shutdown-modal")?.classList.contains("open")) { closeShutdownModal(); return; }
         if (document.getElementById("cmd-palette-modal")?.classList.contains("open")) { closeCommandPalette(); return; }
-        if (document.getElementById("model-browser-modal")?.classList.contains("open")) { closeModelBrowserModal(); return; }
+        if (document.getElementById("model-browser-modal")?.classList.contains("open")) { if (browserDetailModel) closeBrowserDetail(); else closeModelBrowserModal(); return; }
         if (document.getElementById("lang-popover")?.classList.contains("open")) { closeLangPopover(); return; }
         if (document.getElementById("workdir-popover")?.classList.contains("open")) { closeWorkDirPopover(); return; }
         if (popOpen) { closeModelPickerPopover(); return; }
@@ -7391,6 +7765,7 @@
           providerDirtyMap = {};
           renderProvidersList();
           await fetchInstalledModels();
+          if (typeof populateImageGenProviderDropdown === "function") populateImageGenProviderDropdown(imageGenConfigCache?.providerId || "");
           if (notify) showToast(t("providers.saved"), "success");
         } else showToast(d.error || t("chat.saveFailed"), "error");
       } catch (e) { showToast(t("auth.connError"), "error"); }
@@ -7571,9 +7946,12 @@
       list.innerHTML = workspacesCache.map(ws => {
         const isAtt = ws.id === activeId;
         const docsHtml = (ws.docs || []).map(dm => {
+          const ocrBadge = dm.ocrUsed ? `<span class="rt-badge live" title="${escapeHtml(dm.ocrLang || "OCR")}">OCR</span>` : "";
           const warnBadge = (dm.scannedWarning || dm.garbledWarning) ? `<span class="ws-warn-badge" title="${escapeHtml(t("ws.scannedPdfWarn"))}">⚠</span>` : "";
-          return `<div class="ws-doc-row"><span>📄 ${escapeHtml(dm.name)} (${dm.pages || 1}p · ${dm.chunks || 0} chunks · ${escapeHtml(dm.mode || "lexical")}) ${warnBadge}</span>${currentRole === "admin" ? `<button type="button" class="btn-secondary" style="padding:1px 6px; font-size:10px;" onclick="deleteWorkspaceDoc('${escapeHtml(ws.id)}','${escapeHtml(dm.id)}')">✕</button>` : ""}</div>`;
+          const urlLink = dm.url ? `<a href="${escapeHtml(sanitizeUrl(dm.url))}" target="_blank" rel="noopener noreferrer" style="color:#60a5fa; text-decoration:none; margin-left:4px;" title="${escapeHtml(dm.url)}">↗</a>` : "";
+          return `<div class="ws-doc-row"><span>📄 ${escapeHtml(dm.name)} (${dm.pages || 1}p · ${dm.chunks || 0} chunks · ${escapeHtml(dm.mode || "lexical")}) ${ocrBadge}${warnBadge}${urlLink}</span>${currentRole === "admin" ? `<button type="button" class="btn-secondary" style="padding:1px 6px; font-size:10px;" onclick="deleteWorkspaceDoc('${escapeHtml(ws.id)}','${escapeHtml(dm.id)}')">✕</button>` : ""}</div>`;
         }).join("");
+        const urlRowHtml = currentRole === "admin" ? `<div style="display:flex; gap:5px; margin-top:6px;"><input type="text" class="field-input" id="ws-url-inp-${escapeHtml(ws.id)}" placeholder="${escapeHtml(t("ws.urlPlaceholder"))}" style="padding:4px 8px; font-size:11.5px; flex:1;" onkeydown="if(event.key==='Enter') addUrlToWorkspace('${escapeHtml(ws.id)}', this);" /><button type="button" class="btn-secondary" style="padding:4px 9px; font-size:11px; white-space:nowrap;" onclick="addUrlToWorkspace('${escapeHtml(ws.id)}', this)">+ URL</button></div>` : "";
         return `<div class="ws-card" data-ws-id="${escapeHtml(ws.id)}">
           <div class="ws-card-head">
             <span>${escapeHtml(ws.name)} <span style="font-size:11px; color:var(--text-muted); font-weight:400;">(${ws.docCount || 0} docs · ${ws.chunkCount || 0} chunks${ws.shared ? "" : " · Private"})</span></span>
@@ -7585,6 +7963,7 @@
               <button type="button" class="btn-secondary" style="padding:3px 7px; font-size:11px; color:#fca5a5;" onclick="deleteWorkspace('${escapeHtml(ws.id)}')">✕</button>` : ""}
             </div>
           </div>
+          ${urlRowHtml}
           ${docsHtml}
         </div>`;
       }).join("");
@@ -7686,7 +8065,7 @@
     }
 
     /* ==================== #5 Voice Mode (STT + TTS) & Full-Text Search ==================== */
-    let voiceRec = null; let isListeningVoice = false;
+    let voiceRec = null; let isListeningVoice = false; let voiceStopRequested = false;
     function initVoiceSupport() {
       const micBtn = document.getElementById("voice-mic-btn");
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -7699,29 +8078,73 @@
       const micBtn = document.getElementById("voice-mic-btn");
       const prevEl = document.getElementById("voice-live-preview");
       if (!SR) { showToast(t("voice.unsupported"), "warn"); return; }
-      if (isListeningVoice && voiceRec) { voiceRec.stop(); return; }
+      if (!window.isSecureContext) {
+        showToast("Microphone requires HTTPS or localhost (use your Tailscale HTTPS URL on mobile).", "warn", 5000);
+        return;
+      }
+      if (isListeningVoice && voiceRec) {
+        voiceStopRequested = true;
+        try { voiceRec.stop(); } catch (e) {}
+        return;
+      }
       const sttLang = localStorage.getItem("onyx_stt_lang") || "auto";
-      voiceRec = new SR();
-      voiceRec.lang = sttLang === "auto" ? (currentLang || "en-US") : sttLang;
-      voiceRec.interimResults = true;
-      voiceRec.continuous = false;
-      voiceRec.onstart = () => { isListeningVoice = true; micBtn?.classList.add("listening"); if (prevEl) { prevEl.textContent = "…"; prevEl.classList.add("open"); } };
-      voiceRec.onend = () => { isListeningVoice = false; micBtn?.classList.remove("listening"); if (prevEl) { prevEl.classList.remove("open"); prevEl.textContent = ""; } };
-      voiceRec.onerror = () => { isListeningVoice = false; micBtn?.classList.remove("listening"); if (prevEl) prevEl.classList.remove("open"); };
-      voiceRec.onresult = (ev) => {
-        let interim = ""; let finalTxt = "";
-        for (let i = ev.resultIndex; i < ev.results.length; i++) {
-          const tr = ev.results[i][0]?.transcript || "";
-          if (ev.results[i].isFinal) finalTxt += tr; else interim += tr;
-        }
-        if (prevEl && interim) prevEl.textContent = interim;
-        if (finalTxt) {
-          const inp = document.getElementById("prompt-input");
-          inp.value = (inp.value ? inp.value + " " : "") + finalTxt.trim();
-          autoResize(inp); inp.focus();
-        }
-      };
-      try { voiceRec.start(); } catch (e) {}
+      const recLang = sttLang === "auto" ? (getLangIntl ? getLangIntl() : (currentLang || "en-US")) : sttLang;
+      voiceStopRequested = false;
+      try {
+        voiceRec = new SR();
+        voiceRec.lang = recLang === "en" ? "en-US" : recLang;
+        voiceRec.interimResults = true;
+        voiceRec.continuous = false;
+        voiceRec.maxAlternatives = 1;
+        voiceRec.onstart = () => {
+          isListeningVoice = true;
+          micBtn?.classList.add("listening");
+          if (prevEl) { prevEl.textContent = "Listening…"; prevEl.classList.add("open"); }
+        };
+        voiceRec.onend = () => {
+          isListeningVoice = false;
+          micBtn?.classList.remove("listening");
+          if (prevEl) { prevEl.classList.remove("open"); prevEl.textContent = ""; }
+          voiceRec = null;
+        };
+        voiceRec.onerror = (ev) => {
+          const code = ev && ev.error ? String(ev.error) : "unknown";
+          isListeningVoice = false;
+          micBtn?.classList.remove("listening");
+          if (prevEl) { prevEl.classList.remove("open"); prevEl.textContent = ""; }
+          if (code === "aborted" && voiceStopRequested) return;
+          const msgs = {
+            "not-allowed": "Microphone permission blocked — allow microphone access in your browser site settings.",
+            "service-not-allowed": "Speech recognition is blocked in this browser/session (check site & OS microphone permissions).",
+            "audio-capture": "No microphone detected on this device.",
+            "network": "Browser speech service failed (check internet connection or browser voice support).",
+            "no-speech": "No speech detected — try speaking closer to the mic.",
+            "language-not-supported": `Speech language '${voiceRec?.lang || recLang}' is not supported by this browser.`
+          };
+          showToast(msgs[code] || `Voice input error: ${code}`, code === "no-speech" ? "info" : "warn", 4500);
+        };
+        voiceRec.onresult = (ev) => {
+          let interim = ""; let finalTxt = "";
+          for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            const tr = ev.results[i][0]?.transcript || "";
+            if (ev.results[i].isFinal) finalTxt += tr; else interim += tr;
+          }
+          if (prevEl && interim) prevEl.textContent = interim;
+          if (finalTxt) {
+            const inp = document.getElementById("prompt-input");
+            if (inp) {
+              inp.value = (inp.value ? inp.value + " " : "") + finalTxt.trim();
+              autoResize(inp); inp.focus();
+            }
+          }
+        };
+        voiceRec.start();
+      } catch (e) {
+        isListeningVoice = false;
+        micBtn?.classList.remove("listening");
+        if (prevEl) prevEl.classList.remove("open");
+        showToast(`Could not start voice input: ${e.message || e}`, "error", 4500);
+      }
     }
     function populateTtsVoices() {
       const sel = document.getElementById("tts-voice-select"); if (!sel || !window.speechSynthesis) return;
@@ -8090,6 +8513,224 @@
       retryBtn.onclick = () => runSideBySideCompare(chat, modelA, modelB, finalPromptText, userMsgObj, sourcesHtml, sourcesSlot, bubble, stepStatusEl, streamHeader);
       streamHeader.innerHTML = `<span>${escapeHtml(t("compare.pickWinner"))}</span>`;
       streamHeader.appendChild(retryBtn);
+    }
+
+    /* ===== 4 NEW FEATURES: OCR, URL->Workspace, Backup/Restore, Image Generation ===== */
+    async function runOcrOnAttachedImage(idx, btn) {
+      const img = attachedImages[idx]; if (!img || !img.base64) return;
+      if (btn) { btn.disabled = true; btn.textContent = "..."; }
+      try {
+        const r = await fetch("/api/docs/ocr", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fileName: "image.png", base64: img.base64 }) });
+        const d = await r.json();
+        if (r.ok && d.ok && d.text) {
+          const inp = document.getElementById("prompt-input");
+          if (inp) {
+            inp.value = (inp.value ? inp.value + "\n\n" : "") + d.text;
+            autoResize(inp);
+            inp.focus();
+          }
+          showToast(t("ocr.done", { lang: d.lang || "OCR", chars: d.chars || d.text.length }), "success");
+        } else {
+          showToast(d.error || t("ocr.noText"), "warn");
+        }
+      } catch (e) { showToast(e.message, "error"); }
+      finally { if (btn) { btn.disabled = false; btn.textContent = "OCR"; } }
+    }
+
+    async function addUrlToWorkspace(wid, el) {
+      const inp = document.getElementById(`ws-url-inp-${wid}`);
+      const url = (inp?.value || "").trim();
+      if (!url) { showToast(t("ws.urlPlaceholder"), "warn"); return; }
+      const btn = el && el.tagName === "BUTTON" ? el : null;
+      if (btn) btn.disabled = true;
+      showToast(t("ws.fetchingUrl"), "info", 2400);
+      try {
+        const r = await fetch("/api/workspaces/url", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceId: wid, url }) });
+        const d = await r.json();
+        if (r.status === 409 && d.duplicate) {
+          showToast(t("ws.duplicateDoc", { name: url }), "warn", 4000);
+        } else if (r.ok && d.ok) {
+          if (inp) inp.value = "";
+          await loadWorkspaces();
+          showToast(`${d.doc?.name || url} ✓ (${d.doc?.chunks || 0} chunks)`, "success");
+        } else {
+          showToast(d.error || t("ws.urlFailed"), "error", 4500);
+        }
+      } catch (e) { showToast(e.message, "error"); }
+      finally { if (btn) btn.disabled = false; }
+    }
+
+    async function exportOnyxBackup() {
+      const incSec = !!document.getElementById("backup-include-secrets-chk")?.checked;
+      const msgEl = document.getElementById("backup-status-msg");
+      if (incSec && !confirm(t("backup.secretsWarn"))) return;
+      if (msgEl) msgEl.textContent = t("backup.exporting");
+      try {
+        const r = await fetch(`/api/backup/export?includeSecrets=${incSec ? 1 : 0}`);
+        if (!r.ok) { const d = await r.json().catch(() => ({})); throw new Error(d.error || `HTTP ${r.status}`); }
+        const blob = await r.blob();
+        const cd = r.headers.get("Content-Disposition") || "";
+        const mFn = cd.match(/filename="([^"]+)"/i);
+        const fn = mFn ? mFn[1] : `onyx-backup.zip`;
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob); a.download = fn; a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+        if (msgEl) msgEl.textContent = `${t("backup.exported")}: ${fn}`;
+        showToast(t("backup.exported"), "success");
+      } catch (e) {
+        if (msgEl) msgEl.textContent = e.message;
+        showToast(e.message, "error");
+      }
+    }
+
+    async function handleBackupImportFile(ev) {
+      const f = ev.target?.files?.[0];
+      if (ev.target) ev.target.value = "";
+      if (!f) return;
+      if (!confirm(t("backup.importConfirm", { name: f.name }))) return;
+      const msgEl = document.getElementById("backup-status-msg");
+      if (msgEl) msgEl.textContent = t("backup.importing");
+      try {
+        const b64 = await new Promise((res, rej) => {
+          const fr = new FileReader();
+          fr.onload = () => res(String(fr.result || "").replace(/^data:[^;]+;base64,/, ""));
+          fr.onerror = () => rej(new Error("File read failed"));
+          fr.readAsDataURL(f);
+        });
+        const r = await fetch("/api/backup/import", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ base64: b64 }) });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          showToast(t("backup.imported", { count: d.restored || 0 }), "success", 4200);
+          if (msgEl) msgEl.textContent = t("backup.imported", { count: d.restored || 0 });
+          await loadWorkspaces();
+          await loadProviders();
+          await loadPromptLibrary();
+          await loadTeamUsers();
+          if (d.hasChats) setTimeout(() => location.reload(), 900);
+        } else {
+          if (msgEl) msgEl.textContent = d.error || "Restore failed";
+          showToast(d.error || "Restore failed", "error");
+        }
+      } catch (e) {
+        if (msgEl) msgEl.textContent = e.message;
+        showToast(e.message, "error");
+      }
+    }
+
+    let imageGenConfigCache = null;
+    function populateImageGenProviderDropdown(selId) {
+      const sel = document.getElementById("imggen-provider-select"); if (!sel) return;
+      const oaiProvs = (providersCache || []).filter(p => p.kind === "openai");
+      sel.innerHTML = oaiProvs.length === 0
+        ? `<option value="">${escapeHtml(t("providers.empty"))}</option>`
+        : oaiProvs.map(p => `<option value="${escapeHtml(p.id)}" ${p.id === selId ? "selected" : ""}>${escapeHtml(p.name)} (${escapeHtml(p.baseUrl)})</option>`).join("");
+    }
+    function onImageGenModeChange() {
+      const mode = document.getElementById("imggen-mode-select")?.value || "openai";
+      const provRow = document.getElementById("imggen-provider-row");
+      const endRow = document.getElementById("imggen-endpoint-row");
+      const urlInp = document.getElementById("imggen-url-input");
+      const modInp = document.getElementById("imggen-model-input");
+      if (provRow) provRow.style.display = (mode === "provider") ? "block" : "none";
+      if (endRow) endRow.style.display = (mode === "provider") ? "none" : "grid";
+      if (mode === "provider") populateImageGenProviderDropdown(imageGenConfigCache?.providerId || "");
+      if (urlInp && !urlInp.dataset.touched) {
+        if (mode === "a1111" && /openai\.com|8188/i.test(urlInp.value || "openai.com")) urlInp.value = "http://127.0.0.1:7860";
+        else if (mode === "comfyui" && /openai\.com|7860/i.test(urlInp.value || "openai.com")) urlInp.value = "http://127.0.0.1:8188";
+        else if (mode === "openai" && /7860|8188/i.test(urlInp.value || "")) urlInp.value = "https://api.openai.com/v1";
+      }
+      if (modInp) modInp.placeholder = t("imgGen.modelPlaceholder");
+    }
+    async function loadImageGenConfig() {
+      if (currentRole !== "admin") return;
+      try {
+        const r = await fetch("/api/image-gen/config"); if (!r.ok) return;
+        const d = await r.json(); if (!d.ok || !d.config) return;
+        imageGenConfigCache = d.config;
+        const en = document.getElementById("imggen-enabled-chk"); if (en) en.checked = !!d.config.enabled;
+        const md = document.getElementById("imggen-mode-select"); if (md) md.value = d.config.mode || "openai";
+        const sz = document.getElementById("imggen-size-select"); if (sz) sz.value = d.config.size || "1024x1024";
+        const ur = document.getElementById("imggen-url-input"); if (ur) { ur.value = d.config.baseUrl || "https://api.openai.com/v1"; delete ur.dataset.touched; }
+        const ky = document.getElementById("imggen-key-input"); if (ky) { ky.value = d.config.apiKey || ""; ky.placeholder = d.config.hasKey ? "••••••" : "API Key (optional for local)"; }
+        const mo = document.getElementById("imggen-model-input"); if (mo) mo.value = d.config.model || "";
+        populateImageGenProviderDropdown(d.config.providerId || "");
+        onImageGenModeChange();
+      } catch (e) {}
+    }
+    function readImageGenForm() {
+      return {
+        enabled: !!document.getElementById("imggen-enabled-chk")?.checked,
+        mode: document.getElementById("imggen-mode-select")?.value || "openai",
+        providerId: document.getElementById("imggen-provider-select")?.value || "",
+        baseUrl: (document.getElementById("imggen-url-input")?.value || "").trim(),
+        apiKey: (document.getElementById("imggen-key-input")?.value || "").trim(),
+        model: (document.getElementById("imggen-model-input")?.value || "").trim(),
+        size: document.getElementById("imggen-size-select")?.value || "1024x1024"
+      };
+    }
+    async function saveImageGenConfig() {
+      const msgEl = document.getElementById("imggen-status-msg");
+      try {
+        const r = await fetch("/api/image-gen/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readImageGenForm()) });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          imageGenConfigCache = d.config;
+          showToast(t("settings.saved"), "success");
+          if (msgEl) { msgEl.textContent = t("settings.saved"); msgEl.style.color = "#34d399"; }
+        } else {
+          if (msgEl) { msgEl.textContent = d.error || "Failed"; msgEl.style.color = "#f87171"; }
+          showToast(d.error || "Failed", "error");
+        }
+      } catch (e) { showToast(e.message, "error"); }
+    }
+    async function testImageGenConfig(btn) {
+      const msgEl = document.getElementById("imggen-status-msg");
+      if (btn) btn.disabled = true;
+      if (msgEl) { msgEl.textContent = t("providers.testing"); msgEl.style.color = "var(--text-muted)"; }
+      try {
+        const r = await fetch("/api/image-gen/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(readImageGenForm()) });
+        const d = await r.json();
+        if (msgEl) {
+          msgEl.textContent = d.ok ? `✓ ${d.message || "OK"} (${d.ms} ms)` : `✕ ${d.error || "Failed"}`;
+          msgEl.style.color = d.ok ? "#34d399" : "#f87171";
+        }
+      } catch (e) { if (msgEl) { msgEl.textContent = `✕ ${e.message}`; msgEl.style.color = "#f87171"; } }
+      finally { if (btn) btn.disabled = false; }
+    }
+    function startImaginePrompt() {
+      if (currentRole !== "admin") { showToast(t("imgGen.adminOnly"), "warn"); return; }
+      const inp = document.getElementById("prompt-input"); if (!inp) return;
+      if (!/^\/imagine\s+/i.test(inp.value)) inp.value = "/imagine " + inp.value;
+      autoResize(inp); inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+    }
+    async function runImagineInChat(imgPrompt) {
+      let chat = getCurrentChat(); if (!chat || !Array.isArray(chat.messages)) { createNewChat(false); chat = getCurrentChat(); }
+      const nowStr = new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false });
+      if (chat.messages.length === 0) chat.title = `/imagine ${imgPrompt}`.slice(0, 42);
+      chat.messages.push({ role: "user", displayText: `/imagine ${imgPrompt}`, content: `/imagine ${imgPrompt}`, time: nowStr });
+      const placeholderIdx = chat.messages.length;
+      chat.messages.push({ role: "assistant", content: t("imgGen.generating"), model: "image-gen", time: nowStr });
+      renderMessages();
+      isGenerating = true;
+      document.getElementById("send-btn").style.display = "none";
+      try {
+        const r = await fetch("/api/image-gen/generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: imgPrompt }) });
+        const d = await r.json();
+        if (r.ok && d.ok && d.url) {
+          chat.messages[placeholderIdx] = { role: "assistant", content: imgPrompt, model: d.model || "image-gen", generatedImage: { url: d.url, prompt: imgPrompt, mode: d.mode || "image", model: d.model || "", size: d.size || "" }, time: nowStr };
+        } else {
+          chat.messages[placeholderIdx] = { role: "assistant", content: `**${t("chat.errorLabel")}:** ${d.error || "Image generation failed"}`, model: "image-gen", time: nowStr };
+        }
+        await saveChatToDisk(chat);
+        renderMessages();
+      } catch (e) {
+        chat.messages[placeholderIdx] = { role: "assistant", content: `**${t("chat.errorLabel")}:** ${e.message}`, model: "image-gen", time: nowStr };
+        renderMessages();
+      } finally {
+        isGenerating = false;
+        document.getElementById("send-btn").style.display = "inline-flex";
+      }
     }
 
     initVoiceSupport();

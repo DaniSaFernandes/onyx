@@ -472,7 +472,7 @@ function global:ConvertTo-AnthropicPayloadParts {
         [void]$out.Add(@{ role = "user"; content = @($uBlocks.ToArray()) })
     }
     if ($ExtraSystem) { [void]$sysParts.Add($ExtraSystem) }
-    return @{ system = ($sysParts -join "`n`n").Trim(); messages = @($out.ToArray()) }
+    return @{ system = ($sysParts -join "`n`n").Trim(); messages = [object[]]@($out.ToArray()) }
 }
 
 function global:ConvertTo-AnthropicTools {
@@ -523,18 +523,18 @@ function global:Invoke-CloudProviderSseCore {
     if ($kind -eq "anthropic") {
         $ap = ConvertTo-AnthropicPayloadParts -Messages $Messages -ExtraSystem $ExtraSystem
         $maxTok = if ($ThinkEnabled) { 8192 } else { 4096 }
-        $payload = @{ model = $ModelId; max_tokens = $maxTok; messages = $ap.messages; stream = $true }
+        $payload = @{ model = $ModelId; max_tokens = $maxTok; messages = [object[]]@($ap.messages); stream = $true }
         if ($ap.system) { $payload.system = $ap.system }
         if ($null -ne $Temperature -and (-not $ThinkEnabled)) { $payload.temperature = [double]$Temperature }
         if ($ThinkEnabled) { $payload.thinking = @{ type = "enabled"; budget_tokens = 2048 } }
-        if ($ToolSchemas -and $ToolSchemas.Count -gt 0) { $payload.tools = @(ConvertTo-AnthropicTools -OllamaTools $ToolSchemas) }
+        if ($ToolSchemas -and $ToolSchemas.Count -gt 0) { $payload.tools = [object[]]@(ConvertTo-AnthropicTools -OllamaTools $ToolSchemas) }
     } else {
         $oMsgs = ConvertTo-OpenAiMessages -Messages $Messages -ExtraSystem $ExtraSystem
-        $payload = @{ model = $ModelId; messages = $oMsgs; stream = $true }
+        $payload = @{ model = $ModelId; messages = [object[]]@($oMsgs); stream = $true }
         # Omit temperature for OpenAI reasoning models (o1/o3/o4/gpt-5-mini reasoning) which reject it with HTTP 400
         $isReasoningOai = ($ModelId -match '(?i)(?:^|/)(?:o1|o3|o4)(?:-|$)|deepseek-reasoner')
         if ($null -ne $Temperature -and (-not $isReasoningOai)) { $payload.temperature = [double]$Temperature }
-        if ($ToolSchemas -and $ToolSchemas.Count -gt 0) { $payload.tools = @($ToolSchemas) }
+        if ($ToolSchemas -and $ToolSchemas.Count -gt 0) { $payload.tools = [object[]]@($ToolSchemas) }
     }
 
     # Warn early when images are attached to a cloud model without known vision capability

@@ -34,6 +34,7 @@ $mcpConfigFile = Join-Path $dataDir "mcp_servers.json"
 $providersFile = Join-Path $dataDir "providers.json"
 $usersFile = Join-Path $dataDir "users.json"
 $promptsFile = Join-Path $dataDir "prompts.json"
+$imageGenFile = Join-Path $dataDir "image_gen.json"
 $workspacesDir = Join-Path $dataDir "workspaces"
 $usersChatsDir = Join-Path $dataDir "users_chats"
 $skillsDir = Join-Path $baseDir "skills"
@@ -41,6 +42,7 @@ $agentEnginePath = Join-Path $baseDir "agent-engine.ps1"
 $providersLibPath = Join-Path $baseDir "providers.ps1"
 $docsRagLibPath = Join-Path $baseDir "docs-rag.ps1"
 $usersLibPath = Join-Path $baseDir "users.ps1"
+$extrasLibPath = Join-Path $baseDir "extras.ps1"
 $updaterScriptPath = Join-Path $baseDir "updater.ps1"
 foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir, $agentNotesDir, $bgJobsDir, $ragIndexDir, $workspacesDir, $usersChatsDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
@@ -294,6 +296,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ProvidersLibPath = $providersLibPath
     DocsRagLibPath = $docsRagLibPath
     UsersLibPath = $usersLibPath
+    ExtrasLibPath = $extrasLibPath
     SkillsDir = $skillsDir
     BlobsDir = $blobsDir
     SnapshotsDir = $snapshotsDir
@@ -307,6 +310,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ProvidersFile = $providersFile
     UsersFile = $usersFile
     PromptsFile = $promptsFile
+    ImageGenFile = $imageGenFile
     ChatsFile = $chatsFile
     ChatsDir = $chatsDir
     SessionsFile = $sessionsFile
@@ -322,7 +326,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.6.0"
+    AppVersion = "1.7.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -351,6 +355,7 @@ $SharedState = [hashtable]::Synchronized(@{
     UsersLock = [object]::new()
     WorkspacesLock = [object]::new()
     PromptsLock = [object]::new()
+    ImageGenLock = [object]::new()
     BlobLock = [object]::new()
 
     Sessions = @{}
@@ -455,6 +460,9 @@ $workerScript = [scriptblock]::Create({
             }
             if ($State.UsersLibPath -and (Test-Path $State.UsersLibPath)) {
                 . $State.UsersLibPath
+            }
+            if ($State.ExtrasLibPath -and (Test-Path $State.ExtrasLibPath)) {
+                . $State.ExtrasLibPath
             }
             $global:_workerLoaded = $true
         }

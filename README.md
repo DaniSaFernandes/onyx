@@ -56,9 +56,16 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
 - **Multi-Provider Cloud & Remote APIs** *(optional — Admin/local only)*
   - Connect **OpenAI**, **Anthropic (Claude)**, **OpenRouter**, **Groq**, **DeepSeek**, **Google Gemini**, or any **Custom OpenAI-Compatible** server (LM Studio, llama-server, vLLM) right inside **Settings → Providers**.
   - Clickable model toggle chips with live search filter, **Test & Load** discovery, custom request headers & timeout controls, friendly HTTP `401`/`402`/`403`/`404`/`429` hints, automatic reasoning-model `temperature` handling (`o1`/`o3`/`o4`/`deepseek-reasoner`), and NTFS-ACL-protected key storage (secrets are always masked as `••••••` in the browser).
-- **Knowledge Workspaces & Document Chat (PDF / DOCX / XLSX / PPTX)**
-  - Create shared or private workspaces, drag-and-drop documents with **SHA-256 duplicate detection** and **1-click Re-index** (hybrid Ollama embeddings + lexical fallback).
-  - Pure PowerShell extraction with PDF `ToUnicode` CMap decoding, scanned/garbled PDF warnings, clickable inline **citation pills** that open the exact source paragraph, and per-user workspace access control.
+- **Knowledge Workspaces & Document Chat (PDF / DOCX / XLSX / PPTX / URL / OCR)**
+  - Create shared or private workspaces, drag-and-drop documents or import web pages via **+ URL** (SSRF-guarded) with **SHA-256 duplicate detection** and **1-click Re-index** (hybrid Ollama embeddings + lexical fallback).
+  - Pure PowerShell extraction with PDF `ToUnicode` CMap decoding, automatic **Native Windows OCR** (`Windows.Media.Ocr` + `Windows.Data.Pdf`) fallback for scanned PDFs and 1-click **OCR** on attached images, clickable inline **citation pills** that open the exact source paragraph, and per-user workspace access control.
+- **Redesigned Model Browser, Quantization Picker & Per-Model Context**
+  - Clean single-row filters (`All / Coding / General / Vision / Uncensored`), `Fits my PC`, `Fit @ 4K–32K`, Ollama & Hugging Face GGUF sources, and calm cards showing instant GPU fit dots.
+  - Clicking any model opens a dedicated **Versions / Quantization picker** with `★ Best for your PC` highlight, plain-language quality hints, live VRAM fit bars, automatic exclusion of MTP/`mmproj` sidecar files, and inline download progress.
+  - **Installed Models** appear first in **Settings → Models** with an inline **saved context window** (`Auto / 4K–128K`) persisted per model in `settings.json` (`modelContexts`).
+- **Image Generation (`/imagine`) & 1-Click Backup / Restore**
+  - Generate images right in chat with `/imagine` via **OpenAI**, a saved OpenAI-compatible provider, **Automatic1111**, or **ComfyUI** (auto checkpoint discovery), with keys stored NTFS-ACL protected in `data/image_gen.json`.
+  - Export and restore full Onyx backups (`.zip`) in **Settings → General**, with optional secret stripping, zip-slip / `.ps1` blocking, and automatic pre-restore backup (never exports `sessions.json` or TLS certs).
 - **GPU & Model Controls + Exact Fit Calculator**
   - Live **GPU layers**, **CPU threads**, **Keep-Alive**, **KV Cache precision** (`f16` / `q8_0` / `q4_0`), **Flash Attention**, and optional sampler overrides with clear **Next reply** / **Restart** badges and **Reset Auto**.
   - Exact GQA KV-cache VRAM estimates for installed models and a **Fit @ 4K / 8K / 16K / 32K** selector right inside the Model Browser.
@@ -141,7 +148,7 @@ Running unsigned `.bat` / `.ps1` scripts on Windows understandably calls for scr
 - **What gets written on disk**: Only runtime state inside `webui/data/` (gitignored) — `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed tokens), `onyx-ssl.pfx` + `ssl_pass.txt`, `audit.log`, `update_config.json`, `settings.json`, `mcp_servers.json` (optional), `chats/*.json`, `blobs/`, `agent_snapshots/`, `agent_notes/`, `bg_jobs/`, `rag_index/`, and `shell_sessions/` — plus short-lived temp artifacts in `%TEMP%\onyx_*` that are automatically swept on startup.
 - **Why Windows SmartScreen may warn**: Because releases are not code-signed with a paid EV certificate. You can verify the downloaded archive matches the SHA-256 digest published on the release page:
   ```powershell
-  Get-FileHash .\Onyx-v1.6.0-Windows.zip -Algorithm SHA256
+  Get-FileHash .\Onyx-v1.7.0-Windows.zip -Algorithm SHA256
   ```
 - **PC Agent safety**: Agent mode is **OFF by default**, blocked (`403`) for Guests, and includes a strict read-only `Plan` mode (AST-checked) plus automatic Undo snapshots before any edit. Only enable `Turbo` mode for prompts and models you trust.
 - **Remote security**: Localhost (`127.0.0.1`) skips PIN login; every remote LAN/Tailscale/proxied request requires authentication. Change your Admin PIN before exposing Onyx through a public tunnel such as `tailscale funnel`.
@@ -160,6 +167,7 @@ onyx/
 │   ├── providers.ps1        # Multi-provider cloud API proxy (OpenAI-compatible & Anthropic SSE)
 │   ├── docs-rag.ps1         # Pure-PS PDF/DOCX/XLSX/PPTX extraction, ToUnicode CMap & Knowledge Workspaces
 │   ├── users.ps1            # Multi-user team accounts (PBKDF2-SHA256) & workspace RBAC
+│   ├── extras.ps1           # Native Windows OCR, URL import, Backup/Restore (.zip), and /imagine image gen
 │   ├── skills/              # On-demand Markdown workflow skills loaded via load_skill
 │   ├── updater.ps1          # Detached SHA-256-verified self-updater with backup & auto-rollback
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA
