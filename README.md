@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Zero-Docker, hardware-aware local AI studio for Windows &amp; Ollama.</strong><br/>
-  Matte-obsidian chat UI · 1-click recommended models · Remote Tailscale + iOS PWA · Isolated Guest access · Optional 29-tool PC Agent + MCP
+  Matte-obsidian chat UI · Local + Cloud APIs · Knowledge Workspaces (PDF/DOCX/XLSX/PPTX) · Multi-User Teams &amp; Guest · Remote Tailscale + iOS PWA · Optional 29-tool PC Agent + MCP
 </p>
 
 <p align="center">
@@ -53,8 +53,23 @@ On startup, Onyx automatically detects your **GPU (NVIDIA / AMD / Intel) or CPU-
 - **Calm, Native-Feeling Interface & iOS PWA**
   - Matte-obsidian UI with pinned & time-grouped conversations, inline rename, `Ctrl+K` Command Palette, IDE-style code block headers with copy buttons, toast notifications, and thinking-block scroll preservation.
   - Ready for **iOS Safari → Share → Add to Home Screen** with opaque `180×180` icon, `manifest.webmanifest`, `viewport-fit=cover`, and full notch/Home Indicator safe-area insets.
-- **Secure Remote Access & Guest Isolation**
-  - Ollama stays bound strictly to `127.0.0.1:11434` with scoped `OLLAMA_ORIGINS` (no wildcard `*`). Remote LAN/Tailscale traffic goes through Onyx's multi-threaded HTTP/HTTPS proxy (auto-generates a per-install TLS cert with dynamic SANs).
+- **Multi-Provider Cloud & Remote APIs** *(optional — Admin/local only)*
+  - Connect **OpenAI**, **Anthropic (Claude)**, **OpenRouter**, **Groq**, **DeepSeek**, **Google Gemini**, or any **Custom OpenAI-Compatible** server (LM Studio, llama-server, vLLM) right inside **Settings → Providers**.
+  - Clickable model toggle chips with live search filter, **Test & Load** discovery, custom request headers & timeout controls, friendly HTTP `401`/`402`/`403`/`404`/`429` hints, automatic reasoning-model `temperature` handling (`o1`/`o3`/`o4`/`deepseek-reasoner`), and NTFS-ACL-protected key storage (secrets are always masked as `••••••` in the browser).
+- **Knowledge Workspaces & Document Chat (PDF / DOCX / XLSX / PPTX)**
+  - Create shared or private workspaces, drag-and-drop documents with **SHA-256 duplicate detection** and **1-click Re-index** (hybrid Ollama embeddings + lexical fallback).
+  - Pure PowerShell extraction with PDF `ToUnicode` CMap decoding, scanned/garbled PDF warnings, clickable inline **citation pills** that open the exact source paragraph, and per-user workspace access control.
+- **GPU & Model Controls + Exact Fit Calculator**
+  - Live **GPU layers**, **CPU threads**, **Keep-Alive**, **KV Cache precision** (`f16` / `q8_0` / `q4_0`), **Flash Attention**, and optional sampler overrides with clear **Next reply** / **Restart** badges and **Reset Auto**.
+  - Exact GQA KV-cache VRAM estimates for installed models and a **Fit @ 4K / 8K / 16K / 32K** selector right inside the Model Browser.
+- **Voice Mode, Full-Text Search, Live Preview, Prompts & Compare**
+  - Browser voice input with live interim preview & language selector, plus text-to-speech playback with speed control (`0.8×–1.5×`) and clean stop button.
+  - Full-text chat search with `<mark>` snippet highlights (server-side for Admin/Team, client-side for Guests), `Ctrl+K` content hits, and jump-to-message flash highlight.
+  - **Live HTML/SVG Preview** inside a strictly isolated `sandbox="allow-scripts"` iframe with **Mobile (`390px`)/Desktop** toggle, **Light/Dark** background switch, and a live JS runtime error strip.
+  - **Prompt Library (`/`)** with editable/restorable starters and `{{clipboard}}` / `{{cursor}}` placeholders, plus **Side-by-Side Model Compare** with live `t/s`, elapsed time, collapsible thinking, and isolated per-pane errors.
+  - Enhanced **Windows System Tray** with live VRAM tooltip, `DestroyIcon` cleanup, **Start with Windows** toggle, **Restart Server**, and smarter Tailscale URL detection.
+- **Multi-User Team Accounts & Guest Isolation**
+  - Create **Admin** or **Member** accounts with salted PBKDF2-SHA256 passwords, per-user private chat history, self-service password changes, self-delete/self-disable guards, and granular permissions (Web Search, Uncensored, Cloud APIs, PC Agent, Allowed Workspaces).
   - Random 6-digit **Admin PIN** generated on first launch (viewable locally inside **Settings → Remote & Guest**).
   - Optional **Guest PIN** mode: strictly chat-only (`403` enforced server-side on PC Agent, chats, audit log, blobs, model install/delete, VRAM unload, and shutdown), with toggles for uncensored models and web search.
   - DNS Rebinding guard (loopback-only `Host` check for passwordless local Admin), rightmost `X-Forwarded-For` + `CF-Ray` anti-spoofing, fail-closed CSRF `Origin` checks, `Content-Security-Policy` headers, `DOMPurify` sanitization on persisted HTML, constant-time SHA-256 PIN checks, persistent SHA-256-hashed sessions (`data/sessions.json`), brute-force lockout, rolling-bucket rate limits (`429`), `HttpOnly; SameSite=Lax` (and `Secure` over HTTPS) cookies, and an **Admin Recent Activity** audit viewer with smart secret redaction & 2 MB rotation.
@@ -126,7 +141,7 @@ Running unsigned `.bat` / `.ps1` scripts on Windows understandably calls for scr
 - **What gets written on disk**: Only runtime state inside `webui/data/` (gitignored) — `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed tokens), `onyx-ssl.pfx` + `ssl_pass.txt`, `audit.log`, `update_config.json`, `settings.json`, `mcp_servers.json` (optional), `chats/*.json`, `blobs/`, `agent_snapshots/`, `agent_notes/`, `bg_jobs/`, `rag_index/`, and `shell_sessions/` — plus short-lived temp artifacts in `%TEMP%\onyx_*` that are automatically swept on startup.
 - **Why Windows SmartScreen may warn**: Because releases are not code-signed with a paid EV certificate. You can verify the downloaded archive matches the SHA-256 digest published on the release page:
   ```powershell
-  Get-FileHash .\Onyx-v1.5.6-Windows.zip -Algorithm SHA256
+  Get-FileHash .\Onyx-v1.6.0-Windows.zip -Algorithm SHA256
   ```
 - **PC Agent safety**: Agent mode is **OFF by default**, blocked (`403`) for Guests, and includes a strict read-only `Plan` mode (AST-checked) plus automatic Undo snapshots before any edit. Only enable `Turbo` mode for prompts and models you trust.
 - **Remote security**: Localhost (`127.0.0.1`) skips PIN login; every remote LAN/Tailscale/proxied request requires authentication. Change your Admin PIN before exposing Onyx through a public tunnel such as `tailscale funnel`.
@@ -139,9 +154,12 @@ onyx/
 ├── start-onyx.ps1           # Auto-tunes & starts Ollama + Onyx server
 ├── install-autostart.ps1    # Optional Windows Startup VBS installer
 ├── webui/
-│   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert
-│   ├── server-lib.ps1       # Hardware detection, RBAC, updater, model pull proxy, chat storage
+│   ├── serve-ui.ps1         # Multi-threaded HTTP/HTTPS coordinator + dynamic TLS SAN cert + system tray
+│   ├── server-lib.ps1       # Hardware detection, GPU fit math, RBAC, updater, model pull proxy, chat storage
 │   ├── agent-engine.ps1     # Agent Engine v2 (29 tools, fuzzy patch, undo, RAG, Job Objects, MCP)
+│   ├── providers.ps1        # Multi-provider cloud API proxy (OpenAI-compatible & Anthropic SSE)
+│   ├── docs-rag.ps1         # Pure-PS PDF/DOCX/XLSX/PPTX extraction, ToUnicode CMap & Knowledge Workspaces
+│   ├── users.ps1            # Multi-user team accounts (PBKDF2-SHA256) & workspace RBAC
 │   ├── skills/              # On-demand Markdown workflow skills loaded via load_skill
 │   ├── updater.ps1          # Detached SHA-256-verified self-updater with backup & auto-rollback
 │   ├── index.html           # Single-file obsidian Web UI / iOS PWA

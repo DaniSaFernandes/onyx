@@ -168,7 +168,7 @@ try {
     if ($topItems.Count -eq 1 -and $topItems[0].PSIsContainer) {
         $pkgRoot = $topItems[0].FullName
     }
-    foreach ($reqFile in @("webui\serve-ui.ps1", "webui\server-lib.ps1", "webui\agent-engine.ps1", "webui\index.html", "webui\i18n.js")) {
+    foreach ($reqFile in @("webui\serve-ui.ps1", "webui\server-lib.ps1", "webui\agent-engine.ps1", "webui\providers.ps1", "webui\docs-rag.ps1", "webui\users.ps1", "webui\index.html", "webui\i18n.js")) {
         if (-not (Test-Path (Join-Path $pkgRoot $reqFile))) {
             throw "Package missing required file: $reqFile"
         }

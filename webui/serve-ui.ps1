@@ -31,10 +31,18 @@ $agentNotesDir = Join-Path $dataDir "agent_notes"
 $bgJobsDir = Join-Path $dataDir "bg_jobs"
 $ragIndexDir = Join-Path $dataDir "rag_index"
 $mcpConfigFile = Join-Path $dataDir "mcp_servers.json"
+$providersFile = Join-Path $dataDir "providers.json"
+$usersFile = Join-Path $dataDir "users.json"
+$promptsFile = Join-Path $dataDir "prompts.json"
+$workspacesDir = Join-Path $dataDir "workspaces"
+$usersChatsDir = Join-Path $dataDir "users_chats"
 $skillsDir = Join-Path $baseDir "skills"
 $agentEnginePath = Join-Path $baseDir "agent-engine.ps1"
+$providersLibPath = Join-Path $baseDir "providers.ps1"
+$docsRagLibPath = Join-Path $baseDir "docs-rag.ps1"
+$usersLibPath = Join-Path $baseDir "users.ps1"
 $updaterScriptPath = Join-Path $baseDir "updater.ps1"
-foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir, $agentNotesDir, $bgJobsDir, $ragIndexDir)) {
+foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir, $agentNotesDir, $bgJobsDir, $ragIndexDir, $workspacesDir, $usersChatsDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
@@ -142,7 +150,7 @@ if (-not (Test-Path $chatsFile)) {
     [System.IO.File]::WriteAllText($chatsFile, "[]", $utf8NoBom)
 }
 if (-not (Test-Path $guestConfigFile)) {
-    [System.IO.File]::WriteAllText($guestConfigFile, '{"enabled":false,"pin":"","allowUncensored":false,"allowWebSearch":false}', $utf8NoBom)
+    [System.IO.File]::WriteAllText($guestConfigFile, '{"enabled":false,"pin":"","allowUncensored":false,"allowWebSearch":false,"allowCloudModels":false}', $utf8NoBom)
 }
 if (-not (Test-Path $sessionsFile)) {
     [System.IO.File]::WriteAllText($sessionsFile, '{}', $utf8NoBom)
@@ -152,6 +160,15 @@ if (-not (Test-Path $updateConfigFile)) {
 }
 if (-not (Test-Path $mcpConfigFile)) {
     [System.IO.File]::WriteAllText($mcpConfigFile, '[]', $utf8NoBom)
+}
+if (-not (Test-Path $providersFile)) {
+    [System.IO.File]::WriteAllText($providersFile, '[]', $utf8NoBom)
+}
+if (-not (Test-Path $usersFile)) {
+    [System.IO.File]::WriteAllText($usersFile, '[]', $utf8NoBom)
+}
+if (-not (Test-Path $promptsFile)) {
+    [System.IO.File]::WriteAllText($promptsFile, '[]', $utf8NoBom)
 }
 if (-not (Test-Path $pinFile)) {
     $initialPin = New-RandomDigits -Length 6
@@ -177,7 +194,7 @@ function Protect-PrivateFileAcl([string]$FilePath) {
         [System.IO.File]::SetAccessControl($FilePath, $acl)
     } catch {}
 }
-foreach ($secFile in @($pinFile, $guestConfigFile, $sessionsFile, $pfxPassFile, $pfxPath, $mcpConfigFile)) {
+foreach ($secFile in @($pinFile, $guestConfigFile, $sessionsFile, $pfxPassFile, $pfxPath, $mcpConfigFile, $providersFile, $usersFile)) {
     Protect-PrivateFileAcl $secFile
 }
 
@@ -274,6 +291,9 @@ $SharedState = [hashtable]::Synchronized(@{
     IconsDir = $iconsDir
     LibPath = $libPath
     AgentEnginePath = $agentEnginePath
+    ProvidersLibPath = $providersLibPath
+    DocsRagLibPath = $docsRagLibPath
+    UsersLibPath = $usersLibPath
     SkillsDir = $skillsDir
     BlobsDir = $blobsDir
     SnapshotsDir = $snapshotsDir
@@ -281,7 +301,12 @@ $SharedState = [hashtable]::Synchronized(@{
     AgentNotesDir = $agentNotesDir
     BgJobsDir = $bgJobsDir
     RagIndexDir = $ragIndexDir
+    WorkspacesDir = $workspacesDir
+    UsersChatsDir = $usersChatsDir
     McpConfigFile = $mcpConfigFile
+    ProvidersFile = $providersFile
+    UsersFile = $usersFile
+    PromptsFile = $promptsFile
     ChatsFile = $chatsFile
     ChatsDir = $chatsDir
     SessionsFile = $sessionsFile
@@ -297,7 +322,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.5.6"
+    AppVersion = "1.6.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -322,6 +347,10 @@ $SharedState = [hashtable]::Synchronized(@{
     BgJobsLock = [object]::new()
     RagLock = [object]::new()
     McpLock = [object]::new()
+    ProvidersLock = [object]::new()
+    UsersLock = [object]::new()
+    WorkspacesLock = [object]::new()
+    PromptsLock = [object]::new()
     BlobLock = [object]::new()
 
     Sessions = @{}
@@ -332,7 +361,9 @@ $SharedState = [hashtable]::Synchronized(@{
     ModelShowCache = @{}
     ModelSearchCache = @{}
     ModelLoadOutcomes = @{}
+    ProviderModelsCache = [hashtable]::Synchronized(@{})
     AssetCache = @{}
+    TrayContext = $null
     AgentRuns = @{}
     BgJobs = [hashtable]::Synchronized(@{})
     RepoMapCache = [hashtable]::Synchronized(@{})
@@ -375,9 +406,13 @@ try {
                     $exp = [DateTime]::MinValue
                     if ([DateTime]::TryParse([string]$rec["ExpiresUtc"], [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$exp)) {
                         if ($exp -gt $nowUtc) {
+                            $sessRole = if ($rec["Role"] -in @("admin", "member", "guest")) { [string]$rec["Role"] } else { "admin" }
                             $SharedState.Sessions[[string]$hk] = @{
                                 Ip = [string]$rec["Ip"]
-                                Role = if ($rec["Role"] -eq "guest") { "guest" } else { "admin" }
+                                Role = $sessRole
+                                UserId = if ($rec.ContainsKey("UserId")) { [string]$rec["UserId"] } else { "" }
+                                Username = if ($rec.ContainsKey("Username")) { [string]$rec["Username"] } else { "" }
+                                Permissions = if ($rec.ContainsKey("Permissions") -and $rec["Permissions"] -is [System.Collections.IDictionary]) { $rec["Permissions"] } else { $null }
                                 Expires = $exp
                             }
                         }
@@ -412,6 +447,15 @@ $workerScript = [scriptblock]::Create({
             if ($State.AgentEnginePath -and (Test-Path $State.AgentEnginePath)) {
                 . $State.AgentEnginePath
             }
+            if ($State.ProvidersLibPath -and (Test-Path $State.ProvidersLibPath)) {
+                . $State.ProvidersLibPath
+            }
+            if ($State.DocsRagLibPath -and (Test-Path $State.DocsRagLibPath)) {
+                . $State.DocsRagLibPath
+            }
+            if ($State.UsersLibPath -and (Test-Path $State.UsersLibPath)) {
+                . $State.UsersLibPath
+            }
             $global:_workerLoaded = $true
         }
         Invoke-HandleClientConnection -State $State -Client $Client -UseTls $UseTls
@@ -445,6 +489,184 @@ function Dispatch-TcpClient($TcpClient, [bool]$UseTls) {
 
 $httpsNote = if ($httpsListener) { " and HTTPS (0.0.0.0:$HttpsPort)" } else { "" }
 Write-Host "Onyx v$($SharedState.AppVersion) listening on HTTP (0.0.0.0:$HttpPort)$httpsNote"
+
+# Windows System Tray Icon (dedicated STA thread; skipped silently in non-interactive sessions or ONYX_NO_TRAY=1)
+$trayRunspace = $null
+if ([Environment]::UserInteractive -and ($env:ONYX_NO_TRAY -ne "1")) {
+    try {
+        $trayRunspace = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspace()
+        $trayRunspace.ApartmentState = [System.Threading.ApartmentState]::STA
+        $trayRunspace.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::ReuseThread
+        $trayRunspace.Open()
+        $trayPs = [powershell]::Create()
+        $trayPs.Runspace = $trayRunspace
+        [void]$trayPs.AddScript({
+            param($St)
+            try {
+                Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+                Add-Type -AssemblyName System.Drawing -ErrorAction Stop
+                Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class OnyxTrayIconWin32 {
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
+}
+"@ -ErrorAction SilentlyContinue
+                [System.Windows.Forms.Application]::EnableVisualStyles()
+
+                $notify = New-Object System.Windows.Forms.NotifyIcon
+                $notify.Text = "Onyx · idle (:$($St.HttpPort))"
+                $iconObj = $null
+                $hIconPtr = [IntPtr]::Zero
+                $iconPng = Join-Path $St.IconsDir "icon-32.png"
+                if (Test-Path -LiteralPath $iconPng) {
+                    try {
+                        $bmp = New-Object System.Drawing.Bitmap($iconPng)
+                        $hIconPtr = $bmp.GetHicon()
+                        $iconObj = [System.Drawing.Icon]::FromHandle($hIconPtr)
+                        $notify.Icon = $iconObj
+                        $bmp.Dispose()
+                    } catch {}
+                }
+                if (-not $notify.Icon) { $notify.Icon = [System.Drawing.SystemIcons]::Application }
+
+                $runRegPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+                $runRegName = "OnyxLocalAI"
+                $batPath = Join-Path $St.RootDir "Start-Onyx.bat"
+
+                $menu = New-Object System.Windows.Forms.ContextMenuStrip
+                $miOpen = $menu.Items.Add("Open Onyx")
+                $miOpen.add_Click({ try { Start-Process "http://127.0.0.1:$($St.HttpPort)/" } catch {} })
+
+                $miCopy = $menu.Items.Add("Copy Tailscale URL")
+                $miCopy.add_Click({
+                    try {
+                        $tsUrl = ""
+                        $tsCmd = Get-Command tailscale -ErrorAction SilentlyContinue
+                        if (-not $tsCmd) {
+                            $fbTs = Join-Path $env:ProgramFiles "Tailscale\tailscale.exe"
+                            if (Test-Path $fbTs) { $tsCmd = [PSCustomObject]@{ Source = $fbTs } }
+                        }
+                        if ($tsCmd -and $tsCmd.Source) {
+                            $tj = & $tsCmd.Source status --json 2>$null | ConvertFrom-Json
+                            if ($tj -and $tj.BackendState -eq "Running" -and $tj.Self -and $tj.Self.DNSName) {
+                                $dns = ([string]$tj.Self.DNSName).TrimEnd('.')
+                                if ($dns) { $tsUrl = "https://${dns}:$($St.HttpsPort)/" }
+                            }
+                        }
+                        if ($tsUrl) {
+                            [System.Windows.Forms.Clipboard]::SetText($tsUrl)
+                            $notify.ShowBalloonTip(2200, "Onyx", "Copied Tailscale URL: $tsUrl", [System.Windows.Forms.ToolTipIcon]::Info)
+                        } else {
+                            $localUrl = "http://127.0.0.1:$($St.HttpPort)/"
+                            [System.Windows.Forms.Clipboard]::SetText($localUrl)
+                            $notify.ShowBalloonTip(2600, "Onyx", "Tailscale is offline. Copied local URL: $localUrl", [System.Windows.Forms.ToolTipIcon]::Warning)
+                        }
+                    } catch {}
+                })
+
+                $miUnload = $menu.Items.Add("Unload VRAM")
+                $miUnload.add_Click({
+                    try {
+                        $psResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/ps" -TimeoutSec 3 -ErrorAction Stop
+                        foreach ($m in @($psResp.models)) {
+                            if ($m.name) {
+                                $b = (@{ model = [string]$m.name; keep_alive = 0 } | ConvertTo-Json -Compress)
+                                Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/generate" -Method POST -Body $b -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue | Out-Null
+                            }
+                        }
+                        $notify.ShowBalloonTip(2000, "Onyx", "GPU VRAM unloaded.", [System.Windows.Forms.ToolTipIcon]::Info)
+                    } catch {
+                        $notify.ShowBalloonTip(2200, "Onyx", "Ollama is offline or no models loaded.", [System.Windows.Forms.ToolTipIcon]::Warning)
+                    }
+                })
+
+                $miStartup = New-Object System.Windows.Forms.ToolStripMenuItem("Start with Windows")
+                $miStartup.CheckOnClick = $true
+                try {
+                    $curRunVal = (Get-ItemProperty -Path $runRegPath -Name $runRegName -ErrorAction SilentlyContinue).$runRegName
+                    $miStartup.Checked = (-not [string]::IsNullOrWhiteSpace([string]$curRunVal))
+                } catch {}
+                $miStartup.add_Click({
+                    try {
+                        if ($miStartup.Checked -and (Test-Path -LiteralPath $batPath)) {
+                            Set-ItemProperty -Path $runRegPath -Name $runRegName -Value "`"$batPath`" --no-browser" -ErrorAction Stop
+                            $notify.ShowBalloonTip(2000, "Onyx", "Enabled Start with Windows.", [System.Windows.Forms.ToolTipIcon]::Info)
+                        } else {
+                            Remove-ItemProperty -Path $runRegPath -Name $runRegName -ErrorAction SilentlyContinue
+                            $notify.ShowBalloonTip(2000, "Onyx", "Disabled Start with Windows.", [System.Windows.Forms.ToolTipIcon]::Info)
+                        }
+                    } catch { $miStartup.Checked = -not $miStartup.Checked }
+                })
+                [void]$menu.Items.Add($miStartup)
+
+                [void]$menu.Items.Add("-")
+                $miRestart = $menu.Items.Add("Restart Server")
+                $miRestart.add_Click({
+                    try {
+                        $St.RestartForUpdate = $true
+                        $srvFile = Join-Path $St.BaseDir "serve-ui.ps1"
+                        Start-Process -FilePath "powershell.exe" -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command `"Start-Sleep -Milliseconds 900; & '$srvFile' -HttpPort $($St.HttpPort) -HttpsPort $($St.HttpsPort)`"" -WindowStyle Hidden
+                        $St.ShutdownRequested = $true
+                        $St.ShutdownRequestedAt = [DateTime]::UtcNow
+                    } catch {}
+                })
+
+                $miQuit = $menu.Items.Add("Quit Onyx")
+                $miQuit.add_Click({
+                    $St.ShutdownRequested = $true
+                    $St.ShutdownRequestedAt = [DateTime]::UtcNow
+                })
+
+                $notify.ContextMenuStrip = $menu
+                $notify.add_DoubleClick({ try { Start-Process "http://127.0.0.1:$($St.HttpPort)/" } catch {} })
+                $notify.Visible = $true
+
+                $ctx = New-Object System.Windows.Forms.ApplicationContext
+                $St.TrayContext = [hashtable]::Synchronized(@{ Notify = $notify; Menu = $menu; Ctx = $ctx; Icon = $iconObj; HIcon = $hIconPtr })
+                $tickCount = [ref]0
+                $timer = New-Object System.Windows.Forms.Timer
+                $timer.Interval = 350
+                $timer.add_Tick({
+                    if ($St.ShutdownRequested) {
+                        $timer.Stop()
+                        $notify.Visible = $false
+                        $notify.Dispose()
+                        $menu.Dispose()
+                        if ($hIconPtr -ne [IntPtr]::Zero) {
+                            try { [void][OnyxTrayIconWin32]::DestroyIcon($hIconPtr) } catch {}
+                        }
+                        $ctx.ExitThread()
+                        return
+                    }
+                    $tickCount.Value++
+                    if (($tickCount.Value % 18) -eq 1) {
+                        try {
+                            $psInfo = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/ps" -TimeoutSec 1 -ErrorAction Stop
+                            $loaded = @($psInfo.models)
+                            if ($loaded.Count -gt 0) {
+                                [double]$vramBytes = 0
+                                foreach ($lm in $loaded) { if ($lm.size_vram) { $vramBytes += [double]$lm.size_vram } }
+                                $gbTxt = [Math]::Round($vramBytes / 1GB, 1)
+                                $tip = "Onyx · $($loaded.Count) model(s) ($gbTxt GB)"
+                            } else {
+                                $tip = "Onyx · idle (:$($St.HttpPort))"
+                            }
+                            if ($tip.Length -gt 62) { $tip = $tip.Substring(0, 62) }
+                            $notify.Text = $tip
+                        } catch {
+                            $notify.Text = "Onyx · Ollama offline (:$($St.HttpPort))"
+                        }
+                    }
+                })
+                $timer.Start()
+                [System.Windows.Forms.Application]::Run($ctx)
+            } catch {}
+        }).AddArgument($SharedState)
+        $trayHandle = $trayPs.BeginInvoke()
+    } catch { $trayRunspace = $null }
+}
 
 while ($true) {
     try {
@@ -603,6 +825,16 @@ while ([DateTime]::UtcNow -lt $drainDeadline -and ($activeWorkers.Count -gt 0 -o
     Start-Sleep -Milliseconds 50
 }
 
+try {
+    if ($SharedState.TrayContext -and $SharedState.TrayContext.Notify) {
+        $SharedState.TrayContext.Notify.Visible = $false
+        $SharedState.TrayContext.Notify.Dispose()
+    }
+    if ($SharedState.TrayContext -and $SharedState.TrayContext.HIcon -and $SharedState.TrayContext.HIcon -ne [IntPtr]::Zero) {
+        try { [void][OnyxTrayIconWin32]::DestroyIcon($SharedState.TrayContext.HIcon) } catch {}
+    }
+} catch {}
+try { if ($trayRunspace) { $trayRunspace.CloseAsync() } } catch {}
 try { $toolPool.BeginClose($null, $null) | Out-Null } catch {}
 try { $agentPool.BeginClose($null, $null) | Out-Null } catch {}
 try { $pool.BeginClose($null, $null) | Out-Null } catch {}

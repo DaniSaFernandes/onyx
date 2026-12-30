@@ -1,0 +1,16 @@
+name: Feature request / Idea
+description: Suggest a new feature, model, UI improvement, or agent tool
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What's your idea?
+      description: Describe the feature or improvement you'd like to see.
+    validations:
+      required: true
+  - type: textarea
+    id: benefit
+    attributes:
+      label: Why would it help?
+      description: Share how you'd use it (or what GPU/workflow it helps).

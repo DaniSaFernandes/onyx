@@ -1243,7 +1243,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.5.6" }
+            clientInfo = @{ name = "onyx"; version = "1.6.0" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1360,7 +1360,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.5.6" }
+        clientInfo = @{ name = "onyx"; version = "1.6.0" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -1612,9 +1612,14 @@ function global:Invoke-RagIndexDocs {
     $embedModel = Get-OllamaEmbeddingModel -Preferred $PreferredModel
 
     $skipDirs = '(?i)\\(\.git|node_modules|bin|obj|__pycache__|\.venv|venv|data|dist|build|target|\.next|vendor)(\\|$)'
-    $textExts = @(".md",".txt",".ps1",".psm1",".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".cs",".go",".rs",".java",".c",".cpp",".h",".json",".yaml",".yml",".toml",".ini",".csv",".html",".htm",".css",".sql",".xml",".sh",".bat",".cmd")
+    $officeExts = @(".pdf",".docx",".xlsx",".pptx")
+    $textExts = @(".md",".txt",".ps1",".psm1",".py",".js",".mjs",".cjs",".ts",".tsx",".jsx",".cs",".go",".rs",".java",".c",".cpp",".h",".json",".yaml",".yml",".toml",".ini",".csv",".html",".htm",".css",".sql",".xml",".sh",".bat",".cmd") + $officeExts
     $files = @(Get-ChildItem -LiteralPath $norm -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -notmatch $skipDirs -and $_.Length -gt 0 -and $_.Length -le 524288 -and ($textExts -contains $_.Extension.ToLowerInvariant()) } |
+        Where-Object {
+            $exL = $_.Extension.ToLowerInvariant()
+            $maxSz = if ($officeExts -contains $exL) { 15728640 } else { 524288 }
+            $_.FullName -notmatch $skipDirs -and $_.Length -gt 0 -and $_.Length -le $maxSz -and ($textExts -contains $exL)
+        } |
         Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 200)
 
     # Load prior index for incremental SHA-256 reuse
@@ -1647,9 +1652,13 @@ function global:Invoke-RagIndexDocs {
         $rel = $f.FullName.Substring($norm.Length).TrimStart('\', '/')
         try {
             $bytes = [System.IO.File]::ReadAllBytes($f.FullName)
-            $isBin = $false
-            for ($bi = 0; $bi -lt [Math]::Min(512, $bytes.Length); $bi++) { if ($bytes[$bi] -eq 0) { $isBin = $true; break } }
-            if ($isBin) { $skippedBin++; continue }
+            $fExtLow = $f.Extension.ToLowerInvariant()
+            $isOfficeDoc = ($officeExts -contains $fExtLow)
+            if (-not $isOfficeDoc) {
+                $isBin = $false
+                for ($bi = 0; $bi -lt [Math]::Min(512, $bytes.Length); $bi++) { if ($bytes[$bi] -eq 0) { $isBin = $true; break } }
+                if ($isBin) { $skippedBin++; continue }
+            }
             $sha = [System.Security.Cryptography.SHA256]::Create()
             try { $fHash = ([System.BitConverter]::ToString($sha.ComputeHash($bytes))).Replace("-", "").ToLowerInvariant().Substring(0, 16) } finally { $sha.Dispose() }
             $newHashes[$rel] = $fHash
@@ -1662,7 +1671,14 @@ function global:Invoke-RagIndexDocs {
                 $reusedFiles++
                 continue
             }
-            $txt = [System.Text.Encoding]::UTF8.GetString($bytes) -replace "^\uFEFF", ""
+            $txt = ""
+            if ($isOfficeDoc -and (Get-Command Extract-DocumentText -ErrorAction SilentlyContinue)) {
+                $extD = Extract-DocumentText -FileName $f.Name -Bytes $bytes
+                if ($extD.ok -and $extD.text) { $txt = [string]$extD.text }
+                else { $skippedBin++; continue }
+            } else {
+                $txt = [System.Text.Encoding]::UTF8.GetString($bytes) -replace "^\uFEFF", ""
+            }
             $fChunks = @(Split-TextIntoRagChunks -Text $txt -ChunkChars 1000 -OverlapLines 3)
             foreach ($fc in $fChunks) {
                 if ($allChunks.Count -ge 2000) { break }
@@ -3505,9 +3521,24 @@ function global:Invoke-ExecuteServerAgentLoop {
             $safeNumPred = [Math]::Max(1024, [Math]::Min($(if ($modelCtxLimit -le 12288) { 6144 } else { 8192 }), $modelCtxLimit - $estTok - 256))
             $opts = @{ num_ctx = $modelCtxLimit; num_predict = $safeNumPred }
             if ((-not $stepWantThink) -and ($stepModel -match 'qwen3')) { $opts.temperature = 0.7; $opts.top_p = 0.8; $opts.top_k = 20; $opts.repeat_penalty = 1.0 }
+            $rtCfgA = if (Get-Command Get-ServerSettings -ErrorAction SilentlyContinue) { (Get-ServerSettings -State $State).runtimeOpts } else { $null }
+            if ($rtCfgA) {
+                if ($rtCfgA.numGpu -ge 0) { $opts.num_gpu = [int]$rtCfgA.numGpu }
+                if ($rtCfgA.numThread -gt 0) { $opts.num_thread = [int]$rtCfgA.numThread }
+                if ($null -ne $rtCfgA.topP) { $opts.top_p = [double]$rtCfgA.topP }
+                if ($null -ne $rtCfgA.topK) { $opts.top_k = [int]$rtCfgA.topK }
+                if ($null -ne $rtCfgA.repeatPenalty) { $opts.repeat_penalty = [double]$rtCfgA.repeatPenalty }
+                if ($null -ne $rtCfgA.minP) { $opts.min_p = [double]$rtCfgA.minP }
+                if ($null -ne $rtCfgA.seed) { $opts.seed = [int]$rtCfgA.seed }
+            }
             if ($Run.Temperature -ne $null) { $opts.temperature = [double]$Run.Temperature }
 
             $olPayload = @{ model = $stepModel; messages = $preparedMsgs; options = $opts; stream = $true }
+            if ($rtCfgA -and $rtCfgA.keepAlive) {
+                if ($rtCfgA.keepAlive -eq "-1") { $olPayload.keep_alive = -1 }
+                elseif ($rtCfgA.keepAlive -eq "0") { $olPayload.keep_alive = 0 }
+                else { $olPayload.keep_alive = [string]$rtCfgA.keepAlive }
+            }
             if ($stepThinkOk) { $olPayload.think = if ($stepModel -match 'gpt-oss') { if ($stepWantThink) { $true } else { "low" } } else { $stepWantThink } }
             if ($stepToolsOk -and $stepToolSchemas.Count -gt 0) { $olPayload.tools = $stepToolSchemas }
 
@@ -3523,7 +3554,6 @@ function global:Invoke-ExecuteServerAgentLoop {
                 return
             }
 
-            $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olPayload))
             $partialThink = New-Object System.Text.StringBuilder
             $partialText = New-Object System.Text.StringBuilder
             $partialToolCalls = New-Object System.Collections.ArrayList
@@ -3534,6 +3564,34 @@ function global:Invoke-ExecuteServerAgentLoop {
             $toolParseRecover = $false
             $toolParseErrMsg = ""
             $stepAttempts = 0; $stepCtxCur = $modelCtxLimit; $stepToolsCur = $stepToolsOk; $stepDoneHttp = $false
+
+            # Cloud / multi-provider routing when model ID is provider:<id>:<model>
+            if ($stepModel -match '^provider:([^:]+):(.+)$' -and (Get-Command Invoke-CloudAgentTurn -ErrorAction SilentlyContinue)) {
+                $cProvId = $Matches[1]; $cModelId = $Matches[2]
+                $cProv = Get-ProviderById -State $State -ProviderId $cProvId -MaskSecrets $false
+                if (-not $cProv -or -not $cProv.enabled) {
+                    throw [System.Exception]::new("Cloud provider '$cProvId' not found or disabled.")
+                }
+                try {
+                    $cRes = Invoke-CloudAgentTurn -State $State -Provider $cProv -ModelId $cModelId -Messages $preparedMsgs -ToolSchemas $(if ($stepToolsOk) { $stepToolSchemas } else { @() }) -Temperature $Run.Temperature -ThinkEnabled $stepWantThink -RequestId $reqId -Run $Run -Step $step
+                    if ($cRes.Thinking) { [void]$partialThink.Append([string]$cRes.Thinking) }
+                    if ($cRes.Content) { [void]$partialText.Append([string]$cRes.Content) }
+                    foreach ($tc in @($cRes.ToolCalls)) { [void]$partialToolCalls.Add($tc) }
+                    $doneReason = [string]$cRes.DoneReason
+                    $evalCount = [int]$cRes.EvalCount
+                    $evalDur = [int64]$cRes.EvalDur
+                    $stepDoneHttp = $true
+                } catch {
+                    if ($Run.CancelRequested) {
+                        $Run.Status = "cancelled"
+                        Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled by user." }
+                        return
+                    }
+                    throw
+                }
+            }
+
+            $pb = if (-not $stepDoneHttp) { [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olPayload)) } else { [byte[]]@() }
             while (-not $stepDoneHttp) {
                 $stepAttempts++
                 $httpReq = $null; $resp = $null; $rdr = $null
@@ -4126,6 +4184,9 @@ function global:Start-ServerAgentRun {
                 Add-Type -AssemblyName System.Web.Extensions -ErrorAction SilentlyContinue
                 . $St.LibPath
                 . $St.AgentEnginePath
+                if ($St.ProvidersLibPath -and (Test-Path $St.ProvidersLibPath)) { . $St.ProvidersLibPath }
+                if ($St.DocsRagLibPath -and (Test-Path $St.DocsRagLibPath)) { . $St.DocsRagLibPath }
+                if ($St.UsersLibPath -and (Test-Path $St.UsersLibPath)) { . $St.UsersLibPath }
                 $global:_agentWorkerLoaded = $true
             }
             Invoke-ExecuteServerAgentLoop -State $St -Run $Rn

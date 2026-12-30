@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$NoBrowser,
     [int]$HttpPort = 8080,
     [int]$HttpsPort = 8443
@@ -20,11 +20,30 @@ try {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 } catch {}
 
-# Enable Flash Attention & quantized KV cache when a supported GPU is present
+# Enable Flash Attention & quantized KV cache (reads user overrides from webui\data\settings.json)
+$flashAttnVal = "1"
+$kvCacheVal = "q8_0"
+$settingsPath = Join-Path $rootDir "webui\data\settings.json"
+if (Test-Path -LiteralPath $settingsPath) {
+    try {
+        $rawCfg = ([System.IO.File]::ReadAllText($settingsPath, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+        if ($rawCfg) {
+            $parsedCfg = $rawCfg | ConvertFrom-Json
+            if ($parsedCfg -and $parsedCfg.runtimeOpts) {
+                if ($null -ne $parsedCfg.runtimeOpts.ollamaFlashAttn) {
+                    $flashAttnVal = if ([bool]$parsedCfg.runtimeOpts.ollamaFlashAttn) { "1" } else { "0" }
+                }
+                if ($parsedCfg.runtimeOpts.ollamaKvCacheType -in @("f16", "q8_0", "q4_0")) {
+                    $kvCacheVal = [string]$parsedCfg.runtimeOpts.ollamaKvCacheType
+                }
+            }
+        }
+    } catch {}
+}
 $hasNvidia = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
 if ($hasNvidia) {
-    $env:OLLAMA_FLASH_ATTENTION = "1"
-    $env:OLLAMA_KV_CACHE_TYPE = "q8_0"
+    $env:OLLAMA_FLASH_ATTENTION = $flashAttnVal
+    $env:OLLAMA_KV_CACHE_TYPE = $kvCacheVal
 }
 
 function Find-OllamaExe {

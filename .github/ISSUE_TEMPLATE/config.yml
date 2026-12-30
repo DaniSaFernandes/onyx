@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Releases & Downloads
+    url: https://github.com/DaniSaFernandes/onyx/releases
+    about: Download the latest Windows release and SHA-256 checksum.
