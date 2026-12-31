@@ -2849,6 +2849,21 @@ function global:Repair-ConversationToolSequence {
             $pendingMeta.Clear()
         }
 
+        # Merge consecutive non-tool assistant messages so chat templates (Qwen3/Gemma/Mistral) never drift!
+        if ($role -eq "assistant" -and $tcs.Count -eq 0 -and $out.Count -gt 0 -and $out[$out.Count - 1].role -eq "assistant" -and (-not $out[$out.Count - 1].tool_calls)) {
+            $prevC = ([string]$out[$out.Count - 1].content).Trim()
+            $curC = ([string]$m.content).Trim()
+            # Drop tiny pure stop-stub duplicates like "*(Stopped)*" when merging
+            if ($curC -match '^\*\((?:Stopped|Cancelled|Parado)[^)]*\)\*$') { continue }
+            if ($prevC -match '^\*\((?:Stopped|Cancelled|Parado)[^)]*\)\*$') {
+                $out[$out.Count - 1] = $m
+            } elseif ($curC) {
+                $merged = @{ role = "assistant"; content = $(if ($prevC) { "$prevC`n`n$curC" } else { $curC }) }
+                $out[$out.Count - 1] = $merged
+            }
+            continue
+        }
+
         [void]$out.Add($m)
         if ($role -eq "assistant" -and $tcs.Count -gt 0) {
             foreach ($tc in $tcs) {
@@ -4071,7 +4086,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.1" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.2" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -4199,7 +4214,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.1" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.2" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true

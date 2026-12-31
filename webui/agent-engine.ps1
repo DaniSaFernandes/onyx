@@ -1243,7 +1243,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.7.1" }
+            clientInfo = @{ name = "onyx"; version = "1.7.2" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1360,7 +1360,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.7.1" }
+        clientInfo = @{ name = "onyx"; version = "1.7.2" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -3094,7 +3094,7 @@ function global:Invoke-AgentToolV2 {
             $utf8Boot = "[Console]::InputEncoding = [Text.UTF8Encoding]::new(`$false); [Console]::OutputEncoding = [Text.UTF8Encoding]::new(`$false); `$OutputEncoding = [Console]::OutputEncoding; `$ProgressPreference = 'SilentlyContinue'; if (`$PSVersionTable.PSVersion.Major -lt 6) { `$PSDefaultParameterValues = @{ 'Get-Content:Encoding'='UTF8'; 'Set-Content:Encoding'='UTF8'; 'Add-Content:Encoding'='UTF8'; 'Out-File:Encoding'='UTF8' } }"
             # Place command on its own lines inside try/catch/finally so trailing # comments, errors, or early exit NEVER hide failures or break CWD persistence!
             $fullScript = if ($sessId) {
-                "$utf8Boot`n`$__ok = `$true; `$LASTEXITCODE = 0`ntry {`n$cmd`n`$__ok = `$?`n} catch {`n`$__ok = `$false`n[Console]::Error.WriteLine(`$_.Exception.Message)`n} finally {`n`$__ec = if (`$LASTEXITCODE -and `$LASTEXITCODE -ne 0) { `$LASTEXITCODE } elseif (-not `$__ok) { 1 } else { 0 }`nWrite-Output (`"`n$marker`" + (Get-Location).Path)`n}`nexit `$__ec"
+                "$utf8Boot`n`$__ok = `$true; `$LASTEXITCODE = `$null`ntry {`n$cmd`n`$__ok = `$?`n} catch {`n`$__ok = `$false`n[Console]::Error.WriteLine(`$_.Exception.Message)`n} finally {`n`$__ec = if (`$null -ne `$LASTEXITCODE -and `$LASTEXITCODE -ne 0) { [int]`$LASTEXITCODE } elseif (`$null -eq `$LASTEXITCODE -and -not `$__ok) { 1 } else { 0 }`nWrite-Output (`"`n$marker`" + (Get-Location).Path)`n}`nexit `$__ec"
             } else {
                 "$utf8Boot`n$cmd"
             }
@@ -3301,13 +3301,46 @@ function global:Invoke-CompactAgentMessages {
     $totalChars = 0; foreach ($x in $cloned) { $totalChars += (Get-MessageWeightChars $x) }
     if ($totalChars -le $budgetChars) { return @($cloned.ToArray()) }
 
-    # Preserve leading system prompt(s) + initial user task
+    # Phase 1: Tool-result clearing (strips bulky old re-fetchable tool payloads before dropping whole turns!)
+    $keepRecentCount = 6
+    $clearEnd = $cloned.Count - $keepRecentCount
+    if ($clearEnd -gt 1) {
+        $clearedAny = $false
+        for ($ci = 1; $ci -lt $clearEnd; $ci++) {
+            $cm = $cloned[$ci]
+            $cTxt = [string]$cm.content
+            if ($cTxt.Length -gt 650) {
+                $isToolRes = ($cm.role -eq "tool") -or ($cm.role -eq "user" -and $cTxt.StartsWith("[RESULT "))
+                if ($isToolRes) {
+                    $tLabel = if ($cm.tool_name) { [string]$cm.tool_name } elseif ($cTxt -match '^\[RESULT\s+([^\]:]+)') { $Matches[1].Trim() } else { "tool" }
+                    $okNote = if ($cTxt -match 'ok=(True|False)') { " ok=$($Matches[1])" } else { "" }
+                    $firstLine = ($cTxt -replace '\s+', ' ').Trim()
+                    if ($firstLine.Length -gt 140) { $firstLine = $firstLine.Substring(0, 140) + "..." }
+                    $cm.content = "[Cleared earlier $tLabel output ($($cTxt.Length) chars$okNote) to save context: $firstLine]"
+                    $clearedAny = $true
+                }
+            }
+        }
+        if ($clearedAny) {
+            $totalChars = 0; foreach ($x in $cloned) { $totalChars += (Get-MessageWeightChars $x) }
+            if ($totalChars -le $budgetChars) { return @($cloned.ToArray()) }
+        }
+    }
+
+    # Preserve leading system prompt(s) + find the LATEST real user question (not message #0 from an hour ago!)
     $headEnd = 0
     while ($headEnd -lt $cloned.Count -and $cloned[$headEnd].role -eq "system") { $headEnd++ }
     $origTaskText = ""
+    for ($ui = $cloned.Count - 1; $ui -ge $headEnd; $ui--) {
+        if ($cloned[$ui].role -eq "user") {
+            $uCand = ([string]$cloned[$ui].content -replace '\s+', ' ').Trim()
+            if ($uCand -and $uCand -notmatch '^\[(?:RESULT |Tool |Ollama tool parser|Before concluding:|Your step)') {
+                $origTaskText = if ($uCand.Length -gt 320) { $uCand.Substring(0, 320) + "..." } else { $uCand }
+                break
+            }
+        }
+    }
     if ($headEnd -lt $cloned.Count -and $cloned[$headEnd].role -eq "user") {
-        $origTaskText = ([string]$cloned[$headEnd].content -replace '\s+', ' ').Trim()
-        if ($origTaskText.Length -gt 240) { $origTaskText = $origTaskText.Substring(0, 240) + "..." }
         $headEnd++
     }
 
@@ -3328,9 +3361,19 @@ function global:Invoke-CompactAgentMessages {
         if (($kept + $segLen) -gt $keepBudget) { break }
         $kept += $segLen; $cut = $prev
     }
-    if ($cut -le $headEnd) { return @($cloned.ToArray()) }
+    if ($cut -le $headEnd) {
+        # Fallback when a single giant turn exceeds budgetChars: trim oversized non-system tool/result bodies so system prompt never gets dropped!
+        $perMsgCap = [int][Math]::Max(1800, [Math]::Floor($budgetChars / [Math]::Max(2, ($cloned.Count - $headEnd))))
+        for ($ti = $headEnd; $ti -lt $cloned.Count; $ti++) {
+            $tc = [string]$cloned[$ti].content
+            if ($tc.Length -gt $perMsgCap -and $cloned[$ti].role -in @("tool","user")) {
+                $cloned[$ti].content = $tc.Substring(0, $perMsgCap) + "`n...[trimmed for context limit]..."
+            }
+        }
+        return @($cloned.ToArray())
+    }
 
-    # Build structured 8-section summary + folded file signatures (mini-SWE-agent + Roo Code pattern)
+    # Build structured 8-section summary keeping the MOST RECENT errors/outputs/decisions (not frozen on oldest turns!)
     $older = @($cloned[$headEnd..($cut - 1)])
     $filesMod = New-Object 'System.Collections.Generic.HashSet[string]'
     $errsSeen = New-Object System.Collections.ArrayList
@@ -3342,21 +3385,26 @@ function global:Invoke-CompactAgentMessages {
         if ($txt -match '(?m)(?:Saved|Patched|Applied|Deleted|Moved).*?:\s*([A-Za-z]:\\[^\r\n(]+)') { [void]$filesMod.Add($Matches[1].Trim()) }
         if ($txt -match 'ok=False|SYNTAX ERROR|TIMEOUT|Exception|ERROR') {
             $eLine = ($txt -replace '\s+', ' ').Trim(); if ($eLine.Length -gt 160) { $eLine = $eLine.Substring(0, 160) + "..." }
-            if ($errsSeen.Count -lt 5) { [void]$errsSeen.Add($eLine) }
+            if ($errsSeen -notcontains $eLine) {
+                if ($errsSeen.Count -ge 5) { $errsSeen.RemoveAt(0) }
+                [void]$errsSeen.Add($eLine)
+            }
         }
         if ($om.tool_name -eq "update_plan") { $planSnap = $txt }
-        elseif ($om.role -eq "assistant" -and $txt.Length -ge 20 -and $decisions.Count -lt 3) {
+        elseif ($om.role -eq "assistant" -and $txt.Length -ge 20) {
             $dl = ($txt -replace '\s+', ' ').Trim(); if ($dl.Length -gt 140) { $dl = $dl.Substring(0, 140) + "..." }
+            if ($decisions.Count -ge 3) { $decisions.RemoveAt(0) }
             [void]$decisions.Add($dl)
         }
-        elseif ($om.role -eq "tool" -and $txt.Length -gt 0 -and $keyOuts.Count -lt 5) {
+        elseif ($om.role -eq "tool" -and $txt.Length -gt 0) {
             $ko = ($txt -replace '\s+', ' ').Trim(); if ($ko.Length -gt 140) { $ko = $ko.Substring(0, 140) + "..." }
+            if ($keyOuts.Count -ge 5) { $keyOuts.RemoveAt(0) }
             [void]$keyOuts.Add("[$($om.tool_name)] $ko")
         }
     }
     $folded = Get-FoldedFileSignatures -Messages $older -MaxChars 1200
     $sumParts = @("[CONTEXT COMPACTION SUMMARY — earlier turns condensed cleanly]")
-    if ($origTaskText) { $sumParts += "Task: $origTaskText" }
+    if ($origTaskText) { $sumParts += "Current Task (latest user question): $origTaskText" }
     if ($planSnap) { $sumParts += "Plan / Approach: $planSnap" }
     if ($decisions.Count -gt 0) { $sumParts += "Decisions:`n- " + ($decisions -join "`n- ") }
     if ($filesMod.Count -gt 0) { $sumParts += "Files Modified: " + (($filesMod | Select-Object -First 12) -join ", ") }
@@ -3460,6 +3508,63 @@ function global:Test-TextChunkRepetitionLoop {
     return $false
 }
 
+function global:Invoke-FinalAgentWrapUp {
+    param($State, $Run, [array]$Messages, [string]$ModelName, [int]$ContextLimit, $RuntimeOpts, [string]$StopReason)
+    if ($Run.CancelRequested) { return "" }
+    try {
+        Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Summarizing findings and answering your question..." }
+        $wrapMsgs = New-Object System.Collections.ArrayList
+        foreach ($wm in @($Messages)) { [void]$wrapMsgs.Add($wm) }
+        $repaired = Repair-ConversationToolSequence -Messages $wrapMsgs.ToArray()
+        $compacted = @(Invoke-CompactAgentMessages -Messages $repaired -ContextLimit $ContextLimit -ReserveTokens ([int]($ContextLimit * 0.25)))
+        $finalArr = New-Object System.Collections.ArrayList
+        foreach ($cm in $compacted) { [void]$finalArr.Add($cm) }
+        $wrapGoal = ""
+        for ($gi = $compacted.Count - 1; $gi -ge 0; $gi--) {
+            if ($compacted[$gi].role -eq "user") {
+                $gc = ([string]$compacted[$gi].content -replace '\s+', ' ').Trim()
+                if ($gc -and $gc -notmatch '^\[(?:RESULT |Tool |Ollama tool parser|Before concluding:|Step \d+/|Goal check)') {
+                    $wrapGoal = if ($gc.Length -gt 500) { $gc.Substring(0, 500) + "..." } else { $gc }
+                    break
+                }
+            }
+        }
+        $goalLine = if ($wrapGoal) { "`nOriginal latest question to answer: `"$wrapGoal`"" } else { "" }
+        [void]$finalArr.Add(@{
+            role = "user"
+            content = "STOP calling tools now ($StopReason). Do NOT output JSON or tool calls.$goalLine`nWrite a direct answer to the user's question based strictly on what you actually observed or completed above. Start with the answer first, then briefly list what succeeded and what failed or stayed unfinished."
+        })
+        $wOpts = @{ num_ctx = $ContextLimit; num_predict = 1200; temperature = 0.3 }
+        if ($RuntimeOpts) {
+            if ($RuntimeOpts.numGpu -ge 0) { $wOpts.num_gpu = [int]$RuntimeOpts.numGpu }
+            if ($RuntimeOpts.numThread -gt 0) { $wOpts.num_thread = [int]$RuntimeOpts.numThread }
+        }
+        $wPay = @{ model = $ModelName; messages = @($finalArr.ToArray()); options = $wOpts; stream = $false }
+        if ($ModelName -match 'qwen3|deepseek-r1|gemma4|think|qwq|magistral') { $wPay.think = $false }
+        if ($RuntimeOpts -and $RuntimeOpts.keepAlive) {
+            if ($RuntimeOpts.keepAlive -eq "-1") { $wPay.keep_alive = -1 }
+            elseif ($RuntimeOpts.keepAlive -eq "0") { $wPay.keep_alive = 0 }
+            else { $wPay.keep_alive = [string]$RuntimeOpts.keepAlive }
+        }
+        $olBaseW = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $State } else { "http://127.0.0.1:11434" }
+        $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $wPay))
+        $req = [System.Net.HttpWebRequest]::Create("$olBaseW/api/chat")
+        $req.Method = "POST"; $req.ContentType = "application/json; charset=utf-8"
+        $req.Timeout = 90000; $req.ReadWriteTimeout = 60000
+        $rs = $req.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
+        $resp = $req.GetResponse()
+        $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try {
+            $raw = $rdr.ReadToEnd()
+            $j = ConvertFrom-JsonLarge -JsonText $raw
+            if ($j -and $j["message"] -and $j["message"]["content"]) {
+                return ([string]$j["message"]["content"]).Trim()
+            }
+        } finally { $rdr.Close(); $resp.Close() }
+    } catch {}
+    return ""
+}
+
 function global:Invoke-ExecuteServerAgentLoop {
     param($State, $Run)
     $modelName = [string]$Run.Model
@@ -3503,6 +3608,17 @@ function global:Invoke-ExecuteServerAgentLoop {
     }
 
     $recentHashes = New-Object System.Collections.Generic.List[string]
+    $recentErrorSigs = New-Object System.Collections.Generic.List[string]
+    $latestUserGoal = ""
+    for ($ugi = $messages.Count - 1; $ugi -ge 0; $ugi--) {
+        if ($messages[$ugi].role -eq "user") {
+            $ugc = ([string]$messages[$ugi].content -replace '\s+', ' ').Trim()
+            if ($ugc -and $ugc -notmatch '^\[(?:RESULT |Tool |Ollama tool parser)') {
+                $latestUserGoal = if ($ugc.Length -gt 280) { $ugc.Substring(0, 280) + "..." } else { $ugc }
+                break
+            }
+        }
+    }
     $consecutiveMistakes = 0
     $maxConsecutiveMistakes = 4
     $truncationRetries = 0
@@ -3567,6 +3683,25 @@ function global:Invoke-ExecuteServerAgentLoop {
             [void]$reqMsgs.Add(@{ role = "system"; content = $fullSys })
             foreach ($mm in $messages) { if ($mm.role -ne "system") { [void]$reqMsgs.Add($mm) } }
             $preparedMsgs = @(Invoke-CompactAgentMessages -Messages (Repair-ConversationToolSequence -Messages $reqMsgs.ToArray()) -ContextLimit $modelCtxLimit -ReserveTokens ([int]($modelCtxLimit * 0.20)))
+
+            # Transient recency-anchored reminder (never persisted in $messages -> zero bloat!):
+            # - Final-stretch countdown lets the model finish cleanly with its own answer before hard stop
+            # - Periodic goal anchor prevents attention drift on 10+ step runs
+            if ($latestUserGoal) {
+                $stepsLeft = $maxSteps - $step
+                $anchorText = ""
+                if ($maxSteps -ge 6 -and $stepsLeft -le 1) {
+                    $anchorText = "[Step $step/${maxSteps}: final stretch. Wrap up now, avoid starting new exploration, and answer this user question directly: $latestUserGoal]"
+                } elseif ($step -ge 10 -and (($step % 8) -eq 0)) {
+                    $anchorText = "[Goal check at step $step/${maxSteps}: stay focused on the user's latest question: $latestUserGoal]"
+                }
+                if ($anchorText) {
+                    $prepList = New-Object System.Collections.ArrayList
+                    foreach ($pmItem in $preparedMsgs) { [void]$prepList.Add($pmItem) }
+                    [void]$prepList.Add(@{ role = "user"; content = $anchorText })
+                    $preparedMsgs = @($prepList.ToArray())
+                }
+            }
 
             # Auto-escalate thinking mode for 1 retry step after 2 consecutive failures
             $stepWantThink = ($stepThinkOk -and ($wantThink -or $escalateThinkOnce))
@@ -4046,9 +4181,17 @@ function global:Invoke-ExecuteServerAgentLoop {
                 if ($recentHashes.Count -gt 10) { $recentHashes.RemoveAt(0) }
                 $repeats = @($recentHashes | Where-Object { $_ -eq $sigHash }).Count
 
+                $errRepeats = 0
                 if (-not $execData.ok) {
                     $consecutiveMistakes++
                     if ($execData.validationError) { $validationRetries++ }
+                    # Broad / semantic loop signature: same tool + same normalized error even with tweaked args
+                    $errNorm = ([string]$execData.output -replace '\s+', ' ' -replace '\b\d{4,}\b', '#' -replace '[a-f0-9]{12,}', '<hex>').Trim()
+                    if ($errNorm.Length -gt 90) { $errNorm = $errNorm.Substring(0, 90) }
+                    $errSig = "$tName|$errNorm"
+                    $recentErrorSigs.Add($errSig)
+                    if ($recentErrorSigs.Count -gt 8) { $recentErrorSigs.RemoveAt(0) }
+                    $errRepeats = @($recentErrorSigs | Where-Object { $_ -eq $errSig }).Count
                     if ($escalateThinkCooldown -gt 0) { $escalateThinkCooldown-- }
                     if ($consecutiveMistakes -ge 2 -and $stepThinkOk -and (-not $wantThink) -and (-not $usedEscalationThisStep) -and $escalateThinkCooldown -eq 0) {
                         $escalateThinkOnce = $true
@@ -4065,6 +4208,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $loopHint = ""
                 if ($execData.validationError -and $validationRetries -ge 2) { $loopHint = "`n`n" + $global:AgentRetryDirectives.ValidationLoop }
                 elseif ($repeats -ge 2) { $loopHint = "`n`n" + $global:AgentRetryDirectives.RepeatWarning }
+                elseif ($errRepeats -ge 2) { $loopHint = "`n[Warning: '$tName' hit this same error $errRepeats times even with changed arguments. Stop tweaking the same call — inspect the root cause or switch strategy.]" }
                 if ($execData.alreadyApplied) { $loopHint = "`n[Note: this edit is already present — continue to the next step.]" }
 
                 # Track freshly edited files so redundant post-edit read_file gets nudged and unverified scripts trigger a 1-time check
@@ -4092,14 +4236,29 @@ function global:Invoke-ExecuteServerAgentLoop {
                         $dirtyExecFiles.Clear()
                     }
                 } elseif ($tName -eq "run_powershell") {
+                    # Clear read cache (command may have modified disk), but KEEP $dirtyExecFiles so unverified/failing scripts still trigger verification nudge!
                     $editedCleanFiles.Clear()
-                    $dirtyExecFiles.Clear()
                 }
+
+                # Keep Run.Events bounded on 100+ step runs (never mutates $tp passed to tool execution!)
+                $evOut = [string]$execData.output
+                if ($evOut.Length -gt 12000) { $evOut = $evOut.Substring(0, 12000) + "`n...[event log trimmed for memory]..." }
+                $evPayload = @{}
+                if ($tp -is [System.Collections.IDictionary]) {
+                    foreach ($pk in $tp.Keys) {
+                        $pv = $tp[$pk]
+                        if ($pk -in @("content","target","replacement","command","script") -and ($pv -is [string]) -and $pv.Length -gt 1200) {
+                            $evPayload[$pk] = $pv.Substring(0, 1200) + "...[trimmed]"
+                        } else {
+                            $evPayload[$pk] = $pv
+                        }
+                    }
+                } else { $evPayload = $tp }
 
                 Add-AgentRunEvent -State $State -Run $Run -Type "tool_result" -Data @{
                     id = $pc.id; action = $tName; ok = [bool]$execData.ok
-                    output = [string]$execData.output
-                    payload = $tp
+                    output = $evOut
+                    payload = $evPayload
                     snapshotId = [string]$execData.snapshotId
                     imageUrl = [string]$execData.imageUrl
                     imageHash = [string]$execData.imageHash
@@ -4116,15 +4275,20 @@ function global:Invoke-ExecuteServerAgentLoop {
                 if ($execData.imageBase64) { $toolMsg.images = @([string]$execData.imageBase64) }
                 [void]$messages.Add($toolMsg)
 
-                # Hard doom-loop / mistake-limit stop (prevents burning 25 steps on hopeless loops)
-                if ($repeats -ge 4) {
-                    $Run.FinalContent = "$replyStr`n`n*(Stopped automatically: doom-loop detected — '$tName' repeated $repeats times with identical outcome.)*".Trim()
+                # Hard exact OR semantic doom-loop / mistake-limit stop (runs tool-free wrap-up synthesis so user gets a real answer!)
+                if ($repeats -ge 4 -or $errRepeats -ge 3) {
+                    $whyLoop = if ($repeats -ge 4) { "doom-loop: '$tName' repeated $repeats times with identical outcome" } else { "broad loop: '$tName' hit the same error $errRepeats times" }
+                    $wrapTxt = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason $whyLoop
+                    $bodyFinal = if ($wrapTxt) { $wrapTxt } else { $replyStr }
+                    $Run.FinalContent = "$bodyFinal`n`n*(Stopped automatically: $whyLoop.)*".Trim()
                     $Run.Status = "done"
-                    Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Doom-loop stopped automatically ($tName repeated $repeats times)." }
+                    Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Loop stopped automatically ($whyLoop)." }
                     return
                 }
                 if ($consecutiveMistakes -ge $maxConsecutiveMistakes) {
-                    $Run.FinalContent = "$replyStr`n`n*(Stopped automatically: $consecutiveMistakes consecutive tool errors reached mistake limit.)*".Trim()
+                    $wrapTxt = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason "$consecutiveMistakes consecutive tool errors reached mistake limit"
+                    $bodyFinal = if ($wrapTxt) { $wrapTxt } else { $replyStr }
+                    $Run.FinalContent = "$bodyFinal`n`n*(Stopped automatically: $consecutiveMistakes consecutive tool errors reached mistake limit.)*".Trim()
                     $Run.Status = "done"
                     Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Mistake limit reached ($consecutiveMistakes consecutive errors)." }
                     return
@@ -4132,7 +4296,9 @@ function global:Invoke-ExecuteServerAgentLoop {
             }
 
             if ($step -eq $maxSteps) {
-                $Run.FinalContent = "$replyStr`n`n*(Reached maximum agent step budget: $maxSteps steps.)*".Trim()
+                $wrapTxt = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason "reached maximum step budget ($maxSteps steps)"
+                $bodyFinal = if ($wrapTxt) { $wrapTxt } else { $replyStr }
+                $Run.FinalContent = "$bodyFinal`n`n*(Reached maximum agent step budget: $maxSteps steps.)*".Trim()
                 $Run.Status = "done"
             }
         }

@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.7.1"></script>
+  <script src="/i18n.js?v=1.7.2"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -2757,7 +2757,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.1</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.2</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -3914,7 +3914,7 @@
     }
     function closeSettingsModal() { document.getElementById("settings-modal").classList.remove("open"); }
     function getFeedbackSysInfoText() {
-      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.1").replace(/^v/i, "");
+      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.2").replace(/^v/i, "");
       const sp = systemProfile || {};
       const lines = [
         `Onyx version: v${ver}`,
@@ -6961,7 +6961,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.1");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.2");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
