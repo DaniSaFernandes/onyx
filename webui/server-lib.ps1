@@ -1716,6 +1716,26 @@ function global:Invoke-FetchWebpage {
                     $currentUrl = (New-Object System.Uri($check.Uri, $loc)).AbsoluteUri
                     continue
                 }
+                $statusDesc = [string]$rErr.StatusDescription
+                $errSnippet = ""
+                try {
+                    $esr = New-Object System.IO.StreamReader($rErr.GetResponseStream(), [System.Text.Encoding]::UTF8)
+                    $ebuf = New-Object char[] 512
+                    $en = $esr.Read($ebuf, 0, $ebuf.Length)
+                    if ($en -gt 0) { $errSnippet = New-Object string($ebuf, 0, $en) }
+                    $esr.Close()
+                } catch {}
+                try { $rErr.Close() } catch {}
+                if ($cErr -eq 403 -and $errSnippet -match '(?i)Just a moment|cf-chl|cloudflare|captcha|turnstile') {
+                    return @{ ok = $false; text = "HTTP 403 Forbidden (site blocked automated access or requires a browser check, try another URL)." }
+                }
+                if ($errSnippet -match '(?i)<!doctype|<html') {
+                    return @{ ok = $false; text = "HTTP $cErr $statusDesc fetching URL." }
+                }
+                $shortErr = ($errSnippet -replace '\s+', ' ').Trim()
+                if ($shortErr.Length -gt 160) { $shortErr = $shortErr.Substring(0, 160) + "..." }
+                $msgOut = if ($shortErr) { "HTTP $cErr ${statusDesc}: $shortErr" } else { "HTTP $cErr $statusDesc fetching URL." }
+                return @{ ok = $false; text = $msgOut }
             }
             $ei = Get-WebExceptionDetails -Exception $_.Exception
             return @{ ok = $false; text = "Failed to fetch URL: $($ei.Message)" }
@@ -2806,15 +2826,23 @@ function global:Invoke-AgentTool {
 # ==============================================================================
 function global:Test-ThinkingRepetitionLoop {
     param([string]$ThinkText)
-    if ([string]::IsNullOrWhiteSpace($ThinkText) -or $ThinkText.Length -lt 260) { return $false }
-    $tail = if ($ThinkText.Length -gt 1200) { $ThinkText.Substring($ThinkText.Length - 1200) } else { $ThinkText }
-    $lines = $tail -split "(?:\r?\n|[.;!?]+\s+)" | ForEach-Object { ($_ -replace '\s+', ' ').Trim().ToLowerInvariant() } | Where-Object { $_.Length -ge 28 }
+    if ([string]::IsNullOrWhiteSpace($ThinkText) -or $ThinkText.Length -lt 320) { return $false }
+    $tail = if ($ThinkText.Length -gt 1800) { $ThinkText.Substring($ThinkText.Length - 1800) } else { $ThinkText }
+    # Catch degenerate character-spam runs (e.g. "!!!!!!!!!!!!!!!!!!" or "..................")
+    if ($tail -match '(.)\1{20,}') { return $true }
+    $lines = @($tail -split "(?:\r?\n|[.;!?]+\s+)" | ForEach-Object {
+        ($_ -replace '^\s*(?:\d+[.)]|[-*•])\s+', '' -replace '\s+', ' ').Trim().ToLowerInvariant()
+    } | Where-Object { $_.Length -ge 32 })
     if ($lines.Count -lt 4) { return $false }
+    # Use up to 200 chars so lines sharing a long Windows path prefix never falsely collide!
     $counts = @{}
+    $prevK = ""; $consec = 0
     foreach ($l in $lines) {
-        $k = if ($l.Length -gt 72) { $l.Substring(0, 72) } else { $l }
+        $k = if ($l.Length -gt 200) { $l.Substring(0, 200) } else { $l }
+        if ($k -eq $prevK) { $consec++ } else { $prevK = $k; $consec = 1 }
+        if ($consec -ge 3) { return $true }
         if ($counts.ContainsKey($k)) { $counts[$k]++ } else { $counts[$k] = 1 }
-        if ($counts[$k] -ge 3) { return $true }
+        if ($counts[$k] -ge 4) { return $true }
     }
     return $false
 }
@@ -4086,7 +4114,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.2" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.3" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -4214,7 +4242,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.2" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.3" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true

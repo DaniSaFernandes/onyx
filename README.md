@@ -144,7 +144,7 @@ Running unsigned `.bat` / `.ps1` scripts on Windows deserves a quick look under 
 - **Disk state**: Stored strictly inside `webui/data/` (gitignored): `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed), `onyx-ssl.pfx`, `audit.log`, `update_config.json`, `settings.json`, `providers.json`, `users.json`, `image_gen.json`, `workspaces/`, `chats/*.json`, `blobs/`, `agent_snapshots/`, `bg_jobs/`, and `rag_index/`. Short-lived `%TEMP%\onyx_*` files are cleaned on startup.
 - **SmartScreen warning**: Releases are not signed with a paid EV certificate. You can verify the downloaded archive matches the SHA-256 checksum published on the release page:
   ```powershell
-  Get-FileHash .\Onyx-v1.7.2-Windows.zip -Algorithm SHA256
+  Get-FileHash .\Onyx-v1.7.3-Windows.zip -Algorithm SHA256
   ```
 - **Agent safety**: PC Agent mode is **OFF by default**, blocked (`403`) for Guests, includes AST-checked read-only `Plan` mode, and takes Undo snapshots before every edit. Only switch to `Turbo` for prompts and models you trust.
 - **Remote security**: Localhost (`127.0.0.1`) skips PIN login. Every LAN, Tailscale, or proxied request requires authentication. Change your Admin PIN before exposing Onyx publicly (for example, through `tailscale funnel`).

@@ -1243,7 +1243,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.7.2" }
+            clientInfo = @{ name = "onyx"; version = "1.7.3" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1360,7 +1360,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.7.2" }
+        clientInfo = @{ name = "onyx"; version = "1.7.3" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -3508,6 +3508,34 @@ function global:Test-TextChunkRepetitionLoop {
     return $false
 }
 
+function global:Get-ErrorSignatureLine {
+    param([string]$OutputText)
+    if ([string]::IsNullOrWhiteSpace($OutputText)) { return "" }
+    $lines = $OutputText -split "`r?`n"
+    $meaningful = New-Object System.Collections.Generic.List[string]
+    $strongHits = New-Object System.Collections.Generic.List[string]
+    foreach ($rawLn in $lines) {
+        $ln = $rawLn.Trim()
+        if (-not $ln) { continue }
+        # Skip PowerShell/Python wrapper boilerplate so real root-cause errors don't collide on prefix
+        if ($ln -match '^(?:EXITCODE=\d+|\[STDERR\]:?|At line:\d+\s+char:\d+|\+\s*~+|\+\s*CategoryInfo\s*:|\+\s*FullyQualifiedErrorId\s*:|python(?:\.exe)?\s*:\s*Traceback \(most recent call last\):|Traceback \(most recent call last\):|File\s+"[^"]+",\s+line\s+\d+|\.\.\.|~\+)$') { continue }
+        if ($ln -match '^\+\s+\S') { continue }
+        # Strip leading "python : " or "node : " wrapper prefix from PS 2>&1
+        $clean = $ln -replace '^(?:python|python3|node|npm|git|pwsh|powershell)(?:\.exe)?\s*:\s*', ''
+        if (-not $clean) { continue }
+        [void]$meaningful.Add($clean)
+        if ($clean -match '(?i)\b(?:[A-Za-z_]*Error|[A-Za-z_]*Exception|ENOENT|EACCES|EPERM|EADDRINUSE|fatal:|SYNTAX ERROR|FAIL(?:ED)?):') {
+            [void]$strongHits.Add($clean)
+        }
+    }
+    $picked = if ($strongHits.Count -gt 0) { $strongHits[$strongHits.Count - 1] }
+              elseif ($meaningful.Count -gt 0) { $meaningful[$meaningful.Count - 1] }
+              else { ($OutputText -replace '\s+', ' ').Trim() }
+    $norm = ($picked -replace '\s+', ' ' -replace '\b\d{4,}\b', '#' -replace '[a-f0-9]{12,}', '<hex>').Trim()
+    if ($norm.Length -gt 120) { $norm = $norm.Substring(0, 120) }
+    return $norm
+}
+
 function global:Invoke-FinalAgentWrapUp {
     param($State, $Run, [array]$Messages, [string]$ModelName, [int]$ContextLimit, $RuntimeOpts, [string]$StopReason)
     if ($Run.CancelRequested) { return "" }
@@ -3609,6 +3637,7 @@ function global:Invoke-ExecuteServerAgentLoop {
 
     $recentHashes = New-Object System.Collections.Generic.List[string]
     $recentErrorSigs = New-Object System.Collections.Generic.List[string]
+    $readFileCache = @{}
     $latestUserGoal = ""
     for ($ugi = $messages.Count - 1; $ugi -ge 0; $ugi--) {
         if ($messages[$ugi].role -eq "user") {
@@ -3630,6 +3659,7 @@ function global:Invoke-ExecuteServerAgentLoop {
     $forceTextToolsOnce = $false
     $escalateThinkOnce = $false
     $escalateThinkCooldown = 0
+    $skipThinkThisStep = $false
     $allowInSession = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
     # Load optional enabled HTTP MCP servers once per run (never hangs if offline)
@@ -3703,8 +3733,9 @@ function global:Invoke-ExecuteServerAgentLoop {
                 }
             }
 
-            # Auto-escalate thinking mode for 1 retry step after 2 consecutive failures
-            $stepWantThink = ($stepThinkOk -and ($wantThink -or $escalateThinkOnce))
+            # Auto-escalate thinking mode for 1 retry step after 2 consecutive failures (unless previous step just broke a think loop)
+            $stepWantThink = ($stepThinkOk -and (-not $skipThinkThisStep) -and ($wantThink -or $escalateThinkOnce))
+            $skipThinkThisStep = $false
             $usedEscalationThisStep = $escalateThinkOnce
             $escalateThinkOnce = $false
 
@@ -3756,7 +3787,9 @@ function global:Invoke-ExecuteServerAgentLoop {
             $partialToolCalls = New-Object System.Collections.ArrayList
             $doneReason = ""
             $evalCount = 0; $evalDur = 0
-            $thinkChunks = 0; $textChunks = 0; $brokeThinkLoop = $false; $brokeTextLoop = $false
+            $thinkChunks = 0; $textChunks = 0; $brokeThinkLoop = $false; $brokeThinkReason = ""; $brokeTextLoop = $false
+            $thinkCharCap = if ($modelCtxLimit -le 8192) { 8000 } else { 16000 }
+            $thinkChunkCap = if ($modelCtxLimit -le 8192) { 2000 } else { 4000 }
             $httpReq = $null; $resp = $null; $rdr = $null
             $toolParseRecover = $false
             $toolParseErrMsg = ""
@@ -3808,7 +3841,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                     $olBaseAg = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $State } else { "http://127.0.0.1:11434" }
                     $httpReq = [System.Net.HttpWebRequest]::Create("$olBaseAg/api/chat")
                     $httpReq.Method = "POST"; $httpReq.ContentType = "application/json; charset=utf-8"
-                    $httpReq.Timeout = 180000; $httpReq.ReadWriteTimeout = 60000
+                    $httpReq.Timeout = 240000; $httpReq.ReadWriteTimeout = 180000
                     if (-not (Register-ActiveChatStream -State $State -RequestId $reqId -HttpRequest $httpReq)) {
                         throw [System.OperationCanceledException]::new("Cancelled.")
                     }
@@ -3836,10 +3869,13 @@ function global:Invoke-ExecuteServerAgentLoop {
                                 foreach ($tc in @($msgDict["tool_calls"])) { [void]$partialToolCalls.Add($tc) }
                             }
                         }
-                        # Thinking repetition loop breaker + text chunk repetition loop breaker (Gemini CLI + Onyx stream guard)
+                        # Thinking repetition loop breaker + scaled thinking budget cap (distinguishes budget cap vs actual repetition!)
                         if ($tDelta -and $partialText.Length -eq 0 -and $partialToolCalls.Count -eq 0) {
-                            if (($thinkChunks -ge 1600) -or ($partialThink.Length -ge 6400) -or (($thinkChunks % 24 -eq 0) -and (Test-ThinkingRepetitionLoop -ThinkText $partialThink.ToString()))) {
-                                $brokeThinkLoop = $true; try { $httpReq.Abort() } catch {}; break
+                            if (($thinkChunks -ge $thinkChunkCap) -or ($partialThink.Length -ge $thinkCharCap)) {
+                                $brokeThinkLoop = $true; $brokeThinkReason = "cap"; try { $httpReq.Abort() } catch {}; break
+                            }
+                            if (($thinkChunks % 24 -eq 0) -and (Test-ThinkingRepetitionLoop -ThinkText $partialThink.ToString())) {
+                                $brokeThinkLoop = $true; $brokeThinkReason = "repeat"; try { $httpReq.Abort() } catch {}; break
                             }
                         }
                         if ($cDelta -and ($textChunks % 20 -eq 0) -and (Test-TextChunkRepetitionLoop -Text $partialText.ToString())) {
@@ -3886,13 +3922,15 @@ function global:Invoke-ExecuteServerAgentLoop {
                             Start-Sleep -Milliseconds 450
                             break
                         }
-                        # Self-heal transient Ollama HTTP 500/502/503 (slot unwind / VRAM OOM / parser crash) before emitting chunks
-                        if ((-not $gotAnyChunk) -and $stepAttempts -le 2 -and ($ei.StatusCode -in @(500, 502, 503) -or $ei.Message -match '500|503|runner|terminated|busy')) {
+                        # Self-heal transient Ollama HTTP 500/502/503 or slow prompt-eval ReadLine/transport timeouts before emitting real output
+                        $isTransientTimeout = ($ei.StatusCode -eq 0 -and $ei.Message -match '(?i)timeout|timed out|ReadLine|transport|ligação de transporte|não respondeu|forcibly closed|connection reset')
+                        if ($partialToolCalls.Count -eq 0 -and $partialText.Length -eq 0 -and $stepAttempts -le 2 -and ($ei.StatusCode -in @(500, 502, 503) -or $ei.Message -match '500|503|runner|terminated|busy' -or $isTransientTimeout)) {
                             $waitMs = if ($stepAttempts -eq 1) { 1500 } else { 2500 }
-                            $stepCtxCur = [Math]::Max(4096, [int]($stepCtxCur * 0.72))
+                            $stepCtxCur = [Math]::Max(4096, [int]($stepCtxCur * $(if ($isTransientTimeout) { 0.80 } else { 0.72 })))
                             if ($stepAttempts -eq 2 -and $stepToolsCur) { $stepToolsCur = $false }
                             $modelCtxLimit = $stepCtxCur
-                            Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Ollama returned HTTP $($ei.StatusCode) — retrying with safer context ($stepCtxCur)..." }
+                            $retryWhy = if ($isTransientTimeout) { "Ollama stream timed out" } else { "Ollama returned HTTP $($ei.StatusCode)" }
+                            Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "$retryWhy, retrying with safer context ($stepCtxCur)..." }
                             Start-Sleep -Milliseconds $waitMs
                             continue
                         }
@@ -3927,10 +3965,16 @@ function global:Invoke-ExecuteServerAgentLoop {
             }
 
             if ($brokeThinkLoop) {
-                $wantThink = $false
+                # Skip thinking ONLY for this retry step (do NOT permanently disable thinking for the whole run!)
+                $skipThinkThisStep = $true
                 # Let llama-server cleanly release slot 0 after HTTP Abort before next step
                 Start-Sleep -Milliseconds 650
-                Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Repetitive thinking detected — switching step to direct execution." }
+                $thinkNotice = if ($brokeThinkReason -eq "cap") {
+                    "Thinking budget reached ($thinkCharCap chars), switching this step to direct execution."
+                } else {
+                    "Repetitive thinking detected, switching this step to direct execution."
+                }
+                Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = $thinkNotice }
                 continue
             }
             if ($brokeTextLoop) {
@@ -4039,8 +4083,14 @@ function global:Invoke-ExecuteServerAgentLoop {
                 continue
             }
 
-            # No tool calls -> check post-edit verification gate once before concluding!
+            # No tool calls -> check post-edit verification gate once, and guard against blank thinking-only replies!
             if ($parsedCalls.Count -eq 0) {
+                if ([string]::IsNullOrWhiteSpace($replyStr)) {
+                    $wrapEmpty = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason "model finished reasoning without writing a final answer"
+                    $Run.FinalContent = if ($wrapEmpty) { $wrapEmpty } else { "*(Model finished reasoning without outputting a final answer. Try sending Continue or turning thinking off.)*" }
+                    $Run.Status = "done"
+                    break
+                }
                 if ($dirtyExecFiles.Count -gt 0 -and (-not $verifyNudged) -and ($maxSteps - $step) -ge 2) {
                     $verifyNudged = $true
                     $dirtyList = ($dirtyExecFiles | Select-Object -First 4) -join ", "
@@ -4165,7 +4215,30 @@ function global:Invoke-ExecuteServerAgentLoop {
                         $Run.Status = "running"
                     }
 
-                    $execData = Invoke-AgentToolV2 -State $State -Payload $tp -IsLocal $isLocal -RemoteIp $remoteIp -IsSessionAuthenticated $true -AgentMode $modeNorm -ChatId $chatId -ContextLimit $modelCtxLimit -RunContext $Run -McpToolMap $mcpToolMap -CallId ([string]$pc.id)
+                    $execData = $null
+                    # Unchanged read_file deduplication (skip redundant full re-reads within 5 steps)
+                    if ($tName -eq "read_file" -and $tp.path) {
+                        try {
+                            $rcPath = Resolve-AgentToolPath -RawPath ([string]$tp.path) -BaseDir $(if ($Run.WorkDir) { [string]$Run.WorkDir } else { $State.RootDir })
+                            if ($rcPath -and (Test-Path -LiteralPath $rcPath -PathType Leaf)) {
+                                $rcFi = Get-Item -LiteralPath $rcPath
+                                $rcSL = if ($null -ne $tp.start_line) { [int]$tp.start_line } else { 1 }
+                                $rcEL = if ($null -ne $tp.end_line) { [int]$tp.end_line } else { 0 }
+                                $rcKey = "$($rcPath.ToLowerInvariant())|$rcSL|$rcEL"
+                                if ($readFileCache.ContainsKey($rcKey)) {
+                                    $rcPrev = $readFileCache[$rcKey]
+                                    # Short-circuit ONLY ONCE so if the model insists on re-reading, we serve real content instead of causing a 4x [Cached:] doom-loop!
+                                    if ($rcPrev.MtimeTicks -eq $rcFi.LastWriteTimeUtc.Ticks -and $rcPrev.Size -eq $rcFi.Length -and ($step - $rcPrev.Step) -le 5 -and $rcPrev.Hits -eq 0) {
+                                        $rcPrev.Hits = 1
+                                        $execData = @{ ok = $true; cached = $true; output = "[Cached: '$rcPath' (lines $rcSL-$(if($rcEL -gt 0){$rcEL}else{'end'})) is unchanged since step $($rcPrev.Step) ($($rcFi.Length) bytes). Reuse the content already in context; call read_file again only if you need a fresh copy.]" }
+                                    }
+                                }
+                            }
+                        } catch {}
+                    }
+                    if ($null -eq $execData) {
+                        $execData = Invoke-AgentToolV2 -State $State -Payload $tp -IsLocal $isLocal -RemoteIp $remoteIp -IsSessionAuthenticated $true -AgentMode $modeNorm -ChatId $chatId -ContextLimit $modelCtxLimit -RunContext $Run -McpToolMap $mcpToolMap -CallId ([string]$pc.id)
+                    }
                 }
                 if ($execData.cancelled -or $Run.CancelRequested) {
                     $Run.Status = "cancelled"
@@ -4185,13 +4258,16 @@ function global:Invoke-ExecuteServerAgentLoop {
                 if (-not $execData.ok) {
                     $consecutiveMistakes++
                     if ($execData.validationError) { $validationRetries++ }
-                    # Broad / semantic loop signature: same tool + same normalized error even with tweaked args
-                    $errNorm = ([string]$execData.output -replace '\s+', ' ' -replace '\b\d{4,}\b', '#' -replace '[a-f0-9]{12,}', '<hex>').Trim()
-                    if ($errNorm.Length -gt 90) { $errNorm = $errNorm.Substring(0, 90) }
-                    $errSig = "$tName|$errNorm"
-                    $recentErrorSigs.Add($errSig)
-                    if ($recentErrorSigs.Count -gt 8) { $recentErrorSigs.RemoveAt(0) }
-                    $errRepeats = @($recentErrorSigs | Where-Object { $_ -eq $errSig }).Count
+                    # Broad / semantic loop signature using the root-cause error line (not prefix wrapper noise!)
+                    if ($tName -notin @("fetch_webpage","web_search")) {
+                        $errNorm = Get-ErrorSignatureLine -OutputText ([string]$execData.output)
+                        if ($errNorm) {
+                            $errSig = "$tName|$errNorm"
+                            $recentErrorSigs.Add($errSig)
+                            if ($recentErrorSigs.Count -gt 8) { $recentErrorSigs.RemoveAt(0) }
+                            $errRepeats = @($recentErrorSigs | Where-Object { $_ -eq $errSig }).Count
+                        }
+                    }
                     if ($escalateThinkCooldown -gt 0) { $escalateThinkCooldown-- }
                     if ($consecutiveMistakes -ge 2 -and $stepThinkOk -and (-not $wantThink) -and (-not $usedEscalationThisStep) -and $escalateThinkCooldown -eq 0) {
                         $escalateThinkOnce = $true
@@ -4203,6 +4279,10 @@ function global:Invoke-ExecuteServerAgentLoop {
                     $validationRetries = 0
                     $escalateThinkOnce = $false
                     $escalateThinkCooldown = 0
+                    # Clear previous error signatures for this tool once it succeeds cleanly
+                    for ($ei = $recentErrorSigs.Count - 1; $ei -ge 0; $ei--) {
+                        if ($recentErrorSigs[$ei].StartsWith("$tName|")) { $recentErrorSigs.RemoveAt($ei) }
+                    }
                 }
 
                 $loopHint = ""
@@ -4216,21 +4296,35 @@ function global:Invoke-ExecuteServerAgentLoop {
                     $normPath = if ($tp.path) { ([string]$tp.path).Trim().ToLowerInvariant() } else { "" }
                     if ($tName -in @("write_file","patch_file","multi_edit","append_to_file") -and $normPath) {
                         $editedCleanFiles[$normPath] = @{ Action = $tName; DiffTruncated = [bool]$execData.diffTruncated }
+                        $readFileCache.Clear()
                         $extDirty = [System.IO.Path]::GetExtension($normPath)
                         if ($extDirty -in @(".ps1",".psm1",".py",".js",".mjs",".cjs",".bat",".cmd")) {
                             [void]$dirtyExecFiles.Add([string]$tp.path)
                             $verifyNudged = $false
                         }
-                    } elseif ($tName -eq "read_file" -and $normPath -and $editedCleanFiles.ContainsKey($normPath)) {
-                        $ef = $editedCleanFiles[$normPath]
-                        $hasRange = ($null -ne $tp.start_line -and [int]$tp.start_line -gt 1) -or ($null -ne $tp.end_line -and [int]$tp.end_line -gt 0)
-                        if (-not $ef.DiffTruncated -and (-not $hasRange)) {
-                            $loopHint += "`n[Hint: This file has not changed since the complete diff returned by $($ef.Action) above. Trust the diff snippet to save steps.]"
+                    } elseif ($tName -eq "read_file" -and $normPath -and (-not $execData.cached)) {
+                        try {
+                            $rcPathS = Resolve-AgentToolPath -RawPath ([string]$tp.path) -BaseDir $(if ($Run.WorkDir) { [string]$Run.WorkDir } else { $State.RootDir })
+                            if ($rcPathS -and (Test-Path -LiteralPath $rcPathS -PathType Leaf)) {
+                                $rcFiS = Get-Item -LiteralPath $rcPathS
+                                $rcSLS = if ($null -ne $tp.start_line) { [int]$tp.start_line } else { 1 }
+                                $rcELS = if ($null -ne $tp.end_line) { [int]$tp.end_line } else { 0 }
+                                $readFileCache["$($rcPathS.ToLowerInvariant())|$rcSLS|$rcELS"] = @{ MtimeTicks = $rcFiS.LastWriteTimeUtc.Ticks; Size = $rcFiS.Length; Step = $step; Hits = 0 }
+                            }
+                        } catch {}
+                        if ($editedCleanFiles.ContainsKey($normPath)) {
+                            $ef = $editedCleanFiles[$normPath]
+                            $hasRange = ($null -ne $tp.start_line -and [int]$tp.start_line -gt 1) -or ($null -ne $tp.end_line -and [int]$tp.end_line -gt 0)
+                            if (-not $ef.DiffTruncated -and (-not $hasRange)) {
+                                $loopHint += "`n[Hint: This file has not changed since the complete diff returned by $($ef.Action) above. Trust the diff snippet to save steps.]"
+                            }
                         }
                     } elseif ($tName -in @("undo_last_edit","delete_file","move_file")) {
                         $editedCleanFiles.Clear()
+                        $readFileCache.Clear()
                     } elseif ($tName -eq "run_powershell") {
                         $editedCleanFiles.Clear()
+                        $readFileCache.Clear()
                         $dirtyExecFiles.Clear()
                     } elseif ($tName -eq "export_pdf") {
                         $dirtyExecFiles.Clear()
@@ -4238,6 +4332,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                 } elseif ($tName -eq "run_powershell") {
                     # Clear read cache (command may have modified disk), but KEEP $dirtyExecFiles so unverified/failing scripts still trigger verification nudge!
                     $editedCleanFiles.Clear()
+                    $readFileCache.Clear()
                 }
 
                 # Keep Run.Events bounded on 100+ step runs (never mutates $tp passed to tool execution!)
@@ -4266,6 +4361,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                     parallel = [bool]$br.Parallel
                     step = $step
                 }
+                Save-AgentRunCheckpoint -State $State -Run $Run
 
                 $toolMsg = if ($usedNative) {
                     @{ role = "tool"; tool_name = $tName; tool_call_id = $pc.id; content = "[RESULT $tName]: ok=$($execData.ok)`n$($execData.output)$loopHint" }
@@ -4317,7 +4413,39 @@ function global:Invoke-ExecuteServerAgentLoop {
             planSteps = $Run.PlanSteps
             error = $Run.Error
         }
+        Save-AgentRunCheckpoint -State $State -Run $Run
     }
+}
+
+function global:Save-AgentRunCheckpoint {
+    param($State, $Run)
+    if (-not $State -or -not $State.AgentRunsDir -or -not $Run -or -not $Run.Id) { return }
+    try {
+        if (-not (Test-Path -LiteralPath $State.AgentRunsDir)) {
+            New-Item -ItemType Directory -Path $State.AgentRunsDir -Force | Out-Null
+        }
+        $safeId = ([string]$Run.Id) -replace '[^a-zA-Z0-9._-]', ''
+        if (-not $safeId) { return }
+        $ckptPath = Join-Path $State.AgentRunsDir "$safeId.json"
+        $evsKeep = @()
+        [System.Threading.Monitor]::Enter($State.AgentRunsLock)
+        try {
+            $cnt = $Run.Events.Count
+            $start = if ($cnt -gt 150) { $cnt - 150 } else { 0 }
+            for ($i = $start; $i -lt $cnt; $i++) { $evsKeep += $Run.Events[$i] }
+            $snapObj = @{
+                ok = $true; runId = [string]$Run.Id; chatId = [string]$Run.ChatId; status = [string]$Run.Status
+                planSteps = @($Run.PlanSteps); nextSeq = $cnt; events = $evsKeep
+                liveStep = [int]$Run.LiveStep; thinking = [string]$Run.FinalThinking
+                content = [string]$Run.FinalContent; speed = [string]$Run.LastSpeed; error = [string]$Run.Error
+                updatedUtc = [DateTime]::UtcNow.ToString("o")
+            }
+        } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+        $tmp = "$ckptPath.tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
+        $json = ConvertTo-JsonLarge -InputObject $snapObj
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $ckptPath -Force
+    } catch {}
 }
 
 function global:Start-ServerAgentRun {
@@ -4391,6 +4519,15 @@ function global:Start-ServerAgentRun {
     try {
         $State.AgentRuns[$runId] = $run
     } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+    Save-AgentRunCheckpoint -State $State -Run $run
+    if ($State.AgentRunsDir -and (Test-Path -LiteralPath $State.AgentRunsDir)) {
+        try {
+            $cutUtc = [DateTime]::UtcNow.AddHours(-24)
+            Get-ChildItem -LiteralPath $State.AgentRunsDir -Filter "*.json" -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.LastWriteTimeUtc -lt $cutUtc } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
 
     # Dispatch onto bounded AgentPool (reaped by serve-ui.ps1 -> zero handle leaks!)
     $ps = [powershell]::Create()
@@ -4442,7 +4579,29 @@ function global:Get-ServerAgentRunSnapshot {
     [System.Threading.Monitor]::Enter($State.AgentRunsLock)
     try {
         if ($State.AgentRuns.ContainsKey($RunId)) { $run = $State.AgentRuns[$RunId] }
-        else { return $null }
+        else {
+            $safeId = ([string]$RunId) -replace '[^a-zA-Z0-9._-]', ''
+            if ($safeId -and $State.AgentRunsDir) {
+                $ckptPath = Join-Path $State.AgentRunsDir "$safeId.json"
+                if (Test-Path -LiteralPath $ckptPath -PathType Leaf) {
+                    try {
+                        $saved = ConvertFrom-JsonLarge -JsonText ([System.IO.File]::ReadAllText($ckptPath, [System.Text.Encoding]::UTF8))
+                        if ($saved -is [System.Collections.IDictionary]) {
+                            $stSaved = [string]$saved["status"]
+                            if ($stSaved -in @("running","waiting_confirm")) {
+                                $saved["status"] = "error"
+                                $saved["error"] = "Server restarted while this run was in progress. Completed steps were preserved above, send Continue to resume."
+                            }
+                            $evsAll = @($saved["events"])
+                            $evsSlice = @($evsAll | Where-Object { $_ -and [int]$_["seq"] -ge $Since })
+                            $saved["events"] = $evsSlice
+                            return $saved
+                        }
+                    } catch {}
+                }
+            }
+            return $null
+        }
         $evs = @()
         $start = [Math]::Max(0, $Since)
         for ($i = $start; $i -lt $run.Events.Count; $i++) { $evs += $run.Events[$i] }

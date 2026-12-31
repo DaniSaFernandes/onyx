@@ -326,7 +326,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.7.2"
+    AppVersion = "1.7.3"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -370,6 +370,7 @@ $SharedState = [hashtable]::Synchronized(@{
     AssetCache = @{}
     TrayContext = $null
     AgentRuns = @{}
+    AgentRunsDir = (Join-Path $dataDir "agent_runs")
     BgJobs = [hashtable]::Synchronized(@{})
     RepoMapCache = [hashtable]::Synchronized(@{})
     McpToolsCache = [hashtable]::Synchronized(@{})
