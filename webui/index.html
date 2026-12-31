@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.7.0"></script>
+  <script src="/i18n.js?v=1.7.1"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -2757,7 +2757,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.0</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.1</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -3041,6 +3041,18 @@
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.tier">Tier</div><div class="hw-spec-v" id="sys-tier-label">--</div></div>
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.cpu">CPU</div><div class="hw-spec-v" id="sys-cpu-name">--</div></div>
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.osRam">OS &amp; RAM</div><div class="hw-spec-v" id="sys-os-ram">--</div></div>
+        </div>
+        <div class="field-group" id="ollama-url-section">
+          <label class="field-label">
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="ollamaUrl.label">Ollama Server URL</span><span class="rt-badge live" id="ollama-url-badge" data-i18n="ollamaUrl.local">Local</span></span>
+          </label>
+          <div class="field-row" style="gap:6px; flex-wrap:wrap;">
+            <input type="text" class="field-input" id="ollama-url-input" style="flex:1; min-width:200px;" placeholder="http://127.0.0.1:11434" spellcheck="false" />
+            <button type="button" class="btn-secondary" id="ollama-url-test-btn" style="padding:6px 10px; font-size:12px;" onclick="testOllamaUrl()" data-i18n="ollamaUrl.test">Test</button>
+            <button type="button" class="btn-primary" id="ollama-url-save-btn" style="padding:6px 12px; font-size:12px;" onclick="saveOllamaUrl()" data-i18n="access.save">Save</button>
+            <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:12px;" onclick="resetOllamaUrl()" data-i18n="ollamaUrl.reset">Reset</button>
+          </div>
+          <div class="hint-text" id="ollama-url-status" style="font-size:11px;" data-i18n="ollamaUrl.hint">Use localhost or another PC/Tailscale box (e.g. http://100.x.y.z:11434). On that host, set OLLAMA_HOST=0.0.0.0:11434.</div>
         </div>
         <div class="field-group" id="vram-mode-section">
           <label class="field-label">
@@ -3835,12 +3847,29 @@
       return `<pre>${escapeHtml(md)}</pre>`;
     }
 
+    let chatAutoScrollPaused = false;
+    let lastChatScrollTop = 0;
+    let lastAutoScrollAt = 0;
+    let chatTouchStartY = null;
+
     function scrollChatToBottom(force = false) {
       const container = document.getElementById("chat-container");
       if (!container) return;
-      if (force || (container.scrollHeight - container.scrollTop - container.clientHeight) < 160) {
+      if (force) {
+        chatAutoScrollPaused = false;
+        lastAutoScrollAt = performance.now();
         container.scrollTop = container.scrollHeight;
+        lastChatScrollTop = container.scrollTop;
+        updateScrollBottomBtn();
+        return;
       }
+      if (chatAutoScrollPaused) {
+        updateScrollBottomBtn();
+        return;
+      }
+      lastAutoScrollAt = performance.now();
+      container.scrollTop = container.scrollHeight;
+      lastChatScrollTop = container.scrollTop;
     }
 
     function openLightbox(src) { document.getElementById("lightbox-img").src = src; document.getElementById("lightbox-modal").classList.add("open"); }
@@ -3869,6 +3898,7 @@
         loadWorkspaces();
         loadProviders();
         loadRuntimeOpts();
+        loadOllamaUrl();
         updateGpuTelemetry();
         loadAuditLog();
         loadToolSettings();
@@ -3884,7 +3914,7 @@
     }
     function closeSettingsModal() { document.getElementById("settings-modal").classList.remove("open"); }
     function getFeedbackSysInfoText() {
-      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.0").replace(/^v/i, "");
+      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.1").replace(/^v/i, "");
       const sp = systemProfile || {};
       const lines = [
         `Onyx version: v${ver}`,
@@ -3918,7 +3948,7 @@
     function switchSettingsTab(tab) {
       document.querySelectorAll(".settings-tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
       document.querySelectorAll(".settings-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${tab}`));
-      if (tab === "system" && currentRole === "admin") { loadRuntimeOpts(); loadAuditLog(); loadSystemTools(); loadRagStatus(); loadBgJobs(); loadMcpServers(); }
+      if (tab === "system" && currentRole === "admin") { loadRuntimeOpts(); loadOllamaUrl(); loadAuditLog(); loadSystemTools(); loadRagStatus(); loadBgJobs(); loadMcpServers(); }
       if (tab === "providers" && currentRole === "admin") { loadProviders(); if (typeof loadImageGenConfig === "function") loadImageGenConfig(); }
       if (tab === "access" && currentRole === "admin") { loadTeamUsers(); }
       if (tab === "models" && currentRole === "admin") { fetchSystemProfile(); renderModelsManager(); }
@@ -6220,9 +6250,53 @@
       const container = document.getElementById("chat-container");
       const btn = document.getElementById("scroll-bottom-btn");
       if (!container || !btn) return;
-      btn.classList.toggle("visible", (container.scrollHeight - container.scrollTop - container.clientHeight) > 180);
+      const dist = container.scrollHeight - container.scrollTop - container.clientHeight;
+      btn.classList.toggle("visible", dist > 140 || (chatAutoScrollPaused && dist > 24));
     }
-    document.getElementById("chat-container").addEventListener("scroll", updateScrollBottomBtn, { passive: true });
+    const chatContainerEl = document.getElementById("chat-container");
+    if (chatContainerEl) {
+      chatContainerEl.addEventListener("wheel", (e) => {
+        if (e.deltaY < 0) {
+          chatAutoScrollPaused = true;
+          updateScrollBottomBtn();
+        }
+      }, { passive: true });
+      chatContainerEl.addEventListener("touchstart", (e) => {
+        if (e.touches && e.touches.length === 1) chatTouchStartY = e.touches[0].clientY;
+      }, { passive: true });
+      chatContainerEl.addEventListener("touchmove", (e) => {
+        if (chatTouchStartY !== null && e.touches && e.touches.length === 1) {
+          if (e.touches[0].clientY > chatTouchStartY + 2) {
+            chatAutoScrollPaused = true;
+            updateScrollBottomBtn();
+          }
+          chatTouchStartY = e.touches[0].clientY;
+        }
+      }, { passive: true });
+      chatContainerEl.addEventListener("touchend", () => { chatTouchStartY = null; }, { passive: true });
+      chatContainerEl.addEventListener("scroll", () => {
+        const curTop = chatContainerEl.scrollTop;
+        const dist = chatContainerEl.scrollHeight - curTop - chatContainerEl.clientHeight;
+        const isSynthetic = (performance.now() - lastAutoScrollAt < 60) && curTop >= lastChatScrollTop;
+        if (!isSynthetic) {
+          if (curTop < lastChatScrollTop - 1) {
+            chatAutoScrollPaused = true;
+          } else if (dist <= 16 && curTop > lastChatScrollTop) {
+            chatAutoScrollPaused = false;
+          }
+        }
+        lastChatScrollTop = curTop;
+        updateScrollBottomBtn();
+      }, { passive: true });
+    }
+    document.addEventListener("keydown", (e) => {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home") {
+        chatAutoScrollPaused = true;
+        updateScrollBottomBtn();
+      }
+    });
     function autoResize(el) { el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 180) + "px"; }
     function handleKey(e) {
       const sp = document.getElementById("slash-prompt-popover");
@@ -6490,7 +6564,7 @@
           thinkLabelEl.textContent = isStillThinking ? t("chat.thinking") : t("chat.reasoning");
           thinkCountEl.textContent = `${liveThink.length} ch`;
           const prevTop = thinkContentEl.scrollTop;
-          const nearBottom = (thinkContentEl.scrollHeight - prevTop - thinkContentEl.clientHeight) < 36;
+          const nearBottom = (thinkContentEl.scrollHeight - prevTop - thinkContentEl.clientHeight) < 16;
           thinkContentEl.innerHTML = safeRenderMarkdown(liveThink);
           if (thinkDetails.open) thinkContentEl.scrollTop = nearBottom ? thinkContentEl.scrollHeight : prevTop;
         }
@@ -6887,7 +6961,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.0");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.1");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -7604,11 +7678,80 @@
         if (r.ok && d.ok) {
           appliedOllamaTuning = { flashAttn: rt.ollamaFlashAttn, kvType: rt.ollamaKvCacheType };
           checkOllamaRestartNeeded();
-          showToast(d.restarted ? t("runtime.restartedOk") : t("runtime.saved"), "success");
+          showToast(d.isRemote ? t("ollamaUrl.remoteNoRestart") : (d.restarted ? t("runtime.restartedOk") : t("runtime.saved")), "success");
           await fetchInstalledModels();
         } else showToast(d.error || t("chat.saveFailed"), "error");
       } catch (e) { showToast(t("auth.connError"), "error"); }
       finally { if (btn) { btn.disabled = false; btn.textContent = t("runtime.applyRestart"); } }
+    }
+
+    async function loadOllamaUrl() {
+      const inp = document.getElementById("ollama-url-input");
+      const badge = document.getElementById("ollama-url-badge");
+      if (!inp) return;
+      try {
+        const r = await fetch("/api/settings/ollama");
+        if (!r.ok) return;
+        const d = await r.json();
+        if (d && d.ok) {
+          inp.value = d.ollamaUrl || "http://127.0.0.1:11434";
+          if (badge) {
+            badge.textContent = d.isRemote ? t("ollamaUrl.remote") : t("ollamaUrl.local");
+            badge.className = "rt-badge " + (d.isRemote ? "restart" : "live");
+          }
+        }
+      } catch (e) {}
+    }
+    async function testOllamaUrl() {
+      if (currentRole !== "admin") return;
+      const inp = document.getElementById("ollama-url-input");
+      const st = document.getElementById("ollama-url-status");
+      const btn = document.getElementById("ollama-url-test-btn");
+      const url = (inp?.value || "").trim() || "http://127.0.0.1:11434";
+      if (btn) btn.disabled = true;
+      if (st) { st.style.color = "var(--text-secondary)"; st.textContent = t("ollamaUrl.testing"); }
+      try {
+        const r = await fetch("/api/ollama/test", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          if (st) {
+            st.style.color = "#34d399";
+            st.textContent = t("ollamaUrl.testOk", { n: d.modelCount || 0, ms: d.latencyMs || 0 });
+          }
+        } else {
+          if (st) { st.style.color = "#fca5a5"; st.textContent = d.error || t("ollamaUrl.testFail"); }
+        }
+      } catch (e) {
+        if (st) { st.style.color = "#fca5a5"; st.textContent = t("auth.connError"); }
+      } finally { if (btn) btn.disabled = false; }
+    }
+    async function saveOllamaUrl(overrideVal = null) {
+      if (currentRole !== "admin") return;
+      const inp = document.getElementById("ollama-url-input");
+      const st = document.getElementById("ollama-url-status");
+      const val = overrideVal !== null ? overrideVal : (inp?.value || "").trim();
+      try {
+        const r = await fetch("/api/settings/ollama", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ollamaUrl: val }) });
+        const d = await r.json();
+        if (r.ok && d.ok) {
+          if (inp) inp.value = d.ollamaUrl;
+          const badge = document.getElementById("ollama-url-badge");
+          if (badge) {
+            badge.textContent = d.isRemote ? t("ollamaUrl.remote") : t("ollamaUrl.local");
+            badge.className = "rt-badge " + (d.isRemote ? "restart" : "live");
+          }
+          if (st) { st.style.color = "#34d399"; st.textContent = d.isRemote ? t("ollamaUrl.savedRemote", { url: d.ollamaUrl }) : t("ollamaUrl.savedLocal"); }
+          showToast(t("ollamaUrl.saved"), "success");
+          await fetchInstalledModels();
+          await updateGpuTelemetry();
+        } else {
+          if (st) { st.style.color = "#fca5a5"; st.textContent = d.error || t("chat.saveFailed"); }
+          showToast(d.error || t("chat.saveFailed"), "error");
+        }
+      } catch (e) { showToast(t("auth.connError"), "error"); }
+    }
+    async function resetOllamaUrl() {
+      await saveOllamaUrl("");
     }
 
     /* ==================== #2 Multi-Provider Cloud Setup ==================== */

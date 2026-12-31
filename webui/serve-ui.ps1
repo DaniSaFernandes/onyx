@@ -326,7 +326,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.7.0"
+    AppVersion = "1.7.1"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -577,11 +577,12 @@ public static class OnyxTrayIconWin32 {
                 $miUnload = $menu.Items.Add("Unload VRAM")
                 $miUnload.add_Click({
                     try {
-                        $psResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/ps" -TimeoutSec 3 -ErrorAction Stop
+                        $olBaseU = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
+                        $psResp = Invoke-RestMethod -Uri "$olBaseU/api/ps" -TimeoutSec 3 -ErrorAction Stop
                         foreach ($m in @($psResp.models)) {
                             if ($m.name) {
                                 $b = (@{ model = [string]$m.name; keep_alive = 0 } | ConvertTo-Json -Compress)
-                                Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/generate" -Method POST -Body $b -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue | Out-Null
+                                Invoke-RestMethod -Uri "$olBaseU/api/generate" -Method POST -Body $b -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue | Out-Null
                             }
                         }
                         $notify.ShowBalloonTip(2000, "Onyx", "GPU VRAM unloaded.", [System.Windows.Forms.ToolTipIcon]::Info)
@@ -651,15 +652,17 @@ public static class OnyxTrayIconWin32 {
                     $tickCount.Value++
                     if (($tickCount.Value % 18) -eq 1) {
                         try {
-                            $psInfo = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/ps" -TimeoutSec 1 -ErrorAction Stop
+                            $olBaseT = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
+                            $psInfo = Invoke-RestMethod -Uri "$olBaseT/api/ps" -TimeoutSec 1 -ErrorAction Stop
                             $loaded = @($psInfo.models)
+                            $isRemT = (Get-Command Test-IsLocalOllamaUrl -ErrorAction SilentlyContinue) -and (-not (Test-IsLocalOllamaUrl -BaseUrl $olBaseT))
                             if ($loaded.Count -gt 0) {
                                 [double]$vramBytes = 0
                                 foreach ($lm in $loaded) { if ($lm.size_vram) { $vramBytes += [double]$lm.size_vram } }
                                 $gbTxt = [Math]::Round($vramBytes / 1GB, 1)
-                                $tip = "Onyx · $($loaded.Count) model(s) ($gbTxt GB)"
+                                $tip = if ($isRemT) { "Onyx · remote $($loaded.Count) model(s) ($gbTxt GB)" } else { "Onyx · $($loaded.Count) model(s) ($gbTxt GB)" }
                             } else {
-                                $tip = "Onyx · idle (:$($St.HttpPort))"
+                                $tip = if ($isRemT) { "Onyx · remote idle (:$($St.HttpPort))" } else { "Onyx · idle (:$($St.HttpPort))" }
                             }
                             if ($tip.Length -gt 62) { $tip = $tip.Substring(0, 62) }
                             $notify.Text = $tip

@@ -1243,7 +1243,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.7.0" }
+            clientInfo = @{ name = "onyx"; version = "1.7.1" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1360,7 +1360,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.7.0" }
+        clientInfo = @{ name = "onyx"; version = "1.7.1" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -1455,10 +1455,11 @@ function global:Invoke-McpCallTool {
 # LIGHTWEIGHT LOCAL RAG / DOC SEARCH (OLLAMA EMBEDDINGS + BM25 FALLBACK)
 # ==============================================================================
 function global:Get-OllamaEmbeddingModel {
-    param([string]$Preferred = "")
+    param([string]$Preferred = "", $State = $null)
     if ($Preferred) { return $Preferred.Trim() }
     try {
-        $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/tags")
+        $olBaseE = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $State } else { "http://127.0.0.1:11434" }
+        $req = [System.Net.HttpWebRequest]::Create("$olBaseE/api/tags")
         $req.Timeout = 2000; $req.ReadWriteTimeout = 2000
         $resp = $req.GetResponse()
         $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
@@ -1478,12 +1479,13 @@ function global:Get-OllamaEmbeddingModel {
 }
 
 function global:Invoke-OllamaEmbedBatch {
-    param([string]$ModelName, [string[]]$Inputs, [int]$TimeoutMs = 20000)
+    param([string]$ModelName, [string[]]$Inputs, [int]$TimeoutMs = 20000, $State = $null)
     if (-not $ModelName -or -not $Inputs -or $Inputs.Count -eq 0) { return $null }
     $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ model = $ModelName; input = @($Inputs) }))
     $req = $null; $resp = $null; $rdr = $null
     try {
-        $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/embed")
+        $olBaseEB = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $State } else { "http://127.0.0.1:11434" }
+        $req = [System.Net.HttpWebRequest]::Create("$olBaseEB/api/embed")
         $req.Method = "POST"; $req.ContentType = "application/json; charset=utf-8"
         $req.Timeout = $TimeoutMs; $req.ReadWriteTimeout = $TimeoutMs
         $rs = $req.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
@@ -1566,7 +1568,7 @@ function global:Get-RagVectorCosine {
 
 function global:Get-RagIndexStatus {
     param($State, [string]$FolderPath)
-    $embedModel = Get-OllamaEmbeddingModel
+    $embedModel = Get-OllamaEmbeddingModel -State $State
     if ([string]::IsNullOrWhiteSpace($FolderPath) -or -not (Test-Path -LiteralPath $FolderPath -PathType Container)) {
         return @{ ok = $true; indexed = $false; mode = "none"; files = 0; chunks = 0; embedModel = $embedModel; path = $FolderPath }
     }
@@ -1609,7 +1611,7 @@ function global:Invoke-RagIndexDocs {
     if (-not $State -or -not $State.RagIndexDir) { return @{ ok = $false; output = "RAG index storage unavailable." } }
     $norm = [System.IO.Path]::GetFullPath($FolderPath).TrimEnd('\', '/')
     $idxPath = Get-RagIndexFilePath -State $State -FolderPath $norm
-    $embedModel = Get-OllamaEmbeddingModel -Preferred $PreferredModel
+    $embedModel = Get-OllamaEmbeddingModel -Preferred $PreferredModel -State $State
 
     $skipDirs = '(?i)\\(\.git|node_modules|bin|obj|__pycache__|\.venv|venv|data|dist|build|target|\.next|vendor)(\\|$)'
     $officeExts = @(".pdf",".docx",".xlsx",".pptx")
@@ -1702,7 +1704,7 @@ function global:Invoke-RagIndexDocs {
             for ($bi = 0; $bi -lt $toEmbedTexts.Count; $bi += 32) {
                 $take = [Math]::Min(32, $toEmbedTexts.Count - $bi)
                 $batch = @($toEmbedTexts.GetRange($bi, $take))
-                $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000
+                $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000 -State $State
                 if (-not $vecs -or $vecs.Count -ne $take) { $embedFailed = $true; break }
                 for ($vi = 0; $vi -lt $take; $vi++) {
                     $cIdx = $toEmbedIdx[$bi + $vi]
@@ -1780,7 +1782,7 @@ function global:Invoke-RagSearchDocs {
     $qVec = $null
     $useVec = ([string]$doc["mode"] -eq "hybrid" -and [string]$doc["embedModel"])
     if ($useVec) {
-        $qvArr = Invoke-OllamaEmbedBatch -ModelName ([string]$doc["embedModel"]) -Inputs @($Query) -TimeoutMs 10000
+        $qvArr = Invoke-OllamaEmbedBatch -ModelName ([string]$doc["embedModel"]) -Inputs @($Query) -TimeoutMs 10000 -State $State
         if ($qvArr -and $qvArr.Count -ge 1) { $qVec = @($qvArr[0]) } else { $useVec = $false }
     }
 
@@ -2735,6 +2737,58 @@ function global:Invoke-AgentToolV2 {
     }
 
     $action = ([string]$Payload.action).Trim()
+    # Normalize common parameter aliases sent by local/abliterated GGUF models
+    if ($Payload -is [System.Collections.IDictionary]) {
+        $fileTools = @("read_file","write_file","patch_file","multi_edit","append_to_file","delete_file")
+        $dirTools = @("list_dir","glob_files","grep_search","git_status","git_diff","git_checkpoint","index_docs","search_docs")
+        if (($fileTools -contains $action) -and [string]::IsNullOrWhiteSpace([string]$Payload["path"])) {
+            foreach ($ak in @("file_path","filepath","filename","file_name","target_file","target_path","targetPath","file")) {
+                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["path"] = $Payload[$ak]; break }
+            }
+        }
+        if (($dirTools -contains $action) -and [string]::IsNullOrWhiteSpace([string]$Payload["path"])) {
+            foreach ($ak in @("dir","directory","folder","root","dir_path","file_path","filepath")) {
+                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["path"] = $Payload[$ak]; break }
+            }
+        }
+        if ($action -in @("write_file","append_to_file") -and (-not $Payload.Contains("content"))) {
+            foreach ($ak in @("contents","text","body","code","data","value")) {
+                if ($Payload.Contains($ak) -and $null -ne $Payload[$ak]) { $Payload["content"] = $Payload[$ak]; break }
+            }
+        }
+        if ($action -in @("run_powershell","start_background") -and [string]::IsNullOrWhiteSpace([string]$Payload["command"])) {
+            foreach ($ak in @("cmd","script","powershell","shell","command_line","code","ps")) {
+                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["command"] = $Payload[$ak]; break }
+            }
+        }
+        if ($action -in @("web_search","search_docs") -and [string]::IsNullOrWhiteSpace([string]$Payload["query"])) {
+            foreach ($ak in @("q","search","text","term")) {
+                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["query"] = $Payload[$ak]; break }
+            }
+        }
+        if ($action -in @("grep_search","glob_files") -and [string]::IsNullOrWhiteSpace([string]$Payload["pattern"])) {
+            foreach ($ak in @("query","regex","glob","search","term")) {
+                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["pattern"] = $Payload[$ak]; break }
+            }
+        }
+        if ($action -eq "fetch_webpage" -and [string]::IsNullOrWhiteSpace([string]$Payload["url"])) {
+            foreach ($ak in @("link","uri","href","address")) {
+                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["url"] = $Payload[$ak]; break }
+            }
+        }
+        if ($action -eq "patch_file") {
+            if (-not $Payload.Contains("target")) {
+                foreach ($ak in @("old_string","old_text","search","find","old")) {
+                    if ($Payload.Contains($ak) -and $null -ne $Payload[$ak]) { $Payload["target"] = $Payload[$ak]; break }
+                }
+            }
+            if (-not $Payload.Contains("replacement")) {
+                foreach ($ak in @("new_string","new_text","replace","new")) {
+                    if ($Payload.Contains($ak) -and $null -ne $Payload[$ak]) { $Payload["replacement"] = $Payload[$ak]; break }
+                }
+            }
+        }
+    }
     $modeNorm = ($AgentMode -replace '\s+', '').ToLowerInvariant()
     $baseWorkDir = ""
     $lockWorkDir = $false
@@ -2879,7 +2933,11 @@ function global:Invoke-AgentToolV2 {
         elseif ($action -eq "write_file") {
             $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
             $hasContent = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("content")) -or ($null -ne $Payload.PSObject.Properties["content"])
-            if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter." } }
+            if ([string]::IsNullOrWhiteSpace($p)) {
+                $gotKeys = if ($Payload -is [System.Collections.IDictionary]) { (@($Payload.Keys | Where-Object { $_ -ne "action" }) -join ", ") } else { "" }
+                $gotNote = if ($gotKeys) { " (received: $gotKeys)" } else { " (received empty arguments)" }
+                return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter$gotNote. Call write_file with {`"path`":`"...`",`"content`":`"...`"}." }
+            }
             $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not $hasContent -or $null -eq $Payload.content) { return @{ ok = $false; validationError = $true; output = "Missing required 'content' parameter for write_file (refusing to overwrite with empty content)." } }
             $snapId = Save-AgentSnapshot -State $State -ChatId $ChatId -Action $action -TargetPath $p
@@ -3015,7 +3073,11 @@ function global:Invoke-AgentToolV2 {
         }
         elseif ($action -eq "run_powershell") {
             $cmd = [string]$Payload.command
-            if ([string]::IsNullOrWhiteSpace($cmd)) { return @{ ok = $false; validationError = $true; output = "Missing 'command' parameter." } }
+            if ([string]::IsNullOrWhiteSpace($cmd)) {
+                $gotKeys = if ($Payload -is [System.Collections.IDictionary]) { (@($Payload.Keys | Where-Object { $_ -ne "action" }) -join ", ") } else { "" }
+                $gotNote = if ($gotKeys) { " (received: $gotKeys)" } else { " (received empty arguments)" }
+                return @{ ok = $false; validationError = $true; output = "Missing 'command' parameter$gotNote. Call run_powershell with {`"command`":`"...`"}." }
+            }
             $policyBlock = Test-DangerousAgentCommand -State $State -CommandText $cmd
             if ($policyBlock) {
                 Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action "POLICY_BLOCKED_SHELL" -Target $cmd -Ok $false
@@ -3608,7 +3670,8 @@ function global:Invoke-ExecuteServerAgentLoop {
                         if ($stepToolsCur -and $stepToolSchemas.Count -gt 0) { $olPayloadR.tools = $stepToolSchemas }
                         $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olPayloadR))
                     }
-                    $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
+                    $olBaseAg = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $State } else { "http://127.0.0.1:11434" }
+                    $httpReq = [System.Net.HttpWebRequest]::Create("$olBaseAg/api/chat")
                     $httpReq.Method = "POST"; $httpReq.ContentType = "application/json; charset=utf-8"
                     $httpReq.Timeout = 180000; $httpReq.ReadWriteTimeout = 60000
                     if (-not (Register-ActiveChatStream -State $State -RequestId $reqId -HttpRequest $httpReq)) {

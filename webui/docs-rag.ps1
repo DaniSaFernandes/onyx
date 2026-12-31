@@ -704,14 +704,14 @@ function global:Add-WorkspaceDocument {
     if ($newChunks.Count -gt 600) { $newChunks = @($newChunks | Select-Object -First 600) }
 
     # Optional Ollama embeddings (falls back cleanly to BM25 lexical scoring if no embed model installed)
-    $embedModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel } else { "" }
+    $embedModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel -State $State } else { "" }
     $usedMode = "lexical"
     if ($embedModel -and $newChunks.Count -gt 0 -and (Get-Command Invoke-OllamaEmbedBatch -ErrorAction SilentlyContinue)) {
         $embedOk = $true
         for ($bi = 0; $bi -lt $newChunks.Count; $bi += 24) {
             $take = [Math]::Min(24, $newChunks.Count - $bi)
             $batch = @(); for ($k = 0; $k -lt $take; $k++) { $batch += "$safeName ($($newChunks[$bi + $k].pageLabel))`n$($newChunks[$bi + $k].text)" }
-            $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000
+            $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000 -State $State
             if (-not $vecs -or $vecs.Count -ne $take) { $embedOk = $false; break }
             for ($k = 0; $k -lt $take; $k++) {
                 $newChunks[$bi + $k]["vec"] = @($vecs[$k] | ForEach-Object { [Math]::Round([double]$_, 5) })
@@ -767,7 +767,7 @@ function global:Invoke-ReindexWorkspace {
     param($State, [string]$WorkspaceId)
     $sid = Get-SafeWorkspaceId -WorkspaceId $WorkspaceId
     if (-not $sid) { return @{ ok = $false; error = "Invalid workspace id." } }
-    $embedModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel } else { "" }
+    $embedModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel -State $State } else { "" }
     $lk = if ($State.WorkspacesLock) { $State.WorkspacesLock } else { $State.SettingsLock }
     [System.Threading.Monitor]::Enter($lk)
     try {
@@ -785,7 +785,7 @@ function global:Invoke-ReindexWorkspace {
             for ($bi = 0; $bi -lt $chunks.Count; $bi += 24) {
                 $take = [Math]::Min(24, $chunks.Count - $bi)
                 $batch = @(); for ($k = 0; $k -lt $take; $k++) { $batch += "$($chunks[$bi + $k]["docName"]) ($($chunks[$bi + $k]["pageLabel"]))`n$($chunks[$bi + $k]["text"])" }
-                $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000
+                $vecs = Invoke-OllamaEmbedBatch -ModelName $embedModel -Inputs $batch -TimeoutMs 25000 -State $State
                 if (-not $vecs -or $vecs.Count -ne $take) { $embedOk = $false; break }
                 for ($k = 0; $k -lt $take; $k++) {
                     $chunks[$bi + $k]["vec"] = @($vecs[$k] | ForEach-Object { [Math]::Round([double]$_, 5) })
@@ -852,7 +852,7 @@ function global:Search-WorkspaceChunks {
     $qVec = $null
     $em = [string]$idxData["embedModel"]
     if ($em -and (Get-Command Invoke-OllamaEmbedBatch -ErrorAction SilentlyContinue)) {
-        $vr = Invoke-OllamaEmbedBatch -ModelName $em -Inputs @($Query) -TimeoutMs 10000
+        $vr = Invoke-OllamaEmbedBatch -ModelName $em -Inputs @($Query) -TimeoutMs 10000 -State $State
         if ($vr -and $vr.Count -eq 1) { $qVec = $vr[0] }
     }
 

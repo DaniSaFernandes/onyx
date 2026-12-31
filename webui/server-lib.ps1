@@ -866,10 +866,58 @@ function global:ConvertTo-SanitizedRuntimeOpts {
     return $out
 }
 
+function global:Normalize-OllamaBaseUrl {
+    param([string]$RawUrl)
+    $u = ([string]$RawUrl).Trim()
+    if (-not $u) { return "" }
+    if ($u -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://') { $u = "http://$u" }
+    $u = $u.TrimEnd('/')
+    $u = $u -replace '/(?:api|v1)$', ''
+    $u = $u.TrimEnd('/')
+    $parsed = $null
+    if (-not [System.Uri]::TryCreate($u, [System.UriKind]::Absolute, [ref]$parsed)) { return $null }
+    if ($parsed.Scheme -notin @("http", "https")) { return $null }
+    if (-not $parsed.Host) { return $null }
+    return $u
+}
+
+function global:Get-OllamaBaseUrl {
+    param($State = $null)
+    if ($State -and $State.SettingsFile -and (Test-Path -LiteralPath $State.SettingsFile)) {
+        try {
+            $srvCfgO = Get-ServerSettings -State $State
+            if ($srvCfgO -and $srvCfgO.ollamaUrl) {
+                $normS = Normalize-OllamaBaseUrl -RawUrl ([string]$srvCfgO.ollamaUrl)
+                if ($normS) { return $normS }
+            }
+        } catch {}
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:ONYX_OLLAMA_URL)) {
+        $normE = Normalize-OllamaBaseUrl -RawUrl $env:ONYX_OLLAMA_URL
+        if ($normE) { return $normE }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:OLLAMA_HOST)) {
+        $oh = $env:OLLAMA_HOST.Trim() -replace '^0\.0\.0\.0(:|$)', '127.0.0.1$1'
+        $normH = Normalize-OllamaBaseUrl -RawUrl $oh
+        if ($normH) { return $normH }
+    }
+    return "http://127.0.0.1:11434"
+}
+
+function global:Test-IsLocalOllamaUrl {
+    param([string]$BaseUrl)
+    $norm = Normalize-OllamaBaseUrl -RawUrl $BaseUrl
+    if (-not $norm) { return $true }
+    $parsed = $null
+    if (-not [System.Uri]::TryCreate($norm, [System.UriKind]::Absolute, [ref]$parsed)) { return $true }
+    $h = $parsed.Host.ToLowerInvariant()
+    return ($h -in @("127.0.0.1", "localhost", "::1", "0.0.0.0"))
+}
+
 function global:Get-ServerSettings {
     param($State)
     $defGroups = @{ files = $true; shell = $true; planning = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
-    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups; runtimeOpts = (Get-DefaultRuntimeOpts); modelContexts = @{} }
+    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups; runtimeOpts = (Get-DefaultRuntimeOpts); modelContexts = @{}; ollamaUrl = "" }
     if (-not $State -or -not $State.SettingsFile -or -not (Test-Path -LiteralPath $State.SettingsFile)) { return $def }
     $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
     [System.Threading.Monitor]::Enter($lk)
@@ -879,6 +927,10 @@ function global:Get-ServerSettings {
         $p = $raw | ConvertFrom-Json
         if ($p -and $p.vramMode -in @("total", "free")) { $def.vramMode = [string]$p.vramMode }
         if ($p -and $p.toolProfile -in @("auto", "all", "custom")) { $def.toolProfile = [string]$p.toolProfile }
+        if ($p -and $p.ollamaUrl) {
+            $normO = Normalize-OllamaBaseUrl -RawUrl ([string]$p.ollamaUrl)
+            if ($normO) { $def.ollamaUrl = $normO }
+        }
         if ($p -and $p.enabledToolGroups) {
             foreach ($gk in @($defGroups.Keys)) {
                 $prop = $p.enabledToolGroups.PSObject.Properties[$gk]
@@ -914,7 +966,7 @@ function global:Save-ServerSettings {
         $curGroups = @{ files = $true; shell = $true; planning = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
         $curRt = Get-DefaultRuntimeOpts
         $curMc = @{}
-        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups; runtimeOpts = $curRt; modelContexts = $curMc }
+        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups; runtimeOpts = $curRt; modelContexts = $curMc; ollamaUrl = "" }
         if (Test-Path -LiteralPath $State.SettingsFile) {
             try {
                 $rawOld = ([System.IO.File]::ReadAllText($State.SettingsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
@@ -922,6 +974,10 @@ function global:Save-ServerSettings {
                     $pOld = $rawOld | ConvertFrom-Json
                     if ($pOld.vramMode -in @("total", "free")) { $cur.vramMode = [string]$pOld.vramMode }
                     if ($pOld.toolProfile -in @("auto", "all", "custom")) { $cur.toolProfile = [string]$pOld.toolProfile }
+                    if ($pOld.ollamaUrl) {
+                        $normOld = Normalize-OllamaBaseUrl -RawUrl ([string]$pOld.ollamaUrl)
+                        if ($normOld) { $cur.ollamaUrl = $normOld }
+                    }
                     if ($pOld.enabledToolGroups) {
                         foreach ($gk in @($curGroups.Keys)) {
                             $pr = $pOld.enabledToolGroups.PSObject.Properties[$gk]
@@ -943,6 +999,14 @@ function global:Save-ServerSettings {
         if ($Cfg) {
             if ($Cfg.ContainsKey("vramMode") -and $Cfg.vramMode -in @("total", "free")) { $cur.vramMode = [string]$Cfg.vramMode }
             if ($Cfg.ContainsKey("toolProfile") -and $Cfg.toolProfile -in @("auto", "all", "custom")) { $cur.toolProfile = [string]$Cfg.toolProfile }
+            if ($Cfg.ContainsKey("ollamaUrl")) {
+                $rawNewUrl = ([string]$Cfg.ollamaUrl).Trim()
+                if (-not $rawNewUrl) { $cur.ollamaUrl = "" }
+                else {
+                    $normNew = Normalize-OllamaBaseUrl -RawUrl $rawNewUrl
+                    if ($normNew) { $cur.ollamaUrl = $normNew }
+                }
+            }
             if ($Cfg.ContainsKey("enabledToolGroups") -and $Cfg.enabledToolGroups) {
                 $inG = $Cfg.enabledToolGroups
                 foreach ($gk in @($curGroups.Keys)) {
@@ -1721,7 +1785,8 @@ function global:Get-GpuTelemetry {
         $ollamaOnline = $false
         $ollamaVramBytes = 0.0
         try {
-            $psResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/ps" -Method GET -TimeoutSec 2
+            $olBasePs = Get-OllamaBaseUrl -State $State
+            $psResp = Invoke-RestMethod -Uri "$olBasePs/api/ps" -Method GET -TimeoutSec 2
             $ollamaOnline = $true
             if ($psResp -and $psResp.models) {
                 foreach ($m in $psResp.models) {
@@ -1781,7 +1846,8 @@ function global:Format-ModelShortName {
 function global:Get-ModelShowInfoCached {
     param($State, [string]$ModelName, [string]$Digest = "")
     if ([string]::IsNullOrWhiteSpace($ModelName)) { return $null }
-    $cacheKey = "$ModelName|$Digest"
+    $olBaseSh = Get-OllamaBaseUrl -State $State
+    $cacheKey = "$olBaseSh|$ModelName|$Digest"
     if ($State -and $State.ShowCacheLock) {
         [System.Threading.Monitor]::Enter($State.ShowCacheLock)
         try {
@@ -1794,7 +1860,7 @@ function global:Get-ModelShowInfoCached {
     }
     try {
         $body = (@{ model = $ModelName } | ConvertTo-Json -Compress)
-        $showResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/show" -Method POST -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json; charset=utf-8" -TimeoutSec 3
+        $showResp = Invoke-RestMethod -Uri "$olBaseSh/api/show" -Method POST -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -ContentType "application/json; charset=utf-8" -TimeoutSec 3
         $caps = @()
         if ($showResp.capabilities) { $caps = @($showResp.capabilities | ForEach-Object { ([string]$_).ToLowerInvariant() }) }
         $ctxMax = 0
@@ -1865,7 +1931,8 @@ function global:Get-AvailableModels {
     $srvCfgFitL = Get-ServerSettings -State $State
     $kvTypeL = if ($srvCfgFitL.runtimeOpts -and $srvCfgFitL.runtimeOpts.ollamaKvCacheType) { [string]$srvCfgFitL.runtimeOpts.ollamaKvCacheType } else { "q8_0" }
     try {
-        $tagsResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -Method GET -TimeoutSec 3
+        $olBaseM = Get-OllamaBaseUrl -State $State
+        $tagsResp = Invoke-RestMethod -Uri "$olBaseM/api/tags" -Method GET -TimeoutSec 3
         $ollamaOnline = $true
         if ($tagsResp -and $tagsResp.models) {
             foreach ($tm in $tagsResp.models) {
@@ -2040,7 +2107,8 @@ function global:Invoke-PullOllamaModelStream {
     try {
         $payload = (@{ name = $ModelName; stream = $true } | ConvertTo-Json -Compress)
         $pb = [System.Text.Encoding]::UTF8.GetBytes($payload)
-        $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/pull")
+        $olBasePull = Get-OllamaBaseUrl -State $State
+        $httpReq = [System.Net.HttpWebRequest]::Create("$olBasePull/api/pull")
         $httpReq.Method = "POST"
         $httpReq.ContentType = "application/json; charset=utf-8"
         $httpReq.Timeout = 1800000
@@ -2090,14 +2158,15 @@ function global:Invoke-UnloadAllOllamaModels {
     param($State)
     $unloaded = @()
     try {
-        $psResp = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/ps" -Method GET -TimeoutSec 3
+        $olBaseUnl = Get-OllamaBaseUrl -State $State
+        $psResp = Invoke-RestMethod -Uri "$olBaseUnl/api/ps" -Method GET -TimeoutSec 3
         if ($psResp -and $psResp.models) {
             foreach ($m in $psResp.models) {
                 $mName = [string]$m.name
                 if (-not $mName) { continue }
                 try {
                     $bodyJson = (@{ model = $mName; messages = @(); keep_alive = 0 } | ConvertTo-Json -Compress)
-                    Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/chat" -Method POST -Body ([System.Text.Encoding]::UTF8.GetBytes($bodyJson)) -ContentType "application/json; charset=utf-8" -TimeoutSec 5 | Out-Null
+                    Invoke-RestMethod -Uri "$olBaseUnl/api/chat" -Method POST -Body ([System.Text.Encoding]::UTF8.GetBytes($bodyJson)) -ContentType "application/json; charset=utf-8" -TimeoutSec 5 | Out-Null
                     $unloaded += $mName
                 } catch {}
             }
@@ -3064,7 +3133,8 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
         }
 
         $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $ollamaPayload))
-        $httpReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
+        $olBaseChat = Get-OllamaBaseUrl -State $State
+        $httpReq = [System.Net.HttpWebRequest]::Create("$olBaseChat/api/chat")
         $httpReq.Method = "POST"
         $httpReq.ContentType = "application/json; charset=utf-8"
         $httpReq.Timeout = 180000
@@ -4001,7 +4071,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.1" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -4129,7 +4199,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.1" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
@@ -4903,7 +4973,8 @@ function global:Invoke-HandleClientConnection {
                         $sseStarted = $false
                         $hReq = $null; $hResp = $null; $rdr = $null
                         try {
-                            $hReq = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:11434/api/chat")
+                            $olBaseV1 = Get-OllamaBaseUrl -State $State
+                            $hReq = [System.Net.HttpWebRequest]::Create("$olBaseV1/api/chat")
                             $hReq.Method = "POST"; $hReq.ContentType = "application/json; charset=utf-8"
                             $hReq.Timeout = 180000; $hReq.ReadWriteTimeout = 60000
                             $rs = $hReq.GetRequestStream(); $rs.Write($pb, 0, $pb.Length); $rs.Close()
@@ -5225,8 +5296,9 @@ function global:Invoke-HandleClientConnection {
                     Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid model tag."}')) -IsHttps $isHttpsOrigin
                 } else {
                     try {
+                        $olBaseDel = Get-OllamaBaseUrl -State $State
                         $delBody = (@{ name = $mTag } | ConvertTo-Json -Compress)
-                        Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/delete" -Method DELETE -Body ([System.Text.Encoding]::UTF8.GetBytes($delBody)) -ContentType "application/json; charset=utf-8" -TimeoutSec 10 | Out-Null
+                        Invoke-RestMethod -Uri "$olBaseDel/api/delete" -Method DELETE -Body ([System.Text.Encoding]::UTF8.GetBytes($delBody)) -ContentType "application/json; charset=utf-8" -TimeoutSec 10 | Out-Null
                         if ($State.ShowCacheLock) {
                             [System.Threading.Monitor]::Enter($State.ShowCacheLock)
                             try {
@@ -5574,7 +5646,7 @@ function global:Invoke-HandleClientConnection {
                 $rgExeNow = if (Get-Command Find-RipgrepExe -ErrorAction SilentlyContinue) { Find-RipgrepExe -State $State } else { "" }
                 $gitCmd = Get-Command git -ErrorAction SilentlyContinue
                 $wgCmd = Get-Command winget -ErrorAction SilentlyContinue
-                $embModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel } else { "" }
+                $embModel = if (Get-Command Get-OllamaEmbeddingModel -ErrorAction SilentlyContinue) { Get-OllamaEmbeddingModel -State $State } else { "" }
                 $outT = @{
                     ok = $true
                     rg = @{ installed = ($rgExeNow -ne ""); path = $rgExeNow }
@@ -5937,6 +6009,71 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
             }
         }
+        elseif ($path -eq "/api/settings/ollama") {
+            if ($method -eq "GET") {
+                $curUrl = Get-OllamaBaseUrl -State $State
+                $isRem = -not (Test-IsLocalOllamaUrl -BaseUrl $curUrl)
+                $outO = @{ ok = $true; ollamaUrl = $curUrl; isRemote = $isRem }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes(($outO | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "POST") {
+                if (-not $isAdmin) {
+                    Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $oIn = $null; try { $oIn = $bodyStr | ConvertFrom-Json } catch {}
+                    $rawU = if ($oIn -and $null -ne $oIn.ollamaUrl) { ([string]$oIn.ollamaUrl).Trim() } else { "" }
+                    if ($rawU) {
+                        $normU = Normalize-OllamaBaseUrl -RawUrl $rawU
+                        if (-not $normU) {
+                            Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid URL. Use http://host:11434 or https://host."}')) -IsHttps $isHttpsOrigin
+                        } else {
+                            [void](Save-ServerSettings -State $State -Cfg @{ ollamaUrl = $normU })
+                            if ($State.ShowCacheLock) { [System.Threading.Monitor]::Enter($State.ShowCacheLock); try { $State.ModelShowCache.Clear() } finally { [System.Threading.Monitor]::Exit($State.ShowCacheLock) } }
+                            if ($State.GpuLock) { [System.Threading.Monitor]::Enter($State.GpuLock); try { $State.GpuCache = $null; $State.LastGpuCheck = [DateTime]::MinValue } finally { [System.Threading.Monitor]::Exit($State.GpuLock) } }
+                            $isRemN = -not (Test-IsLocalOllamaUrl -BaseUrl $normU)
+                            Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "OLLAMA_URL" -Target $normU -Ok $true
+                            Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; ollamaUrl = $normU; isRemote = $isRemN } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                        }
+                    } else {
+                        [void](Save-ServerSettings -State $State -Cfg @{ ollamaUrl = "" })
+                        if ($State.ShowCacheLock) { [System.Threading.Monitor]::Enter($State.ShowCacheLock); try { $State.ModelShowCache.Clear() } finally { [System.Threading.Monitor]::Exit($State.ShowCacheLock) } }
+                        if ($State.GpuLock) { [System.Threading.Monitor]::Enter($State.GpuLock); try { $State.GpuCache = $null; $State.LastGpuCheck = [DateTime]::MinValue } finally { [System.Threading.Monitor]::Exit($State.GpuLock) } }
+                        $defU = Get-OllamaBaseUrl -State $State
+                        $isRemD = -not (Test-IsLocalOllamaUrl -BaseUrl $defU)
+                        Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "OLLAMA_URL" -Target "RESET ($defU)" -Ok $true
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; ollamaUrl = $defU; isRemote = $isRemD } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    }
+                }
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/ollama/test") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $tIn = $null; try { $tIn = $bodyStr | ConvertFrom-Json } catch {}
+                $rawT = if ($tIn -and $tIn.url) { ([string]$tIn.url).Trim() } else { Get-OllamaBaseUrl -State $State }
+                $normT = Normalize-OllamaBaseUrl -RawUrl $rawT
+                if (-not $normT) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Invalid URL. Use http://host:11434 or https://host."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+                    try {
+                        $respT = Invoke-RestMethod -Uri "$normT/api/tags" -Method GET -TimeoutSec 5
+                        $sw.Stop()
+                        $cntT = if ($respT -and $respT.models) { @($respT.models).Count } else { 0 }
+                        $isRemT = -not (Test-IsLocalOllamaUrl -BaseUrl $normT)
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; url = $normT; isRemote = $isRemT; modelCount = $cntT; latencyMs = [int]$sw.ElapsedMilliseconds } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    } catch {
+                        $sw.Stop()
+                        $ei = Get-WebExceptionDetails -Exception $_.Exception
+                        Send-HttpResponse -Stream $stream -StatusCode 502 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $false; url = $normT; error = $ei.Message } | ConvertTo-Json -Compress))) -IsHttps $isHttpsOrigin
+                    }
+                }
+            }
+        }
         elseif ($path -eq "/api/system/ollama-tuning") {
             if ($method -ne "POST") {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
@@ -5949,7 +6086,9 @@ function global:Invoke-HandleClientConnection {
                 $doRestart = [bool]($tpIn -and $tpIn.restart)
                 $savedT = Save-ServerSettings -State $State -Cfg @{ runtimeOpts = @{ ollamaFlashAttn = $faBool; ollamaKvCacheType = $kvStr } }
                 $restarted = $false
-                if ($doRestart) {
+                $curOlBase = Get-OllamaBaseUrl -State $State
+                $isRemOl = -not (Test-IsLocalOllamaUrl -BaseUrl $curOlBase)
+                if ($doRestart -and (-not $isRemOl)) {
                     try {
                         $olExe = (Get-Command ollama -ErrorAction SilentlyContinue).Source
                         if (-not $olExe) {
@@ -5970,8 +6109,8 @@ function global:Invoke-HandleClientConnection {
                         }
                     } catch {}
                 }
-                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "OLLAMA_TUNING" -Target "fa=$faBool kv=$kvStr restart=$restarted" -Ok $true
-                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; restarted = $restarted; runtimeOpts = $savedT.runtimeOpts } | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
+                Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "OLLAMA_TUNING" -Target "fa=$faBool kv=$kvStr restart=$restarted remote=$isRemOl" -Ok $true
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ ok = $true; restarted = $restarted; isRemote = $isRemOl; runtimeOpts = $savedT.runtimeOpts } | ConvertTo-Json -Depth 5 -Compress))) -IsHttps $isHttpsOrigin
             }
         }
         elseif ($path -eq "/api/providers") {
