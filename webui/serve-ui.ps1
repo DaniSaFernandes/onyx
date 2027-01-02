@@ -637,28 +637,22 @@ public static class OnyxTrayIconWin32 {
                 $miUnload.add_Click({
                     $unloadedAny = $false
                     try {
-                        if ($St.LlamaJob) { try { $St.LlamaJob.TerminateAndDispose() } catch {}; $St.LlamaJob = $null; $unloadedAny = $true }
-                        if ($St.LlamaProc) {
-                            try { if (-not $St.LlamaProc.HasExited) { $St.LlamaProc.Kill(); $unloadedAny = $true } } catch {}
-                            try { $St.LlamaProc.Dispose() } catch {}
-                            $St.LlamaProc = $null
+                        if (Get-Command Stop-LlamaServerProcess -ErrorAction SilentlyContinue) {
+                            $stStop = Stop-LlamaServerProcess -State $St
+                            if ($stStop -and $stStop.stopped) { $unloadedAny = $true }
                         }
-                        $St.LlamaActiveModel = ""
-                        $St.LlamaActiveModelPath = ""
-                        $St.LlamaActivePort = 0
-                        $St.LlamaActiveCommand = ""
-                        $St.LlamaJobAttached = $false
-                        $pfTray = if ($St.DataDir) { Join-Path $St.DataDir "llama_server.pid" } else { "" }
-                        if ($pfTray -and (Test-Path -LiteralPath $pfTray -PathType Leaf)) { Remove-Item -LiteralPath $pfTray -Force -ErrorAction SilentlyContinue }
                     } catch {}
                     try {
-                        $olBaseU = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
-                        $psResp = Invoke-RestMethod -Uri "$olBaseU/api/ps" -TimeoutSec 2 -ErrorAction Stop
-                        foreach ($m in @($psResp.models)) {
-                            if ($m.name) {
-                                $b = (@{ model = [string]$m.name; keep_alive = 0 } | ConvertTo-Json -Compress)
-                                Invoke-RestMethod -Uri "$olBaseU/api/generate" -Method POST -Body $b -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue | Out-Null
-                                $unloadedAny = $true
+                        $skipOl = ($St.OllamaDownUntilUtc -and ([DateTime]::UtcNow -lt [DateTime]$St.OllamaDownUntilUtc))
+                        if (-not $skipOl) {
+                            $olBaseU = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
+                            $psResp = Invoke-RestMethod -Uri "$olBaseU/api/ps" -TimeoutSec 1 -ErrorAction Stop
+                            foreach ($m in @($psResp.models)) {
+                                if ($m.name) {
+                                    $b = (@{ model = [string]$m.name; keep_alive = 0 } | ConvertTo-Json -Compress)
+                                    Invoke-RestMethod -Uri "$olBaseU/api/generate" -Method POST -Body $b -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue | Out-Null
+                                    $unloadedAny = $true
+                                }
                             }
                         }
                     } catch {}
@@ -847,7 +841,8 @@ try {
     [System.Threading.Monitor]::Enter($SharedState.StreamLock)
     try {
         foreach ($sk in @($SharedState.ActiveStreams.Keys)) {
-            $sReq = $SharedState.ActiveStreams[$sk]
+            $sEntry = $SharedState.ActiveStreams[$sk]
+            $sReq = if ($sEntry -is [System.Collections.IDictionary]) { $sEntry["Request"] } else { $sEntry }
             if ($sReq) { try { $sReq.Abort() } catch {} }
         }
         $SharedState.ActiveStreams.Clear()
@@ -921,14 +916,25 @@ try {
 } catch {}
 
 if (-not $SharedState.RestartForUpdate) {
-    try {
-        Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 150
-        Get-Process -ErrorAction SilentlyContinue | Where-Object {
-            ($_.ProcessName -in @("ollama", "ollama app", "ollama_llama_server")) -or
-            ($_.Path -and ($_.Path -like "*\Programs\Ollama\*"))
-        } | Stop-Process -Force -ErrorAction SilentlyContinue
-    } catch {}
+    $shouldStopOllama = ($env:ONYX_STARTED_OLLAMA -eq "1")
+    if (-not $shouldStopOllama) {
+        try {
+            $scQuit = Get-ServerSettings -State $SharedState
+            if ($scQuit -and $scQuit.primaryBackend -eq "ollama" -and (Test-IsLocalOllamaUrl -BaseUrl (Get-OllamaBaseUrl -State $SharedState))) {
+                $shouldStopOllama = $true
+            }
+        } catch {}
+    }
+    if ($shouldStopOllama) {
+        try {
+            Get-Process -Name "ollama app" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 150
+            Get-Process -ErrorAction SilentlyContinue | Where-Object {
+                ($_.ProcessName -in @("ollama", "ollama app", "ollama_llama_server")) -or
+                ($_.Path -and ($_.Path -like "*\Programs\Ollama\*"))
+            } | Stop-Process -Force -ErrorAction SilentlyContinue
+        } catch {}
+    }
 
     try {
         $tsExe = Find-TailscaleExe

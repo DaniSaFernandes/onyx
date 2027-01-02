@@ -116,6 +116,60 @@ public sealed class OnyxWinJobObject : IDisposable {
 "@ -ErrorAction SilentlyContinue
 }
 
+if (-not ([System.Management.Automation.PSTypeName]'OnyxProcessLogCapture').Type) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+
+public sealed class OnyxProcessLogCapture {
+    private readonly object _lock = new object();
+    private readonly Queue<string> _lines = new Queue<string>();
+    private readonly int _maxLines;
+
+    public OnyxProcessLogCapture(int maxLines) {
+        _maxLines = maxLines > 10 ? maxLines : 120;
+    }
+
+    public void AddLine(string line) {
+        if (string.IsNullOrWhiteSpace(line)) return;
+        string clean = line.Replace("\r", " ").Replace("\n", " ").Replace("\0", " ").Trim();
+        if (clean.Length == 0) return;
+        if (clean.Length > 600) clean = clean.Substring(0, 600) + "...";
+        string stamped = "[" + DateTime.Now.ToString("HH:mm:ss") + "] " + clean;
+        lock (_lock) {
+            _lines.Enqueue(stamped);
+            while (_lines.Count > _maxLines) _lines.Dequeue();
+        }
+    }
+
+    private void OnData(object sender, DataReceivedEventArgs e) {
+        if (e != null && !string.IsNullOrWhiteSpace(e.Data)) {
+            AddLine(e.Data);
+        }
+    }
+
+    public void Attach(Process proc) {
+        if (proc == null) return;
+        proc.OutputDataReceived += OnData;
+        proc.ErrorDataReceived += OnData;
+    }
+
+    public string[] GetTail(int count) {
+        lock (_lock) {
+            string[] arr = _lines.ToArray();
+            if (count > 0 && arr.Length > count) {
+                string[] sub = new string[count];
+                Array.Copy(arr, arr.Length - count, sub, 0, count);
+                return sub;
+            }
+            return arr;
+        }
+    }
+}
+"@ -ErrorAction SilentlyContinue
+}
+
 $global:GgufHeaderBytes = 262144
 $global:LlamaReleasesApiUrl = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 $global:LlamaDownloadPrefix = "https://github.com/ggml-org/llama.cpp/releases/download/"
@@ -746,9 +800,21 @@ function global:Get-LlamaServerConfig {
         binDir         = $defBinDir
     }
     $fp = if ($State -and $State.LlamaConfigFile) { $State.LlamaConfigFile } else { "" }
-    if (-not $fp -or -not (Test-Path -LiteralPath $fp -PathType Leaf)) { return $cfg }
+    if (-not $fp) { return $cfg }
+    $lk = if ($State.LlamaLock) { $State.LlamaLock } else { $State.SettingsLock }
+    $acquired = $false
     try {
-        $raw = ([System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+        if ($lk) { [System.Threading.Monitor]::Enter($lk); $acquired = $true }
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) { return $cfg }
+        $raw = ""
+        for ($try = 0; $try -lt 3; $try++) {
+            try {
+                $raw = ([System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+                break
+            } catch [System.IO.IOException] {
+                Start-Sleep -Milliseconds 25
+            }
+        }
         if (-not $raw) { return $cfg }
         $p = $raw | ConvertFrom-Json
         if ($p.customExePath) { $cfg.customExePath = ([string]$p.customExePath).Trim() }
@@ -778,7 +844,7 @@ function global:Get-LlamaServerConfig {
             $cfg.modelExtraArgs = $mea
         }
         if ($p.port -and [int]$p.port -ge 1024 -and [int]$p.port -le 65530) { $cfg.port = [int]$p.port }
-        if ($null -ne $p.gpuLayers) { $cfg.gpuLayers = [Math]::Max(-1, [Math]::Min(200, [int]$p.gpuLayers)) }
+        if ($null -ne $p.gpuLayers) { $cfg.gpuLayers = [Math]::Max(-1, [Math]::Min(999, [int]$p.gpuLayers)) }
         if ($null -ne $p.threads) { $cfg.threads = [Math]::Max(0, [Math]::Min(256, [int]$p.threads)) }
         if ($p.ctxSize -and [int]$p.ctxSize -ge 2048) { $cfg.ctxSize = [Math]::Min(131072, [int]$p.ctxSize) }
         if ($null -ne $p.flashAttn) { $cfg.flashAttn = [bool]$p.flashAttn }
@@ -786,7 +852,9 @@ function global:Get-LlamaServerConfig {
         if ($null -ne $p.autoRegister) { $cfg.autoRegister = [bool]$p.autoRegister }
         if ($null -ne $p.autoStart) { $cfg.autoStart = [bool]$p.autoStart }
         if ($p.lastModelPath) { $cfg.lastModelPath = [string]$p.lastModelPath }
-    } catch {}
+    } catch {} finally {
+        if ($acquired -and $lk) { [System.Threading.Monitor]::Exit($lk) }
+    }
     return $cfg
 }
 
@@ -841,7 +909,7 @@ function global:Save-LlamaServerConfig {
             elseif ($cur.modelExtraArgs.ContainsKey($nk)) { $cur.modelExtraArgs.Remove($nk) }
         }
         $u = & $getU "port"; if ($u.Has) { $pv = 0; if ([int]::TryParse([string]$u.Val, [ref]$pv) -and $pv -ge 1024 -and $pv -le 65530) { $cur.port = $pv } }
-        $u = & $getU "gpuLayers"; if ($u.Has) { $gv = -1; if ([int]::TryParse([string]$u.Val, [ref]$gv)) { $cur.gpuLayers = [Math]::Max(-1, [Math]::Min(200, $gv)) } }
+        $u = & $getU "gpuLayers"; if ($u.Has) { $gv = -1; if ([int]::TryParse([string]$u.Val, [ref]$gv)) { $cur.gpuLayers = [Math]::Max(-1, [Math]::Min(999, $gv)) } }
         $u = & $getU "threads"; if ($u.Has) { $tv = 0; if ([int]::TryParse([string]$u.Val, [ref]$tv)) { $cur.threads = [Math]::Max(0, [Math]::Min(256, $tv)) } }
         $u = & $getU "ctxSize"; if ($u.Has) { $cv = 8192; if ([int]::TryParse([string]$u.Val, [ref]$cv)) { $cur.ctxSize = [Math]::Max(2048, [Math]::Min(131072, $cv)) } }
         $u = & $getU "flashAttn"; if ($u.Has) { $cur.flashAttn = [bool]$u.Val }
@@ -975,7 +1043,7 @@ function global:Build-LlamaServerCommandArgs {
     $exePath = if ($exeInfo.path) { [string]$exeInfo.path } else { "llama-server.exe" }
 
     $useCtx = if ($CtxSize -ge 2048) { [Math]::Min(131072, $CtxSize) } else { [int]$cfg.ctxSize }
-    $useNgl = if ($GpuLayers -ge -1) { [Math]::Min(200, $GpuLayers) } else { [int]$cfg.gpuLayers }
+    $useNgl = if ($GpuLayers -ge -1) { [Math]::Min(999, $GpuLayers) } else { [int]$cfg.gpuLayers }
     $useThr = if ($Threads -ge 0) { [Math]::Min(256, $Threads) } else { [int]$cfg.threads }
     $useKv = if ($KvCacheType -in @("f16", "q8_0", "q4_0")) { $KvCacheType } else { [string]$cfg.kvCacheType }
     $useFa = if ($FlashAttn -eq 0) { $false } elseif ($FlashAttn -eq 1) { $true } else { [bool]$cfg.flashAttn }
@@ -1045,7 +1113,7 @@ function global:Build-LlamaServerCommandArgs {
 
 function global:Get-LlamaServerProps {
     param([string]$HostName = "127.0.0.1", [int]$Port = 8085, [string]$ApiKey = "")
-    if ($Port -le 0) { return @{} }
+    if ($Port -le 0) { return @{ ok = $false; nCtx = 0; modelAlias = ""; hasVision = $false; supportsTools = $false } }
     try {
         $hdrs = @{}
         if ($ApiKey) { $hdrs["Authorization"] = "Bearer $ApiKey" }
@@ -1055,9 +1123,163 @@ function global:Get-LlamaServerProps {
             $nCtx = [int]$pr.default_generation_settings.n_ctx
         }
         $mAlias = if ($pr -and $pr.model_alias) { [string]$pr.model_alias } elseif ($pr -and $pr.model_path) { [System.IO.Path]::GetFileNameWithoutExtension([string]$pr.model_path) } else { "" }
-        return @{ ok = $true; nCtx = $nCtx; modelAlias = $mAlias }
+        $hasVis = $false
+        if ($pr -and $pr.modalities -and $null -ne $pr.modalities.vision) { $hasVis = [bool]$pr.modalities.vision }
+        $supTools = $true
+        if ($pr -and $pr.chat_template_caps -and $null -ne $pr.chat_template_caps.supports_tool_calls) { $supTools = [bool]$pr.chat_template_caps.supports_tool_calls }
+        return @{ ok = $true; nCtx = $nCtx; modelAlias = $mAlias; hasVision = $hasVis; supportsTools = $supTools }
     } catch {
-        return @{ ok = $false; nCtx = 0; modelAlias = "" }
+        return @{ ok = $false; nCtx = 0; modelAlias = ""; hasVision = $false; supportsTools = $false }
+    }
+}
+
+function global:Add-LlamaServerLogLine {
+    param($State, [string]$Line)
+    if (-not $State -or [string]::IsNullOrWhiteSpace($Line)) { return }
+    $lk = if ($State.LlamaLock) { $State.LlamaLock } else { $State.SettingsLock }
+    $acq = $false
+    try {
+        if ($lk) { [System.Threading.Monitor]::Enter($lk); $acq = $true }
+        if (-not $State.LlamaRecentLogs) { $State.LlamaRecentLogs = New-Object 'System.Collections.Generic.List[string]' }
+        $ts = [DateTime]::Now.ToString("HH:mm:ss")
+        $clean = ($Line -replace '[\r\n\0]', ' ').Trim()
+        if ($clean.Length -gt 600) { $clean = $clean.Substring(0, 600) + "..." }
+        [void]$State.LlamaRecentLogs.Add("[$ts] $clean")
+        while ($State.LlamaRecentLogs.Count -gt 120) {
+            $State.LlamaRecentLogs.RemoveAt(0)
+        }
+    } catch {} finally {
+        if ($acq -and $lk) { [System.Threading.Monitor]::Exit($lk) }
+    }
+}
+
+function global:Get-LlamaServerRecentLogs {
+    param($State, [int]$Tail = 80)
+    if (-not $State) { return [string[]]@() }
+    if ($State.LlamaLogCapture) {
+        try { return [string[]]@($State.LlamaLogCapture.GetTail($Tail)) } catch {}
+    }
+    $lk = if ($State.LlamaLock) { $State.LlamaLock } else { $State.SettingsLock }
+    $acq = $false
+    try {
+        if ($lk) { [System.Threading.Monitor]::Enter($lk); $acq = $true }
+        if (-not $State.LlamaRecentLogs -or $State.LlamaRecentLogs.Count -eq 0) { return [string[]]@() }
+        $arr = $State.LlamaRecentLogs.ToArray()
+        if ($Tail -gt 0 -and $arr.Length -gt $Tail) {
+            return [string[]]@($arr[($arr.Length - $Tail)..($arr.Length - 1)])
+        }
+        return [string[]]@($arr)
+    } catch { return [string[]]@() } finally {
+        if ($acq -and $lk) { [System.Threading.Monitor]::Exit($lk) }
+    }
+}
+
+function global:Invoke-LlamaServerTokenize {
+    param([string]$BaseRootUrl, [string]$ApiKey = "", [string]$Text = "")
+    if (-not $BaseRootUrl -or [string]::IsNullOrEmpty($Text)) { return 0 }
+    try {
+        $root = $BaseRootUrl.TrimEnd('/') -replace '/v1$', ''
+        $req = [System.Net.HttpWebRequest]::Create("$root/tokenize")
+        $req.Method = "POST"; $req.ContentType = "application/json; charset=utf-8"
+        $req.Timeout = 1500; $req.ReadWriteTimeout = 1500
+        if ($ApiKey) { $req.Headers.Add("Authorization", "Bearer $ApiKey") }
+        $body = ConvertTo-JsonLarge -InputObject @{ content = $Text }
+        $bb = [System.Text.Encoding]::UTF8.GetBytes($body)
+        $req.ContentLength = $bb.Length
+        $rs = $req.GetRequestStream(); $rs.Write($bb, 0, $bb.Length); $rs.Close()
+        $resp = $req.GetResponse()
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $raw = $sr.ReadToEnd(); $sr.Close(); $resp.Close()
+        $parsed = ConvertFrom-JsonLarge -JsonText $raw
+        if ($parsed -is [System.Collections.IDictionary] -and $parsed.ContainsKey("tokens")) {
+            return @($parsed["tokens"]).Count
+        }
+        return -1
+    } catch {
+        return -1
+    }
+}
+
+function global:Get-LlamaServerSlots {
+    param([string]$BaseRootUrl, [string]$ApiKey = "")
+    if (-not $BaseRootUrl) { return [object[]]@() }
+    try {
+        $root = $BaseRootUrl.TrimEnd('/') -replace '/v1$', ''
+        $hdrs = @{}
+        if ($ApiKey) { $hdrs["Authorization"] = "Bearer $ApiKey" }
+        $slots = Invoke-RestMethod -Uri "$root/slots" -Headers $hdrs -TimeoutSec 1 -ErrorAction Stop
+        $out = New-Object System.Collections.ArrayList
+        foreach ($sl in @($slots)) {
+            if (-not $sl) { continue }
+            $cached = 0
+            if ($null -ne $sl.cache_tokens) { $cached = [int]$sl.cache_tokens }
+            elseif ($null -ne $sl.n_past) { $cached = [int]$sl.n_past }
+            [void]$out.Add(@{
+                id            = if ($null -ne $sl.id) { [int]$sl.id } else { 0 }
+                nCtx          = if ($null -ne $sl.n_ctx) { [int]$sl.n_ctx } else { 0 }
+                isProcessing  = [bool]$sl.is_processing
+                cacheTokens   = $cached
+                speculative   = [bool]$sl.speculative
+            })
+        }
+        return [object[]]@($out.ToArray())
+    } catch {
+        return [object[]]@()
+    }
+}
+
+function global:Get-LlamaServerRuntimeInfo {
+    param($State)
+    $running = $false
+    $pidVal = 0
+    $port = 0
+    $modelAlias = ""
+    $mmproj = ""
+    $actualCtx = 0
+    $hasVision = $false
+    $cachedProps = $null
+    if ($State) {
+        if ($State.LlamaProc) {
+            try {
+                if (-not $State.LlamaProc.HasExited) {
+                    $running = $true
+                    $pidVal = [int]$State.LlamaProc.Id
+                }
+            } catch {}
+        }
+        $port = if ($running -and $State.LlamaActivePort -gt 0) { [int]$State.LlamaActivePort } else { 0 }
+        $modelAlias = if ($running) { [string]$State.LlamaActiveModel } else { "" }
+        $mmproj = if ($running) { [string]$State.LlamaActiveMmproj } else { "" }
+        $actualCtx = if ($running -and $State.LlamaActiveCtx -ge 2048) { [int]$State.LlamaActiveCtx } else { 0 }
+        $hasVision = ($running -and $mmproj.Length -gt 0)
+        if ($running -and $port -gt 0) {
+            $cacheAt = if ($State.LlamaPropsCacheAt) { [DateTime]$State.LlamaPropsCacheAt } else { [DateTime]::MinValue }
+            $cachePort = if ($State.LlamaPropsCachePort) { [int]$State.LlamaPropsCachePort } else { 0 }
+            if ($cachePort -eq $port -and ([DateTime]::UtcNow - $cacheAt).TotalSeconds -lt 10 -and $State.LlamaPropsCache) {
+                $cachedProps = $State.LlamaPropsCache
+            } else {
+                $cachedProps = Get-LlamaServerProps -HostName "127.0.0.1" -Port $port
+                try {
+                    $State.LlamaPropsCache = $cachedProps
+                    $State.LlamaPropsCachePort = $port
+                    $State.LlamaPropsCacheAt = [DateTime]::UtcNow
+                } catch {}
+            }
+            if ($cachedProps -and $cachedProps.ok) {
+                if ($cachedProps.nCtx -ge 2048) { $actualCtx = [int]$cachedProps.nCtx }
+                if ($cachedProps.hasVision) { $hasVision = $true }
+            }
+        }
+    }
+    return @{
+        running       = $running
+        pid           = $pidVal
+        port          = $port
+        activeModel   = $modelAlias
+        mmprojPath    = $mmproj
+        hasVision     = $hasVision
+        actualCtxSize = $actualCtx
+        baseUrl       = if ($port -gt 0) { "http://127.0.0.1:$port/v1" } else { "" }
     }
 }
 
@@ -1348,14 +1570,22 @@ function global:Get-LocalGgufModels {
     $groups = @{}
 
     foreach ($rt in $roots) {
-        $dir = [string]$rt.dir
+        $dirRaw = [string]$rt.dir
         $isExt = [bool]$rt.isExternal
+        if (-not $dirRaw) { continue }
+        $dir = ""
+        try { $dir = [System.IO.Path]::GetFullPath($dirRaw.Trim()).TrimEnd('\') } catch { continue }
         if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
         $allFiles = @(Get-ChildItem -LiteralPath $dir -Filter "*.gguf" -Recurse -File -ErrorAction SilentlyContinue)
         foreach ($f in $allFiles) {
             $fullNorm = Get-LlamaNormalizedModelKey -ModelPath $f.FullName
             if (-not $seenFiles.Add($fullNorm)) { continue }
-            $rel = $f.FullName.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
+            $fullItem = $f.FullName
+            $rel = if ($fullItem.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)) {
+                $fullItem.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
+            } else {
+                $f.Name
+            }
             if ($rel -match '(?i)(?:^|[-_./\s])mmproj') {
                 $dn = $f.DirectoryName.ToLowerInvariant()
                 if (-not $mmprojByDir.ContainsKey($dn)) { $mmprojByDir[$dn] = New-Object System.Collections.ArrayList }
@@ -1380,7 +1610,17 @@ function global:Get-LocalGgufModels {
         $isExt = [bool]$gEntry.isExternal
         $totalBytes = [int64]0
         foreach ($pt in $parts) { $totalBytes += [int64]$pt.Length }
-        $relName = $first.FullName.Substring($srcDir.Length).TrimStart('\', '/') -replace '\\', '/'
+        $expectedParts = 1
+        $incompleteShards = $false
+        if ($first.Name -match '-(\d{5})-of-(\d{5})\.gguf$') {
+            $expectedParts = [Math]::Max(1, [int]$Matches[2])
+            if ($parts.Count -lt $expectedParts) { $incompleteShards = $true }
+        }
+        $relName = if ($first.FullName.StartsWith($srcDir, [StringComparison]::OrdinalIgnoreCase)) {
+            $first.FullName.Substring($srcDir.Length).TrimStart('\', '/') -replace '\\', '/'
+        } else {
+            $first.Name
+        }
         $quant = Get-GgufQuantFromName -RelPath $relName
         $dn = $first.DirectoryName.ToLowerInvariant()
         $mmPath = ""
@@ -1395,21 +1635,23 @@ function global:Get-LocalGgufModels {
         $kvPerTokF16 = [Math]::Round((Get-GgufKvBytesPerToken -Layout $layout -CacheType "f16") / 1KB, 1)
         $extraArgs = Get-LlamaModelExtraArgs -Config $cfg -ModelPath $first.FullName
         [void]$out.Add(@{
-            name          = [string]([System.IO.Path]::GetFileNameWithoutExtension(($first.Name -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf')))
-            relPath       = [string]$relName
-            path          = [string]$first.FullName
-            sourceDir     = $srcDir
-            isExternal    = $isExt
-            extraArgs     = $extraArgs
-            parts         = [int]$parts.Count
-            quant         = [string]$quant
-            sizeBytes     = [int64]$totalBytes
-            sizeGb        = [Math]::Round($totalBytes / 1GB, 2)
-            mmprojPath    = [string]$mmPath
-            hasVision     = [bool]($mmPath.Length -gt 0)
-            layout        = $layout
-            kvKbPerTokQ8  = $kvPerTokQ8
-            kvKbPerTokF16 = $kvPerTokF16
+            name             = [string]([System.IO.Path]::GetFileNameWithoutExtension(($first.Name -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf')))
+            relPath          = [string]$relName
+            path             = [string]$first.FullName
+            sourceDir        = $srcDir
+            isExternal       = $isExt
+            extraArgs        = $extraArgs
+            parts            = [int]$parts.Count
+            expectedParts    = [int]$expectedParts
+            incompleteShards = [bool]$incompleteShards
+            quant            = [string]$quant
+            sizeBytes        = [int64]$totalBytes
+            sizeGb           = [Math]::Round($totalBytes / 1GB, 2)
+            mmprojPath       = [string]$mmPath
+            hasVision        = [bool]($mmPath.Length -gt 0)
+            layout           = $layout
+            kvKbPerTokQ8     = $kvPerTokQ8
+            kvKbPerTokF16    = $kvPerTokF16
         })
     }
     return [object[]]@($out.ToArray())
@@ -1614,10 +1856,15 @@ function global:Stop-LlamaServerProcess {
         }
         $State.LlamaActiveModel = ""
         $State.LlamaActiveModelPath = ""
+        $State.LlamaActiveMmproj = ""
+        $State.LlamaActiveCtx = 0
         $State.LlamaActivePort = 0
         $State.LlamaActiveCommand = ""
         $State.LlamaActiveExtraArgs = ""
         $State.LlamaActiveExe = ""
+        $State.LlamaPropsCache = $null
+        $State.LlamaPropsCachePort = 0
+        $State.LlamaPropsCacheAt = [DateTime]::MinValue
         $State.LlamaJobAttached = $false
         $State.LlamaJobError = ""
         $pidFile = Get-LlamaServerPidFilePath -State $State
@@ -1627,13 +1874,20 @@ function global:Stop-LlamaServerProcess {
     } finally {
         [System.Threading.Monitor]::Exit($lk)
     }
-    if ($stopped) {
+    try {
+        $cfgStop = Get-LlamaServerConfig -State $State
+        if ($cfgStop.autoRegister) {
+            Sync-LlamaServerProvider -State $State -Port ([int]$cfgStop.port) -Enable $false
+        }
+    } catch {}
+    if ($State.GpuLock) {
         try {
-            $cfgStop = Get-LlamaServerConfig -State $State
-            if ($cfgStop.autoRegister) {
-                Sync-LlamaServerProvider -State $State -Port ([int]$cfgStop.port) -Enable $false
-            }
-        } catch {}
+            [System.Threading.Monitor]::Enter($State.GpuLock)
+            $State.GpuCache = $null
+            $State.LastGpuCheck = [DateTime]::MinValue
+        } finally {
+            [System.Threading.Monitor]::Exit($State.GpuLock)
+        }
     }
     return @{ ok = $true; stopped = $stopped }
 }
@@ -1660,7 +1914,7 @@ function global:Start-LlamaServerProcess {
 
     $cfg = Get-LlamaServerConfig -State $State
     $useCtx = if ($CtxSize -ge 2048) { [Math]::Min(131072, $CtxSize) } else { [int]$cfg.ctxSize }
-    $useNgl = if ($GpuLayers -ge -1) { [Math]::Min(200, $GpuLayers) } else { [int]$cfg.gpuLayers }
+    $useNgl = if ($GpuLayers -ge -1) { [Math]::Min(999, $GpuLayers) } else { [int]$cfg.gpuLayers }
     $useThr = if ($Threads -ge 0) { [Math]::Min(256, $Threads) } else { [int]$cfg.threads }
     $useKv = if ($KvCacheType -in @("f16", "q8_0", "q4_0")) { $KvCacheType } else { [string]$cfg.kvCacheType }
     $useFa = if ($FlashAttn -eq 0) { $false } elseif ($FlashAttn -eq 1) { $true } else { [bool]$cfg.flashAttn }
@@ -1682,6 +1936,22 @@ function global:Start-LlamaServerProcess {
 
     Stop-LlamaServerProcess -State $State | Out-Null
 
+    # Guard against port collisions so /health never falsely matches another server
+    $portBusy = $false
+    $tcpChk = $null
+    try {
+        $tcpChk = New-Object System.Net.Sockets.TcpClient
+        $ar = $tcpChk.BeginConnect("127.0.0.1", $usePort, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(250, $false) -and $tcpChk.Connected) {
+            $portBusy = $true
+        }
+    } catch {} finally {
+        if ($tcpChk) { try { $tcpChk.Close() } catch {} }
+    }
+    if ($portBusy) {
+        return @{ ok = $false; error = "Port $usePort is already in use by another process. Choose another port in Settings -> System -> Native llama-server." }
+    }
+
     $cmd = Build-LlamaServerCommandArgs -State $State -Config $cfg -ModelPath $ModelPath -MmprojPath $useMm -Port $usePort -CtxSize $useCtx -GpuLayers $useNgl -Threads $useThr -FlashAttn $(if ($useFa) { 1 } else { 0 }) -KvCacheType $useKv -ExtraArgs $useExtra -ExePathOverride $exe
     $alias = [string]$cmd.alias
 
@@ -1696,10 +1966,24 @@ function global:Start-LlamaServerProcess {
 
     $jobAttached = $false
     $jobError = ""
+    $mySeq = 0
+    $proc = $null
     $lk = if ($State.LlamaLock) { $State.LlamaLock } else { $State.SettingsLock }
     [System.Threading.Monitor]::Enter($lk)
     try {
-        $proc = [System.Diagnostics.Process]::Start($psi)
+        if (-not $State.LlamaStartSeq) { $State.LlamaStartSeq = 0 }
+        $State.LlamaStartSeq = [int]$State.LlamaStartSeq + 1
+        $mySeq = [int]$State.LlamaStartSeq
+        $State.LlamaRecentLogs = New-Object 'System.Collections.Generic.List[string]'
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        $logCap = $null
+        if ([System.Management.Automation.PSTypeName]'OnyxProcessLogCapture' -and ('OnyxProcessLogCapture' -as [type])) {
+            $logCap = New-Object OnyxProcessLogCapture (120)
+            $logCap.Attach($proc)
+        }
+        $State.LlamaLogCapture = $logCap
+        [void]$proc.Start()
         try { $proc.BeginOutputReadLine(); $proc.BeginErrorReadLine() } catch {}
         if ([System.Management.Automation.PSTypeName]'OnyxWinJobObject' -and ('OnyxWinJobObject' -as [type])) {
             $job = New-Object OnyxWinJobObject ([uint64]0)
@@ -1724,10 +2008,15 @@ function global:Start-LlamaServerProcess {
         $State.LlamaJobError = $jobError
         $State.LlamaActiveModel = $alias
         $State.LlamaActiveModelPath = $ModelPath
+        $State.LlamaActiveMmproj = $useMm
+        $State.LlamaActiveCtx = $useCtx
         $State.LlamaActivePort = $usePort
         $State.LlamaActiveCommand = [string]$cmd.fullCommand
         $State.LlamaActiveExtraArgs = $useExtra
         $State.LlamaActiveExe = $exe
+        $State.LlamaPropsCache = $null
+        $State.LlamaPropsCachePort = 0
+        $State.LlamaPropsCacheAt = [DateTime]::MinValue
         $pidFile = Get-LlamaServerPidFilePath -State $State
         if ($pidFile) {
             try {
@@ -1739,21 +2028,38 @@ function global:Start-LlamaServerProcess {
         [System.Threading.Monitor]::Exit($lk)
     }
 
-    # Wait briefly for /health (or early crash)
+    # Wait briefly for /health (or early crash / superseded start)
     $healthy = $false
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 300
-        if ($State.LlamaProc -and $State.LlamaProc.HasExited) {
-            $exitCode = $State.LlamaProc.ExitCode
+        if ([int]$State.LlamaStartSeq -ne $mySeq -or $State.LlamaProc -ne $proc) {
+            return @{ ok = $false; superseded = $true; error = "Superseded by a newer model start request." }
+        }
+        $exitedNow = $false
+        $exitCode = -1
+        try {
+            if ($proc.HasExited) { $exitedNow = $true; $exitCode = [int]$proc.ExitCode }
+        } catch { $exitedNow = $true }
+        if ($exitedNow) {
+            Start-Sleep -Milliseconds 120
+            $tailErr = @(Get-LlamaServerRecentLogs -State $State -Tail 6)
+            $errHint = if ($tailErr.Count -gt 0) { " | " + ($tailErr -join " ; ") } else { "" }
             Stop-LlamaServerProcess -State $State | Out-Null
-            return @{ ok = $false; error = "llama-server exited early (code $exitCode). Check GPU driver, extra CLI args, or VRAM fit."; command = [string]$cmd.fullCommand }
+            return @{ ok = $false; error = "llama-server exited early (code $exitCode). Check GPU driver, extra CLI args, or VRAM fit.$errHint"; command = [string]$cmd.fullCommand }
         }
         try {
             $hr = Invoke-RestMethod -Uri "http://127.0.0.1:$usePort/health" -TimeoutSec 1 -ErrorAction Stop
-            if ($hr -and ($hr.status -eq "ok" -or $hr.status -eq "loading model")) {
-                if ($hr.status -eq "ok") { $healthy = $true; break }
+            if ($hr -and $hr.status -eq "ok") { $healthy = $true; break }
+        } catch [System.Net.WebException] {
+            if ($_.Exception.Response) {
+                try {
+                    if ([int]$_.Exception.Response.StatusCode -eq 503) { continue }
+                } catch {}
             }
         } catch {}
+    }
+    if ([int]$State.LlamaStartSeq -ne $mySeq -or $State.LlamaProc -ne $proc) {
+        return @{ ok = $false; superseded = $true; error = "Superseded by a newer model start request." }
     }
 
     $cfgUpdates = @{

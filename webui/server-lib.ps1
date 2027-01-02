@@ -497,7 +497,7 @@ function global:Set-GuestConfig {
         allowWebSearch = $AllowWebSearch
         allowCloudModels = $AllowCloudModels
     }
-    $json = $obj | ConvertTo-Json -Compress
+    $json = ConvertTo-JsonLarge -InputObject $obj
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.Threading.Monitor]::Enter($State.GuestLock)
     try {
@@ -804,6 +804,17 @@ function global:Get-SystemLocaleCode {
     return "en-US"
 }
 
+function global:Test-IsBillableCloudModelId {
+    param([string]$ModelId)
+    if (-not $ModelId) { return $false }
+    if ($ModelId -match '^provider:([^:]+):') {
+        $pidCheck = $Matches[1]
+        if ($pidCheck -in @("local-llama-server", "external-llama-server")) { return $false }
+        return $true
+    }
+    return $false
+}
+
 function global:Get-DefaultRuntimeOpts {
     return @{
         numGpu = -1
@@ -813,6 +824,7 @@ function global:Get-DefaultRuntimeOpts {
         topK = $null
         repeatPenalty = $null
         minP = $null
+        dryMultiplier = $null
         seed = $null
         ollamaFlashAttn = $true
         ollamaKvCacheType = "q8_0"
@@ -857,6 +869,11 @@ function global:ConvertTo-SanitizedRuntimeOpts {
     if ($r.Has) {
         if ($null -eq $r.Val -or [string]$r.Val -eq "") { $out.minP = $null }
         else { try { $out.minP = [Math]::Round([Math]::Max(0.0, [Math]::Min(0.5, [double]$r.Val)), 3) } catch {} }
+    }
+    $r = & $readProp $RawOpts "dryMultiplier"
+    if ($r.Has) {
+        if ($null -eq $r.Val -or [string]$r.Val -eq "") { $out.dryMultiplier = $null }
+        else { try { $out.dryMultiplier = [Math]::Round([Math]::Max(0.0, [Math]::Min(2.0, [double]$r.Val)), 2) } catch {} }
     }
     $r = & $readProp $RawOpts "seed"
     if ($r.Has) {
@@ -2040,24 +2057,35 @@ function global:Get-GpuTelemetry {
         $ollamaVramBytes = 0.0
         $srvCfgTel = Get-ServerSettings -State $State
         $primB = if ($srvCfgTel.primaryBackend) { [string]$srvCfgTel.primaryBackend } else { "ollama" }
-        $olTimeoutSec = if ($primB -eq "ollama") { 2 } else { 1 }
-        try {
-            $olBasePs = Get-OllamaBaseUrl -State $State
-            $psResp = Invoke-RestMethod -Uri "$olBasePs/api/ps" -Method GET -TimeoutSec $olTimeoutSec
-            $ollamaOnline = $true
-            if ($psResp -and $psResp.models) {
-                foreach ($m in $psResp.models) {
-                    $sv = if ($m.size_vram) { [double]$m.size_vram } else { 0.0 }
-                    $ollamaVramBytes += $sv
-                    $loadedModels += @{
-                        name = [string]$m.name
-                        sizeGb = [math]::Round(($sv / 1GB), 1)
-                        context = [int]$m.context_length
-                        backend = "ollama"
+        $skipOlProbe = $false
+        if ($primB -ne "ollama" -and $State.OllamaDownUntilUtc) {
+            try { if ([DateTime]::UtcNow -lt [DateTime]$State.OllamaDownUntilUtc) { $skipOlProbe = $true } } catch {}
+        }
+        if (-not $skipOlProbe) {
+            $olTimeoutSec = if ($primB -eq "ollama") { 2 } else { 1 }
+            try {
+                $olBasePs = Get-OllamaBaseUrl -State $State
+                $psResp = Invoke-RestMethod -Uri "$olBasePs/api/ps" -Method GET -TimeoutSec $olTimeoutSec -ErrorAction Stop
+                $ollamaOnline = $true
+                $State.OllamaDownUntilUtc = $null
+                if ($psResp -and $psResp.models) {
+                    foreach ($m in $psResp.models) {
+                        $sv = if ($m.size_vram) { [double]$m.size_vram } else { 0.0 }
+                        $ollamaVramBytes += $sv
+                        $loadedModels += @{
+                            name = [string]$m.name
+                            sizeGb = [math]::Round(($sv / 1GB), 1)
+                            context = [int]$m.context_length
+                            backend = "ollama"
+                        }
                     }
                 }
+            } catch {
+                if ($primB -ne "ollama") {
+                    try { $State.OllamaDownUntilUtc = [DateTime]::UtcNow.AddSeconds(30) } catch {}
+                }
             }
-        } catch {}
+        }
 
         $llamaRunning = $false
         $llamaInstalled = $false
@@ -2416,9 +2444,11 @@ function global:Get-AvailableModels {
         } catch {}
     }
     $extOnlineM = $false
-    if ($AllowCloudModels -and (Get-Command Get-EnabledCloudModels -ErrorAction SilentlyContinue)) {
+    if (Get-Command Get-EnabledCloudModels -ErrorAction SilentlyContinue) {
         try {
             foreach ($cm in @(Get-EnabledCloudModels -State $State)) {
+                # Guests/Members can use local & external llama-server; only block billable cloud APIs when AllowCloudModels is false
+                if ((-not $AllowCloudModels) -and [bool]$cm.isCloud) { continue }
                 $ord = if ($cm.tierOrder) { [int]$cm.tierOrder } else { 200 }
                 if ($cm.isExternalLlama) { $extOnlineM = $true }
                 if ($primBM -eq "llama-server" -and $cm.isLocalLlama) { $ord = 0 }
@@ -2536,7 +2566,7 @@ function global:Invoke-PullOllamaModelStream {
         if ($State.ShowCacheLock) {
             [System.Threading.Monitor]::Enter($State.ShowCacheLock)
             try {
-                $invKeys = @($State.ModelShowCache.Keys | Where-Object { $_ -like "$ModelName|*" })
+                $invKeys = @($State.ModelShowCache.Keys | Where-Object { $_ -like "*|$ModelName|*" })
                 foreach ($ik in $invKeys) { $State.ModelShowCache.Remove($ik) | Out-Null }
             } finally { [System.Threading.Monitor]::Exit($State.ShowCacheLock) }
         }
@@ -4641,7 +4671,7 @@ function global:Save-UpdateConfig {
     [System.Threading.Monitor]::Enter($State.UpdateLock)
     try {
         $tmp = "$($State.UpdateConfigFile).tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
-        [System.IO.File]::WriteAllText($tmp, ($Cfg | ConvertTo-Json -Compress), $utf8NoBom)
+        [System.IO.File]::WriteAllText($tmp, (ConvertTo-JsonLarge -InputObject $Cfg), $utf8NoBom)
         Move-Item -Path $tmp -Destination $State.UpdateConfigFile -Force
     } finally {
         [System.Threading.Monitor]::Exit($State.UpdateLock)
@@ -5501,7 +5531,10 @@ function global:Invoke-HandleClientConnection {
             } else {
                 $mInfo = Get-AvailableModels -State $State -AllowUncensored $true
                 $nowUnix = [int64][Math]::Floor(([DateTime]::UtcNow - [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalSeconds)
-                $dataArr = @($mInfo.models | ForEach-Object { @{ id = [string]$_.id; object = "model"; created = $nowUnix; owned_by = "ollama" } })
+                $dataArr = @($mInfo.models | ForEach-Object {
+                    $ownerTag = if ($_.isLocalLlama) { "llama-server" } elseif ($_.isExternalLlama) { "external-llama" } elseif ($_.providerName) { [string]$_.providerName } else { "ollama" }
+                    @{ id = [string]$_.id; object = "model"; created = $nowUnix; owned_by = $ownerTag }
+                })
                 $oJson = (@{ object = "list"; data = $dataArr } | ConvertTo-Json -Depth 4 -Compress)
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($oJson)) -IsHttps $isHttpsOrigin
             }
@@ -5550,6 +5583,59 @@ function global:Invoke-HandleClientConnection {
                         $pb = [System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $olBody))
                         $cmplId = "chatcmpl-" + [guid]::NewGuid().ToString("N").Substring(0, 12)
                         $createdTs = [int64][Math]::Floor(([DateTime]::UtcNow - [DateTime]::new(1970, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)).TotalSeconds)
+                        $oModelStr = [string]$oReq.model
+                        if ($oModelStr -match '^provider:([^:]+):(.+)$' -and (Get-Command Get-ProviderById -ErrorAction SilentlyContinue) -and (Get-Command Invoke-CloudProviderSseCore -ErrorAction SilentlyContinue)) {
+                            $v1ProvId = $Matches[1]; $v1ModelId = $Matches[2]
+                            $v1Prov = Get-ProviderById -State $State -ProviderId $v1ProvId -MaskSecrets $false
+                            if (-not $v1Prov -or -not $v1Prov.enabled) {
+                                Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"error":{"message":"Provider not found or disabled.","type":"invalid_request_error"}}')) -IsHttps $isHttpsOrigin
+                            } else {
+                                $v1Temp = if ($null -ne $oReq.temperature) { [double]$oReq.temperature } else { $null }
+                                $v1Tools = if ($oReq.tools -and @($oReq.tools).Count -gt 0) { @($oReq.tools) } else { @() }
+                                $v1SseStarted = $false
+                                try {
+                                    if ($wantStream) {
+                                        $sseHdr = "HTTP/1.1 200 OK`r`nContent-Type: text/event-stream; charset=utf-8`r`nCache-Control: no-cache, no-transform`r`nX-Accel-Buffering: no`r`nConnection: close`r`n`r`n"
+                                        $shb = [System.Text.Encoding]::ASCII.GetBytes($sseHdr)
+                                        $stream.Write($shb, 0, $shb.Length); $stream.Flush()
+                                        $v1SseStarted = $true
+                                        $v1Cb = {
+                                            param($td, $cd)
+                                            $dl = @{}
+                                            if ($td) { $dl.reasoning_content = [string]$td }
+                                            if ($cd) { $dl.content = [string]$cd }
+                                            $chunk = @{ id = $cmplId; object = "chat.completion.chunk"; created = $createdTs; model = $oModelStr; choices = @(@{ index = 0; delta = $dl; finish_reason = $null }) }
+                                            $sb = [System.Text.Encoding]::UTF8.GetBytes("data: " + (ConvertTo-JsonLarge -InputObject $chunk) + "`n`n")
+                                            $stream.Write($sb, 0, $sb.Length); $stream.Flush()
+                                        }
+                                        $v1Res = Invoke-CloudProviderSseCore -State $State -Provider $v1Prov -ModelId $v1ModelId -Messages $normMsgs -ToolSchemas $v1Tools -Temperature $v1Temp -OwnerScope "admin" -OnDelta $v1Cb
+                                        $endDelta = @{}
+                                        $finR = if ($v1Res.ToolCalls -and $v1Res.ToolCalls.Count -gt 0) { $endDelta.tool_calls = @($v1Res.ToolCalls); "tool_calls" } else { "stop" }
+                                        $endObj = @{ id = $cmplId; object = "chat.completion.chunk"; created = $createdTs; model = $oModelStr; choices = @(@{ index = 0; delta = $endDelta; finish_reason = $finR }) }
+                                        $eb = [System.Text.Encoding]::UTF8.GetBytes("data: " + (ConvertTo-JsonLarge -InputObject $endObj) + "`n`ndata: [DONE]`n`n")
+                                        $stream.Write($eb, 0, $eb.Length); $stream.Flush()
+                                    } else {
+                                        $v1Res = Invoke-CloudProviderSseCore -State $State -Provider $v1Prov -ModelId $v1ModelId -Messages $normMsgs -ToolSchemas $v1Tools -Temperature $v1Temp -OwnerScope "admin"
+                                        $msgOut = @{ role = "assistant"; content = [string]$v1Res.Content }
+                                        $finReason = "stop"
+                                        if ($v1Res.ToolCalls -and $v1Res.ToolCalls.Count -gt 0) { $msgOut.tool_calls = @($v1Res.ToolCalls); $finReason = "tool_calls" }
+                                        $pTok = [int]$v1Res.PromptEvalCount; $cTok = [int]$v1Res.EvalCount
+                                        $resObj = @{
+                                            id = $cmplId; object = "chat.completion"; created = $createdTs; model = $oModelStr
+                                            choices = @(@{ index = 0; message = $msgOut; finish_reason = $finReason })
+                                            usage = @{ prompt_tokens = $pTok; completion_tokens = $cTok; total_tokens = ($pTok + $cTok) }
+                                        }
+                                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $resObj))) -IsHttps $isHttpsOrigin
+                                    }
+                                } catch {
+                                    $ei = Get-WebExceptionDetails -Exception $_.Exception
+                                    if (-not $v1SseStarted) {
+                                        Send-HttpResponse -Stream $stream -StatusCode 502 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((@{ error = @{ message = $ei.Message; type = "upstream_error" } } | ConvertTo-Json -Depth 4 -Compress))) -IsHttps $isHttpsOrigin
+                                    }
+                                }
+                            }
+                            return
+                        }
                         $sseStarted = $false
                         $hReq = $null; $hResp = $null; $rdr = $null
                         try {
@@ -5703,11 +5789,13 @@ function global:Invoke-HandleClientConnection {
                 $gpuNow = Get-GpuTelemetry -State $State
                 # Compute live non-Ollama Windows VRAM overhead (all-uncensored-ai fit.py pattern)
                 $liveUsableVramGb = $sys.usableVramGb
-                if ($sys.vramMode -ne "free" -and $sys.hasDedicatedGpu -and $gpuNow -and $gpuNow.available -and $gpuNow.memTotalMb -gt 0) {
+                if ($sys.vramMode -ne "free" -and $sys.hasDedicatedGpu -and $gpuNow -and $gpuNow.memTotal -gt 0) {
                     $ollamaMb = 0
-                    foreach ($lm in @($gpuNow.loadedModels)) { $ollamaMb += [int]$lm.vramMb }
-                    $otherMb = [Math]::Max(1024, ([int]$gpuNow.memUsedMb - $ollamaMb))
-                    $liveUsableVramGb = [Math]::Max(0.0, [Math]::Round((($gpuNow.memTotalMb - $otherMb) / 1024.0), 1))
+                    foreach ($lm in @($gpuNow.loadedModels)) {
+                        if ($lm.sizeGb) { $ollamaMb += [int]([double]$lm.sizeGb * 1024) }
+                    }
+                    $otherMb = [Math]::Max(1024, ([int]$gpuNow.memUsed - $ollamaMb))
+                    $liveUsableVramGb = [Math]::Max(0.0, [Math]::Round((($gpuNow.memTotal - $otherMb) / 1024.0), 1))
                 }
                 $installedIds = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
                 foreach ($im in $avail.models) {
@@ -5895,7 +5983,7 @@ function global:Invoke-HandleClientConnection {
                         if ($State.ShowCacheLock) {
                             [System.Threading.Monitor]::Enter($State.ShowCacheLock)
                             try {
-                                $delKeys = @($State.ModelShowCache.Keys | Where-Object { $_ -like "$mTag|*" })
+                                $delKeys = @($State.ModelShowCache.Keys | Where-Object { $_ -like "*|$mTag|*" })
                                 foreach ($dk in $delKeys) { $State.ModelShowCache.Remove($dk) | Out-Null }
                             } finally { [System.Threading.Monitor]::Exit($State.ShowCacheLock) }
                         }
@@ -6825,7 +6913,7 @@ function global:Invoke-HandleClientConnection {
                 $win = if ($vp -and $vp["winner"]) { ([string]$vp["winner"]).ToLowerInvariant() } else { "" }
                 $bl = if ($vp -and $null -ne $vp["isBlind"]) { [bool]$vp["isBlind"] } else { $true }
                 $psn = if ($vp -and $vp["prompt"]) { [string]$vp["prompt"] } else { "" }
-                if ((-not $effAllowCloud) -and ($ma -like "provider:*" -or $mb -like "provider:*")) {
+                if ((-not $effAllowCloud) -and ((Test-IsBillableCloudModelId -ModelId $ma) -or (Test-IsBillableCloudModelId -ModelId $mb))) {
                     Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Cloud models are disabled for this account."}')) -IsHttps $isHttpsOrigin
                 } else {
                     $ownA = if ($isAdmin -or (-not $sessionUserId)) { "local" } else { "user:$sessionUserId" }
@@ -6855,7 +6943,7 @@ function global:Invoke-HandleClientConnection {
                 $rTopic = if ($rp -and $rp["topic"]) { [string]$rp["topic"] } else { "" }
                 $rModel = if ($rp -and $rp["model"]) { [string]$rp["model"] } else { "" }
                 $rMax = if ($rp -and $rp["maxSources"]) { [int]$rp["maxSources"] } else { 6 }
-                if ((-not $effAllowCloud) -and $rModel -like "provider:*") {
+                if ((-not $effAllowCloud) -and (Test-IsBillableCloudModelId -ModelId $rModel)) {
                     Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Cloud models are disabled for this account."}')) -IsHttps $isHttpsOrigin
                 } else {
                     $ownR = if ($isAdmin -or (-not $sessionUserId)) { "local" } else { "user:$sessionUserId" }
@@ -6969,6 +7057,100 @@ function global:Invoke-HandleClientConnection {
                 }
                 $cmdPv.ok = $true
                 Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $cmdPv))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/llama/logs") {
+            if (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $rtL = if (Get-Command Get-LlamaServerRuntimeInfo -ErrorAction SilentlyContinue) { Get-LlamaServerRuntimeInfo -State $State } else { @{ running = $false } }
+                $linesL = if (Get-Command Get-LlamaServerRecentLogs -ErrorAction SilentlyContinue) { Get-LlamaServerRecentLogs -State $State -Tail 100 } else { [string[]]@() }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ ok = $true; running = [bool]$rtL.running; lines = [string[]]@($linesL) }))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/context/inspect") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $ci = $null; try { $ci = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $ciModel = if ($ci -and $ci["model"]) { [string]$ci["model"] } else { "" }
+                $rootUrl = ""; $apiKeyCI = ""
+                if ($ciModel -match '^provider:local-llama-server:' -and (Get-Command Get-LlamaServerRuntimeInfo -ErrorAction SilentlyContinue)) {
+                    $rtCI = Get-LlamaServerRuntimeInfo -State $State
+                    if ($rtCI -and $rtCI.running -and $rtCI.port -gt 0) { $rootUrl = "http://127.0.0.1:$($rtCI.port)" }
+                } elseif ($ciModel -match '^provider:external-llama-server:' -and (Get-Command Get-ProviderById -ErrorAction SilentlyContinue)) {
+                    $extP = Get-ProviderById -State $State -ProviderId "external-llama-server" -MaskSecrets $false
+                    if ($extP -and $extP.enabled -and $extP.baseUrl) {
+                        $rootUrl = ([string]$extP.baseUrl).TrimEnd('/') -replace '/v1$', ''
+                        $apiKeyCI = [string]$extP.apiKey
+                    }
+                }
+                if (-not $rootUrl) {
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"exact":false,"counts":null,"slots":[]}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $segsIn = if ($ci -and ($ci["segments"] -is [System.Collections.IDictionary])) { $ci["segments"] } else { @{} }
+                    $exactCounts = @{}
+                    $anyOk = $false
+                    foreach ($sk in @("system","memory","tools","rag","user","assistant","toolResults","draft")) {
+                        $sTxt = if ($segsIn.ContainsKey($sk) -and $segsIn[$sk]) { [string]$segsIn[$sk] } else { "" }
+                        if (-not $sTxt) { $exactCounts[$sk] = 0; continue }
+                        $tk = if (Get-Command Invoke-LlamaServerTokenize -ErrorAction SilentlyContinue) { Invoke-LlamaServerTokenize -BaseRootUrl $rootUrl -ApiKey $apiKeyCI -Text $sTxt } else { -1 }
+                        if ($tk -ge 0) { $exactCounts[$sk] = [int]$tk; $anyOk = $true }
+                        else { $exactCounts[$sk] = -1 }
+                    }
+                    $slotsOut = if (Get-Command Get-LlamaServerSlots -ErrorAction SilentlyContinue) { @(Get-LlamaServerSlots -BaseRootUrl $rootUrl -ApiKey $apiKeyCI) } else { @() }
+                    $resCI = @{ ok = $true; exact = $anyOk; counts = $exactCounts; slots = [object[]]@($slotsOut) }
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $resCI))) -IsHttps $isHttpsOrigin
+                }
+            }
+        }
+        elseif ($path -eq "/api/chat/compact") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $canUseChats) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Account access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $cp = $null; try { $cp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $cpModel = if ($cp -and $cp["model"]) { [string]$cp["model"] } else { "" }
+                $cpMsgs = if ($cp -and $cp["messages"]) { @($cp["messages"]) } else { @() }
+                $keepN = if ($cp -and $null -ne $cp["keepRecent"]) { [Math]::Max(2, [Math]::Min(12, [int]$cp["keepRecent"])) } else { 4 }
+                if ($cpMsgs.Count -le $keepN) {
+                    Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Not enough messages to compact yet."}')) -IsHttps $isHttpsOrigin
+                } elseif ((-not $effAllowCloud) -and (Test-IsBillableCloudModelId -ModelId $cpModel)) {
+                    Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Cloud models are disabled for this account."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $oldSlice = @($cpMsgs[0..($cpMsgs.Count - $keepN - 1)])
+                    $sbOld = New-Object System.Text.StringBuilder
+                    foreach ($om in $oldSlice) {
+                        if (-not $om) { continue }
+                        $rl = if ($om -is [System.Collections.IDictionary]) { [string]$om["role"] } else { [string]$om.role }
+                        $ct = if ($om -is [System.Collections.IDictionary]) { [string]$om["content"] } else { [string]$om.content }
+                        $ct = ([regex]::Replace($ct, '(?is)<think>[\s\S]*?(?:</think>|$)', '') -replace '\s+', ' ').Trim()
+                        if ($ct.Length -gt 600) { $ct = $ct.Substring(0, 600) + "..." }
+                        if ($ct) { [void]$sbOld.AppendLine("[$rl]: $ct") }
+                        if ($sbOld.Length -gt 14000) { break }
+                    }
+                    $summaryOut = ""
+                    $usedLlm = $false
+                    if ($cpModel -and (Get-Command Invoke-ResearchLlmText -ErrorAction SilentlyContinue)) {
+                        try {
+                            $llmSum = Invoke-ResearchLlmText -State $State -Model $cpModel `
+                                -SystemPrompt "Summarize the earlier conversation into crisp bullet points preserving exact facts, decisions, file paths, code choices, constraints, and unresolved tasks. No preamble, max 250 words." `
+                                -UserPrompt $sbOld.ToString() -MaxTokens 600 -Temp 0.2
+                            if ($llmSum -and $llmSum.Trim().Length -ge 20) {
+                                $summaryOut = $llmSum.Trim()
+                                $usedLlm = $true
+                            }
+                        } catch {}
+                    }
+                    if (-not $summaryOut) {
+                        $det = $sbOld.ToString()
+                        if ($det.Length -gt 1800) { $det = $det.Substring(0, 1800) + "`n..." }
+                        $summaryOut = $det.Trim()
+                    }
+                    $resCp = @{ ok = $true; summary = $summaryOut; usedLlm = $usedLlm; compactedCount = $oldSlice.Count; keptCount = $keepN }
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $resCp))) -IsHttps $isHttpsOrigin
+                }
             }
         }
         elseif ($path -eq "/api/llama/models") {
@@ -7588,7 +7770,7 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -StatusCode 400 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Missing model or messages."}')) -IsHttps $isHttpsOrigin
             } elseif ($reqModelPre -match '^provider:([^:]+):(.+)$') {
                 $pIdReq = $Matches[1]; $pModelReq = $Matches[2]
-                if (-not $effAllowCloud) {
+                if ((-not $effAllowCloud) -and (Test-IsBillableCloudModelId -ModelId $reqModelPre)) {
                     Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"guestBlocked":true,"error":"Cloud API models are disabled for this account."}')) -IsHttps $isHttpsOrigin
                 } else {
                     $provObj = Get-ProviderById -State $State -ProviderId $pIdReq -MaskSecrets $false

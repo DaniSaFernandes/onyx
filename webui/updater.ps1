@@ -63,7 +63,7 @@ function Set-UpdateResult([string]$ResultText, [bool]$RecordApplied = $false, [b
             $cfg.skippedVersion = $TargetVersion
         }
         $tmp = "$cfgFile.tmp.$([System.Diagnostics.Process]::GetCurrentProcess().Id)"
-        [System.IO.File]::WriteAllText($tmp, ($cfg | ConvertTo-Json -Compress), $utf8NoBom)
+        [System.IO.File]::WriteAllText($tmp, ($cfg | ConvertTo-Json -Depth 6 -Compress), $utf8NoBom)
         Move-Item -Path $tmp -Destination $cfgFile -Force
     } catch {}
 }

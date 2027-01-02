@@ -619,7 +619,10 @@ function global:Invoke-ResearchLlmText {
             return ([regex]::Replace($rawAn, '(?is)<think>[\s\S]*?(?:</think>|$)', '').Trim())
         } else {
             $url = $prov.baseUrl.TrimEnd('/') + "/chat/completions"
-            $body = @{ model = $pm; messages = $msgs; max_tokens = $MaxTokens; temperature = $Temp; stream = $false }
+            $body = @{ model = $pm; messages = $msgs; max_tokens = $MaxTokens; stream = $false }
+            if ($pm -notmatch '(?i)(?:^|/)(?:o1|o3|o4|gpt-5)(?:-|$)|deepseek-reasoner') {
+                $body.temperature = $Temp
+            }
             $req = [System.Net.HttpWebRequest]::Create($url)
             $req.Method = "POST"; $req.Timeout = 180000; $req.ReadWriteTimeout = 180000; $req.ContentType = "application/json"
             if ($prov.apiKey) { $req.Headers["Authorization"] = "Bearer $($prov.apiKey)" }

@@ -203,8 +203,10 @@ function global:Extract-PdfText {
             $psi.CreateNoWindow = $true
             $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
             $proc = [System.Diagnostics.Process]::Start($psi)
+            $outTask = $proc.StandardOutput.ReadToEndAsync()
+            $errTask = $proc.StandardError.ReadToEndAsync()
             if ($proc.WaitForExit(10000) -and $proc.ExitCode -eq 0) {
-                $pyOut = $proc.StandardOutput.ReadToEnd()
+                $pyOut = try { $outTask.Result } catch { "" }
                 $obj = ConvertFrom-JsonLarge -JsonText $pyOut
                 if ($obj -and $obj["items"]) {
                     $sbP = New-Object System.Text.StringBuilder
@@ -851,8 +853,9 @@ function global:Search-WorkspaceChunks {
 
     $qVec = $null
     $em = [string]$idxData["embedModel"]
-    if ($em -and (Get-Command Invoke-OllamaEmbedBatch -ErrorAction SilentlyContinue)) {
-        $vr = Invoke-OllamaEmbedBatch -ModelName $em -Inputs @($Query) -TimeoutMs 10000 -State $State
+    $olDownNow = ($State -and $State.OllamaDownUntilUtc -and ([DateTime]::UtcNow -lt [DateTime]$State.OllamaDownUntilUtc))
+    if ($em -and (-not $olDownNow) -and (Get-Command Invoke-OllamaEmbedBatch -ErrorAction SilentlyContinue)) {
+        $vr = Invoke-OllamaEmbedBatch -ModelName $em -Inputs @($Query) -TimeoutMs 2500 -State $State
         if ($vr -and $vr.Count -eq 1) { $qVec = $vr[0] }
     }
 

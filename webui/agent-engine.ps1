@@ -231,9 +231,9 @@ function global:ConvertTo-CompactToolSchemaForSmallModel {
         read_file      = "Read file lines (1-indexed start_line/end_line)."
         write_file     = "Create/overwrite file. Required: path, content."
         patch_file     = "Exact find/replace in file. Required: path, old_string, new_string."
-        multi_edit     = "Batch exact edits in one file. Required: path, edits [{old_string,new_string}]."
+        multi_edit     = "Batch exact edits in one file. Required: path, edits [{target,replacement}]."
         append_to_file = "Append text to file. Required: path, content."
-        move_file      = "Move or rename file. Required: src, dst."
+        move_file      = "Move or rename file. Required: source, destination."
         delete_file    = "Delete a file. Required: path."
         undo_last_edit = "Restore previous snapshot of a file."
         run_powershell = "Run PowerShell 5.1 command. Required: command."
@@ -274,7 +274,7 @@ function global:ConvertTo-CompactToolSchemaForSmallModel {
 
 function global:Test-IsCompactModelTarget {
     param([string]$ModelName = "", [int]$CtxLimit = 0)
-    if ($ModelName -match '^provider:') { return $false }
+    if ($ModelName -match '^provider:' -and $ModelName -notmatch '^provider:(?:local|external)-llama-server:') { return $false }
     if ($CtxLimit -gt 0 -and $CtxLimit -le 12288) { return $true }
     if ($ModelName -match '(?i)(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:\b|[:\-_/])') {
         $bSz = 0.0
@@ -1566,10 +1566,13 @@ function global:Invoke-McpCallTool {
 function global:Get-OllamaEmbeddingModel {
     param([string]$Preferred = "", $State = $null)
     if ($Preferred) { return $Preferred.Trim() }
+    if ($State -and $State.OllamaDownUntilUtc) {
+        try { if ([DateTime]::UtcNow -lt [DateTime]$State.OllamaDownUntilUtc) { return "" } } catch {}
+    }
     try {
         $olBaseE = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $State } else { "http://127.0.0.1:11434" }
         $req = [System.Net.HttpWebRequest]::Create("$olBaseE/api/tags")
-        $req.Timeout = 2000; $req.ReadWriteTimeout = 2000
+        $req.Timeout = 1000; $req.ReadWriteTimeout = 1000
         $resp = $req.GetResponse()
         $rdr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
         try {
@@ -2901,6 +2904,21 @@ function global:Invoke-AgentToolV2 {
                 }
             }
         }
+        if ($action -eq "move_file") {
+            if (-not $Payload.Contains("source") -or [string]::IsNullOrWhiteSpace([string]$Payload["source"])) {
+                foreach ($ak in @("src","from","old_path","source_path","oldPath","sourcePath")) {
+                    if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["source"] = $Payload[$ak]; break }
+                }
+            }
+            if (-not $Payload.Contains("destination") -or [string]::IsNullOrWhiteSpace([string]$Payload["destination"])) {
+                foreach ($ak in @("dst","dest","to","new_path","dest_path","newPath","destPath","target")) {
+                    if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["destination"] = $Payload[$ak]; break }
+                }
+            }
+        }
+        if ($Payload.Contains("__json_parse_error")) {
+            return @{ ok = $false; validationError = $true; output = "Tool call JSON parse error for '$action': $($Payload['__json_parse_error']) Re-emit valid JSON with doubled backslashes (\\\\) in Windows paths." }
+        }
     }
     $modeNorm = ($AgentMode -replace '\s+', '').ToLowerInvariant()
     $baseWorkDir = ""
@@ -3125,6 +3143,18 @@ function global:Invoke-AgentToolV2 {
             $working = $orig; $strategies = @()
             for ($ei = 0; $ei -lt $edits.Count; $ei++) {
                 $ed = $edits[$ei]
+                if ($ed -is [System.Collections.IDictionary]) {
+                    if ((-not $ed.Contains("target")) -or $null -eq $ed["target"]) {
+                        foreach ($ak in @("old_string","old_text","search","find","old")) {
+                            if ($ed.Contains($ak) -and $null -ne $ed[$ak]) { $ed["target"] = $ed[$ak]; break }
+                        }
+                    }
+                    if ((-not $ed.Contains("replacement")) -or $null -eq $ed["replacement"]) {
+                        foreach ($ak in @("new_string","new_text","replace","new")) {
+                            if ($ed.Contains($ak) -and $null -ne $ed[$ak]) { $ed["replacement"] = $ed[$ak]; break }
+                        }
+                    }
+                }
                 if ($null -eq $ed -or $null -eq $ed.target -or $null -eq $ed.replacement) {
                     return @{ ok = $false; validationError = $true; output = "multi_edit aborted (no files modified): edit #$($ei + 1) missing 'target' or 'replacement'." }
                 }
@@ -3630,7 +3660,7 @@ function global:Invoke-ExtractTextToolCalls {
     # When native tools are supported, only extract fenced/raw JSON if the whole response is predominantly a JSON tool block (avoid prose examples!)
     $trimmed = $Text.Trim()
     if ($NativeToolsEnabled -and (-not ($trimmed.StartsWith('{') -or $trimmed.StartsWith('```')))) { return $null }
-    $toolNamesRe = '(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|update_notes|start_background|list_jobs|read_job_log|stop_job|git_status|git_diff|git_checkpoint|index_docs|search_docs|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot|mcp_[a-zA-Z0-9_-]+)'
+    $toolNamesRe = '(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|update_notes|save_memory|delete_memory|start_background|list_jobs|read_job_log|stop_job|git_status|git_diff|git_checkpoint|index_docs|search_docs|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot|mcp_[a-zA-Z0-9_-]+)'
     $fencePat = '```(?:json)?\s*(\{\s*"action"\s*:\s*"' + $toolNamesRe + '"[\s\S]*?\})\s*```'
     if ($Text -match $fencePat) { return $Matches[1].Trim() }
     # Balanced-brace extraction prevents greedy [\s\S]*\} from swallowing trailing prose braces
@@ -3729,6 +3759,15 @@ function global:Invoke-FinalAgentWrapUp {
             role = "user"
             content = "STOP calling tools now ($StopReason). Do NOT output JSON or tool calls.$goalLine`nWrite a direct answer to the user's question based strictly on what you actually observed or completed above. Start with the answer first, then briefly list what succeeded and what failed or stayed unfinished."
         })
+        if ($ModelName -match '^provider:([^:]+):(.+)$' -and (Get-Command Get-ProviderById -ErrorAction SilentlyContinue) -and (Get-Command Invoke-CloudProviderSseCore -ErrorAction SilentlyContinue)) {
+            $wpId = $Matches[1]; $wpModel = $Matches[2]
+            $wpProv = Get-ProviderById -State $State -ProviderId $wpId -MaskSecrets $false
+            if ($wpProv -and $wpProv.enabled) {
+                $wpRes = Invoke-CloudProviderSseCore -State $State -Provider $wpProv -ModelId $wpModel -Messages @($finalArr.ToArray()) -Temperature 0.3 -ThinkEnabled $false -OwnerScope "admin" -Run $Run -RuntimeOpts $RuntimeOpts
+                if ($wpRes -and $wpRes.Content) { return ([string]$wpRes.Content).Trim() }
+            }
+            return ""
+        }
         $wOpts = @{ num_ctx = $ContextLimit; num_predict = 1200; temperature = 0.3 }
         if ($RuntimeOpts) {
             if ($RuntimeOpts.numGpu -ge 0) { $wOpts.num_gpu = [int]$RuntimeOpts.numGpu }
@@ -3776,7 +3815,12 @@ function global:Invoke-ExecuteServerAgentLoop {
     $activeMeta = if ($availAll -and $availAll.models) { $availAll.models | Where-Object { $_.id -eq $modelName } | Select-Object -First 1 } else { $null }
     $modelCtxLimit = if ($activeMeta -and $activeMeta.ctx -gt 0) { [int]$activeMeta.ctx }
                      elseif ($sysProf.defaultCtx) { [int]$sysProf.defaultCtx } else { 12288 }
-    if ($modelName -match '^provider:local-llama-server:' -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
+    if ($modelName -match '^provider:local-llama-server:' -and (Get-Command Get-LlamaServerRuntimeInfo -ErrorAction SilentlyContinue)) {
+        try {
+            $lsCtx = Get-LlamaServerRuntimeInfo -State $State
+            if ($lsCtx -and $lsCtx.actualCtxSize -ge 2048) { $modelCtxLimit = [int]$lsCtx.actualCtxSize }
+        } catch {}
+    } elseif ($modelName -match '^provider:local-llama-server:' -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
         try {
             $lsCtx = Get-LlamaServerStatus -State $State
             if ($lsCtx -and $lsCtx.actualCtxSize -ge 2048) { $modelCtxLimit = [int]$lsCtx.actualCtxSize }
@@ -4020,6 +4064,8 @@ function global:Invoke-ExecuteServerAgentLoop {
                     $doneReason = [string]$cRes.DoneReason
                     $evalCount = [int]$cRes.EvalCount
                     $evalDur = [int64]$cRes.EvalDur
+                    if ($cRes.PromptEvalCount -gt 0) { $Run.PromptEvalCount = [int]$cRes.PromptEvalCount }
+                    if ($cRes.CacheTokens -gt 0) { $Run.CacheTokens = [int]$cRes.CacheTokens }
                     $stepDoneHttp = $true
                 } catch {
                     if ($Run.CancelRequested) {
@@ -4097,6 +4143,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                             $doneReason = [string]$ck["done_reason"]
                             if ($null -ne $ck["eval_count"]) { $evalCount = [int]$ck["eval_count"] }
                             if ($null -ne $ck["eval_duration"]) { $evalDur = [int64]$ck["eval_duration"] }
+                            if ($null -ne $ck["prompt_eval_count"] -and [int]$ck["prompt_eval_count"] -gt 0) { $Run.PromptEvalCount = [int]$ck["prompt_eval_count"] }
                         }
                         if ($tDelta -or $cDelta -or $isDone) {
                             $nowE = [DateTime]::UtcNow
@@ -4719,6 +4766,8 @@ function global:Start-ServerAgentRun {
         FinalThinking = ""
         FinalContent = ""
         LastSpeed = ""
+        PromptEvalCount = 0
+        CacheTokens = 0
         Error = ""
         CreatedUtc = [DateTime]::UtcNow
         UpdatedUtc = [DateTime]::UtcNow
@@ -4822,7 +4871,8 @@ function global:Get-ServerAgentRunSnapshot {
             pendingConfirm = $run.PendingConfirm; planSteps = @($run.PlanSteps)
             nextSeq = $run.Events.Count; events = $evs; liveStep = [int]$run.LiveStep
             liveTool = $run.LiveToolOutput; turnContract = $run.TurnContract
-            thinking = $run.FinalThinking; content = $run.FinalContent; speed = $run.LastSpeed; error = $run.Error
+            thinking = $run.FinalThinking; content = $run.FinalContent; speed = $run.LastSpeed
+            promptEvalCount = [int]$run.PromptEvalCount; cacheTokens = [int]$run.CacheTokens; error = $run.Error
         }
     } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
 }

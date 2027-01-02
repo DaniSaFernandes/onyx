@@ -2550,7 +2550,8 @@
     .ctx-pill-btn:hover { border-color:var(--text-muted); color:var(--text-primary); }
     .ctx-pill-btn.warn { border-color:rgba(245,158,11,0.5); color:#fcd34d; }
     .ctx-pill-btn.crit { border-color:rgba(239,68,68,0.55); color:#fca5a5; }
-    .ctx-seg-bar { height:12px; border-radius:999px; overflow:hidden; display:flex; background:var(--bg-main); border:1px solid var(--border); margin:10px 0 12px; }
+    .ctx-seg-bar { position:relative; height:14px; border-radius:999px; overflow:hidden; display:flex; background:var(--bg-main); border:1px solid var(--border); margin:10px 0 12px; }
+    .ctx-limit-marker { position:absolute; top:0; bottom:0; width:2px; background:#ef4444; box-shadow:0 0 6px rgba(239,68,68,0.8); z-index:2; pointer-events:none; }
     .ctx-seg { height:100%; transition:width 0.2s ease; }
     .ctx-seg.seg-sys { background:#a78bfa; }
     .ctx-seg.seg-mem { background:#38bdf8; }
@@ -2566,7 +2567,15 @@
     .ctx-bd-right { font-variant-numeric:tabular-nums; color:var(--text-primary); white-space:nowrap; font-size:11.5px; }
     .ctx-top-item { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11.5px; padding:5px 8px; border-radius:7px; background:var(--bg-main); border:1px solid var(--border); color:var(--text-secondary); }
     .ctx-top-label { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .ctx-top-actions { display:inline-flex; gap:4px; align-items:center; flex-shrink:0; }
+    .ctx-tab-bar { display:flex; gap:6px; margin-bottom:10px; border-bottom:1px solid var(--border); padding-bottom:8px; }
+    .ctx-tab-btn { background:transparent; border:1px solid transparent; color:var(--text-secondary); font-size:12px; padding:4px 10px; border-radius:7px; cursor:pointer; }
+    .ctx-tab-btn.active { background:var(--bg-elevated); border-color:var(--border); color:var(--text-primary); font-weight:500; }
+    .ctx-prompt-pre { max-height:310px; overflow:auto; padding:10px; border-radius:8px; background:var(--bg-main); border:1px solid var(--border); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; white-space:pre-wrap; word-break:break-word; color:var(--text-secondary); margin:0; }
+    .msg-highlight-flash { outline:2px solid #60a5fa; outline-offset:4px; border-radius:10px; transition:outline-color 0.6s ease; }
     .llama-cmd-warn { margin-top:6px; padding:6px 9px; border-radius:7px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.38); color:#fcd34d; font-size:11px; line-height:1.4; }
+    .llama-logs-box { max-height:190px; overflow:auto; margin:6px 0 0; padding:8px 10px; border-radius:8px; background:#09090b; border:1px solid var(--border); color:#a1a1aa; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:10.5px; line-height:1.4; white-space:pre-wrap; word-break:break-word; }
+    .cache-pill-tag { display:inline-flex; align-items:center; gap:3px; padding:1px 6px; margin-left:6px; border-radius:999px; font-size:10px; background:rgba(52,211,153,0.12); border:1px solid rgba(52,211,153,0.35); color:#6ee7b7; font-variant-numeric:tabular-nums; }
   </style>
 </head>
 <body>
@@ -3330,6 +3339,7 @@
               <input type="number" step="1" min="1" max="200" class="field-input" id="rt-topk" placeholder="top_k (e.g. 40)" />
               <input type="number" step="0.05" min="0.8" max="2.0" class="field-input" id="rt-repeat" placeholder="repeat_penalty (1.1)" />
               <input type="number" step="0.01" min="0" max="0.5" class="field-input" id="rt-minp" placeholder="min_p (0.05)" />
+              <input type="number" step="0.1" min="0" max="2.0" class="field-input" id="rt-dry" placeholder="dry_multiplier (0.8)" title="llama-server DRY repetition penalty (0 = off)" />
               <input type="number" step="1" min="0" class="field-input" id="rt-seed" placeholder="seed (random if empty)" />
             </div>
           </details>
@@ -3441,7 +3451,7 @@
             </div>
             <div class="field-row" style="gap:8px; flex-wrap:wrap; font-size:11.5px;">
               <label>ctx <select class="browser-select" id="llama-ctx-select" style="padding:2px 6px;" onchange="scheduleLlamaCommandPreview()"><option value="4096">4K</option><option value="8192" selected>8K</option><option value="16384">16K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select></label>
-              <label>ngl <input type="number" class="field-input" id="llama-ngl-input" value="-1" min="-1" max="200" style="width:58px; padding:2px 6px;" title="-1 = all GPU layers" oninput="scheduleLlamaCommandPreview()" /></label>
+              <label>ngl <input type="number" class="field-input" id="llama-ngl-input" value="-1" min="-1" max="999" style="width:58px; padding:2px 6px;" title="-1 = all GPU layers" oninput="scheduleLlamaCommandPreview()" /></label>
               <label>t <input type="number" class="field-input" id="llama-threads-input" value="0" min="0" max="256" style="width:54px; padding:2px 6px;" title="0 = auto CPU threads" oninput="scheduleLlamaCommandPreview()" /></label>
               <label>KV <select class="browser-select" id="llama-kv-select" style="padding:2px 6px;" onchange="scheduleLlamaCommandPreview()"><option value="q8_0" selected>q8_0</option><option value="f16">f16</option><option value="q4_0">q4_0</option></select></label>
               <label style="display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="llama-fa-chk" checked onchange="scheduleLlamaCommandPreview()" /> FA</label>
@@ -3462,6 +3472,16 @@
               </label>
               <pre class="llama-cmd-box" id="llama-cmd-preview"></pre>
               <div class="llama-cmd-warn" id="llama-cmd-warnings" style="display:none;"></div>
+            </div>
+            <div style="margin-top:4px;">
+              <div class="field-row" style="justify-content:space-between; align-items:center;">
+                <button type="button" class="btn-secondary" id="llama-logs-toggle-btn" style="padding:3px 9px; font-size:11px;" onclick="toggleLlamaLogs()" data-i18n="llama.viewLogsBtn">View Server Logs</button>
+                <div id="llama-logs-actions" style="display:none; gap:5px;">
+                  <button type="button" class="btn-secondary" style="padding:2px 8px; font-size:10.5px;" onclick="loadLlamaLogs()" data-i18n="system.refresh">Refresh</button>
+                  <button type="button" class="btn-secondary" style="padding:2px 8px; font-size:10.5px;" onclick="copyTextWithFeedback(document.getElementById('llama-logs-box')?.textContent||'', this)" data-i18n="chat.copy">Copy</button>
+                </div>
+              </div>
+              <pre class="llama-logs-box" id="llama-logs-box" style="display:none;"></pre>
             </div>
           </div>
         </div>
@@ -3726,22 +3746,38 @@
   </div>
 
   <div class="modal-overlay" id="context-inspector-modal" role="dialog" aria-modal="true" style="z-index:335;" onclick="if(event.target===this) closeContextInspectorModal();">
-    <div class="modal-card" style="max-width:540px; width:94%;">
+    <div class="modal-card" style="max-width:580px; width:94%;">
       <div class="modal-header">
         <span data-i18n="ctxInsp.title">Context Window Breakdown</span>
         <button type="button" class="icon-btn" onclick="closeContextInspectorModal()">✕</button>
       </div>
       <div style="padding:12px 16px;">
-        <div id="ctx-insp-summary" style="font-size:12.5px; color:var(--text-primary); font-variant-numeric:tabular-nums;"></div>
-        <div id="ctx-insp-server" class="hint-text" style="font-size:11px; margin-top:2px; display:none;"></div>
-        <div class="ctx-seg-bar" id="ctx-insp-bar"></div>
-        <div class="ctx-bd-list" id="ctx-insp-rows"></div>
-        <div style="margin-top:12px;">
-          <div class="hint-text" style="font-size:11px; font-weight:600; margin-bottom:5px;" data-i18n="ctxInsp.heavyTitle">Largest items in context</div>
-          <div id="ctx-insp-heavy" style="display:flex; flex-direction:column; gap:5px;"></div>
+        <div class="ctx-tab-bar">
+          <button type="button" class="ctx-tab-btn active" id="ctx-tab-breakdown" onclick="switchContextInspectorTab('breakdown')" data-i18n="ctxInsp.tabBreakdown">Breakdown</button>
+          <button type="button" class="ctx-tab-btn" id="ctx-tab-preview" onclick="switchContextInspectorTab('preview')" data-i18n="ctxInsp.tabPreview">Prompt Preview</button>
+          <span id="ctx-insp-mode-badge" class="rt-badge" style="margin-left:auto; align-self:center; font-size:10px;">~est</span>
+        </div>
+        <div id="ctx-pane-breakdown">
+          <div id="ctx-insp-summary" style="font-size:12.5px; color:var(--text-primary); font-variant-numeric:tabular-nums;"></div>
+          <div id="ctx-insp-server" class="hint-text" style="font-size:11px; margin-top:2px; display:none;"></div>
+          <div id="ctx-insp-slots" class="hint-text" style="font-size:11px; margin-top:2px; color:#6ee7b7; display:none;"></div>
+          <div class="ctx-seg-bar" id="ctx-insp-bar"></div>
+          <div class="ctx-bd-list" id="ctx-insp-rows"></div>
+          <div style="margin-top:12px;">
+            <div class="hint-text" style="font-size:11px; font-weight:600; margin-bottom:5px;" data-i18n="ctxInsp.heavyTitle">Largest items in context</div>
+            <div id="ctx-insp-heavy" style="display:flex; flex-direction:column; gap:5px;"></div>
+          </div>
+        </div>
+        <div id="ctx-pane-preview" style="display:none;">
+          <div class="field-row" style="justify-content:space-between; margin-bottom:6px;">
+            <span class="hint-text" style="font-size:11px;" data-i18n="ctxInsp.previewHint">Exact prompt blocks prepared for the next turn.</span>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="copyTextWithFeedback(document.getElementById('ctx-insp-preview-pre')?.textContent||'', this)" data-i18n="chat.copy">Copy</button>
+          </div>
+          <pre class="ctx-prompt-pre" id="ctx-insp-preview-pre"></pre>
         </div>
         <div class="field-row" style="justify-content:space-between; margin-top:14px; flex-wrap:wrap; gap:6px;">
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" id="ctx-insp-compact-btn" style="padding:5px 10px; font-size:11.5px;" onclick="compactCurrentChatFromInspector()" data-i18n="ctxInsp.compactBtn">Compact Chat</button>
             <button type="button" class="btn-secondary" id="ctx-insp-raise-btn" style="padding:5px 10px; font-size:11.5px;" onclick="closeContextInspectorModal(); openContextSettingsFromBanner();" data-i18n="ctxWarn.increaseBtn">Increase ctx</button>
             <button type="button" class="btn-secondary" id="ctx-insp-mem-btn" style="padding:5px 10px; font-size:11.5px;" onclick="closeContextInspectorModal(); openSettingsModal('general'); setTimeout(()=>document.getElementById('memory-settings-section')?.scrollIntoView({behavior:'smooth'}),80);" data-i18n="ctxInsp.manageMemBtn">Manage Memory</button>
             <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="closeContextInspectorModal(); createNewChat(false);" data-i18n="ctxWarn.newChatBtn">New chat</button>
@@ -4354,7 +4390,7 @@
       const ci = document.getElementById("chat-inner"); if (ci) ci.innerHTML = "";
       const cl = document.getElementById("chats-list"); if (cl) cl.innerHTML = "";
       currentRole = "admin";
-      closeCommandPalette(); closeConfirmModal(); closeModelPickerPopover(); closeLightbox(); closeSettingsModal(); closeShutdownModal(); toggleMobileSidebar(false);
+      closeCommandPalette(); closeConfirmModal(); closeModelPickerPopover(); closeLightbox(); closeSettingsModal(); closeShutdownModal(); closeContextInspectorModal(); document.getElementById("arena-leaderboard-modal")?.classList.remove("open"); toggleMobileSidebar(false);
       showAuthLock(t("auth.signedOut"));
     }
 
@@ -4678,6 +4714,7 @@
         renderModelsManager();
         updateCtxUI();
         updateModelTriggerUI();
+        updateContextEstimate(getCurrentChat());
         showToast(numVal > 0 ? t("models.ctxSavedToast", { model: MODEL_CATALOG[modelId]?.shortName || modelId, ctx: formatCtxK(numVal) }) : t("models.ctxResetToast", { model: MODEL_CATALOG[modelId]?.shortName || modelId }), "success", 2200);
       } catch (e) {
         showToast(e.message || t("chat.saveFailed"), "error");
@@ -5724,6 +5761,7 @@
           toolSettingsState.toolProfile = d.toolProfile;
           toolSettingsState.enabledToolGroups = d.enabledToolGroups || toolSettingsState.enabledToolGroups;
           renderToolSettingsUI();
+          updateContextEstimate(getCurrentChat());
         } else showToast(d.error || t("chat.saveFailed"), "error");
       } catch (e) { showToast(t("chat.errorLabel"), "error"); }
     }
@@ -5971,7 +6009,10 @@
       return { autoCtx, hardMax, steps, label };
     }
     function getEffectiveNumCtx(modelId = currentModel) {
+      const meta = modelId ? MODEL_CATALOG[modelId] : null;
       const { autoCtx, hardMax } = getCtxLimits(modelId);
+      // llama-server, external-llama and Cloud models use their fixed server/API context window, never Ollama's slider override
+      if (meta && (meta.isLocalLlama || meta.isExternalLlama || meta.isCloud)) return autoCtx;
       if (currentRole === "guest" || savedCtxAuto) return autoCtx;
       return Math.max(2048, Math.min(hardMax, Number.isFinite(savedNumCtx) && savedNumCtx > 0 ? savedNumCtx : autoCtx));
     }
@@ -6084,6 +6125,7 @@
     }
     function scheduleSaveSettings() {
       saveSettings();
+      scheduleContextEstimate();
       const hint = document.getElementById("sys-prompt-saved-hint");
       if (sysPromptSaveTimer) clearTimeout(sysPromptSaveTimer);
       sysPromptSaveTimer = setTimeout(() => { if (!hint) return; hint.style.opacity = "1"; setTimeout(() => { hint.style.opacity = "0"; }, 1200); }, 300);
@@ -6401,10 +6443,11 @@
     }
 
     function openContextSettingsFromBanner() {
-      openSettingsModal("system");
       const meta = MODEL_CATALOG[currentModel];
+      const isLlama = !!(meta && (meta.isLocalLlama || meta.isExternalLlama));
+      openSettingsModal(isLlama ? "system" : "general");
       setTimeout(() => {
-        const target = (meta && meta.isLocalLlama) ? document.getElementById("llama-ctx-select") : document.getElementById("ctx-slider");
+        const target = isLlama ? document.getElementById("llama-ctx-select") : document.getElementById("ctx-slider");
         if (target) { target.scrollIntoView({ behavior: "smooth", block: "center" }); target.focus(); }
       }, 150);
     }
@@ -6447,36 +6490,51 @@
     }
 
     let cachedMemoryTokens = 0;
-    let lastServerPromptEval = null;
+    let cachedMemoryText = "";
+    let ctxInspReqSeq = 0;
 
     function computeContextBreakdown(chat) {
-      const maxCtx = Math.max(1, getEffectiveNumCtx(currentModel));
+      const maxCtx = Math.max(1, Number(getEffectiveNumCtx(currentModel)) || 12288);
       const meta = currentModel ? MODEL_CATALOG[currentModel] : null;
       const backendLabel = meta ? (meta.isLocalLlama ? "Native llama-server" : (meta.isExternalLlama ? "External llama-server" : (meta.isCloud ? "Cloud API" : "Ollama"))) : (primaryBackend || "Local");
       const sysEl = document.getElementById("system-prompt-input");
-      const sysChars = (sysEl && sysEl.value) ? sysEl.value.length : 0;
-      const sysTokens = Math.ceil(sysChars / 3.4);
+      const sysUserText = (sysEl && sysEl.value) ? sysEl.value : "";
+      const agentBuiltinTok = agentEnabled ? 1200 : 0;
+      const sysTokens = Math.ceil(sysUserText.length / 3.4) + agentBuiltinTok;
       const memTokens = (currentRole === "guest") ? 0 : Math.max(0, Number(cachedMemoryTokens) || 0);
 
-      let userChars = 0, asstChars = 0, toolResChars = 0, imgTokens = 0;
+      let userChars = 0, asstChars = 0, toolResChars = 0, embeddedRagChars = 0, imgTokens = 0;
+      const userParts = [], asstParts = [], toolParts = [], ragParts = [];
       const heavy = [];
       if (chat && Array.isArray(chat.messages)) {
         const msgCount = chat.messages.length;
         chat.messages.forEach((m, idx) => {
           let c = String(m.content || "");
           if (m.role === "assistant") c = c.replace(/^\s*<think>[\s\S]*?(?:<\/think>|$)/i, "");
+          let mRagChars = 0;
+          const ragMatch = c.match(/^(\[(?:WORKSPACE SOURCES[^\r\n]*|WEB\s+[^\]]*)\][\s\S]*?)(?:\r?\n\r?\n---\r?\n|$)/);
+          if (ragMatch) {
+            mRagChars = ragMatch[1].length;
+            embeddedRagChars += mRagChars;
+            ragParts.push(ragMatch[1]);
+            c = c.slice(mRagChars);
+          }
           let mChars = c.length;
           let tcChars = 0;
           if (m.toolCalls && m.toolCalls.length) { try { tcChars = JSON.stringify(m.toolCalls).length; } catch {} }
           let mImgTok = (m.images && m.images.length && idx >= msgCount - 4) ? (m.images.length * 250) : 0;
           imgTokens += mImgTok;
-          if (m.role === "user") userChars += mChars;
-          else if (m.role === "tool" || m.hiddenToolResult) toolResChars += mChars;
-          else { asstChars += mChars; toolResChars += tcChars; }
-          const mTok = Math.ceil((mChars + tcChars) / 3.4) + mImgTok;
-          if (mTok >= 80) {
+          if (m.role === "user") { userChars += mChars; if (c) userParts.push(c); }
+          else if (m.role === "tool" || m.hiddenToolResult) { toolResChars += mChars; if (c) toolParts.push(c); }
+          else { asstChars += mChars; toolResChars += tcChars; if (c) asstParts.push(c); }
+          const mTok = Math.ceil((mChars + mRagChars + tcChars) / 3.4) + mImgTok;
+          if (mTok >= 80 && !m.hiddenToolResult) {
             const snippet = (m.displayText || c || "").replace(/\s+/g, " ").trim().slice(0, 64);
-            heavy.push({ label: `${m.role === "user" ? "User" : (m.role === "tool" ? "Tool" : "Assistant")}: ${snippet || "(attachment)"}`, tokens: mTok });
+            heavy.push({
+              kind: "msg", msgIdx: idx, fileIdx: -1,
+              label: `${m.role === "user" ? "User" : (m.role === "tool" ? "Tool" : "Assistant")}: ${snippet || "(attachment)"}`,
+              tokens: mTok
+            });
           }
         });
       }
@@ -6486,29 +6544,45 @@
       const histTokens = userTokens + asstTokens + toolResTokens + imgTokens;
 
       let draftChars = 0, draftImgTokens = 0;
+      const draftParts = [];
       const inpEl = document.getElementById("prompt-input");
-      if (inpEl && inpEl.value) draftChars += inpEl.value.length;
+      if (inpEl && inpEl.value) { draftChars += inpEl.value.length; draftParts.push(inpEl.value); }
       if (Array.isArray(attachedFiles)) {
-        attachedFiles.forEach(f => {
+        attachedFiles.forEach((f, fIdx) => {
           const fc = (f && f.content) ? f.content.length : 0;
           draftChars += fc;
+          if (f && f.content) draftParts.push(`[File: ${f.name || "attachment"}]\n${f.content}`);
           const ft = Math.ceil(fc / 3.4);
-          if (ft >= 40) heavy.push({ label: `File: ${f.name || "attachment"}`, tokens: ft });
+          if (ft >= 40) heavy.push({ kind: "file", msgIdx: -1, fileIdx: fIdx, label: `File: ${f.name || "attachment"}`, tokens: ft });
         });
       }
       if (Array.isArray(attachedImages)) draftImgTokens += attachedImages.length * 250;
       const draftTokens = Math.ceil(draftChars / 3.4) + draftImgTokens;
 
-      const ragTokens = (chat && chat.workspaceId && !agentEnabled) ? 1200 : ((webSearchEnabled && !agentEnabled) ? 850 : 0);
+      const embeddedRagTok = Math.ceil(embeddedRagChars / 3.4);
+      const projectedRagTok = (embeddedRagTok === 0) ? ((chat && chat.workspaceId && !agentEnabled) ? 1200 : ((webSearchEnabled && !agentEnabled) ? 850 : 0)) : 0;
+      const ragTokens = embeddedRagTok + projectedRagTok;
       const toolTokens = estimateToolSchemaTokens();
       const totalTokens = sysTokens + memTokens + toolTokens + ragTokens + histTokens + draftTokens;
       const freeTokens = Math.max(0, maxCtx - totalTokens);
       const pct = Math.round((totalTokens / maxCtx) * 100);
       heavy.sort((a, b) => b.tokens - a.tokens);
       return {
-        maxCtx, backendLabel, sysTokens, memTokens, toolTokens, ragTokens,
+        maxCtx, backendLabel, sysTokens, sysUserText, agentBuiltinTok, memTokens, toolTokens, ragTokens,
         userTokens, asstTokens, toolResTokens, imgTokens, histTokens, draftTokens,
-        totalTokens, freeTokens, pct, heavyItems: heavy.slice(0, 3)
+        totalTokens, freeTokens, pct, heavyItems: heavy.slice(0, 4),
+        lastPromptEval: (chat && Number(chat.lastPromptEval) > 0) ? Number(chat.lastPromptEval) : 0,
+        lastCacheTokens: (chat && Number(chat.lastCacheTokens) > 0) ? Number(chat.lastCacheTokens) : 0,
+        rawSegments: {
+          system: sysUserText,
+          memory: (currentRole === "guest") ? "" : cachedMemoryText,
+          tools: "",
+          rag: ragParts.join("\n\n"),
+          user: userParts.join("\n\n"),
+          assistant: asstParts.join("\n\n"),
+          toolResults: toolParts.join("\n\n"),
+          draft: draftParts.join("\n\n")
+        }
       };
     }
 
@@ -6526,20 +6600,20 @@
         el.classList.toggle("ctx-crit", ratio >= 0.9);
         el.classList.toggle("ctx-warn", ratio >= 0.7 && ratio < 0.9);
       }
-      // Update topbar circular context gauge
       const tpBtn = document.getElementById("topbar-ctx-btn");
       const tpRing = document.getElementById("topbar-ctx-ring");
       const tpLbl = document.getElementById("topbar-ctx-label");
-      if (tpLbl) tpLbl.textContent = `${Math.min(999, pct)}%`;
+      if (tpLbl) tpLbl.textContent = `${Math.min(999, Number.isFinite(pct) ? pct : 0)}%`;
       if (tpBtn) {
         tpBtn.classList.toggle("crit", ratio >= 0.9);
         tpBtn.classList.toggle("warn", ratio >= 0.7 && ratio < 0.9);
       }
       if (tpRing) {
         const circ = 43.98;
-        const clamped = Math.max(0, Math.min(1, ratio));
+        const safeRatio = Number.isFinite(ratio) ? ratio : 0;
+        const clamped = Math.max(0, Math.min(1, safeRatio));
         tpRing.setAttribute("stroke-dashoffset", String((circ * (1 - clamped)).toFixed(2)));
-        tpRing.setAttribute("stroke", ratio >= 0.9 ? "#ef4444" : (ratio >= 0.7 ? "#f59e0b" : "#60a5fa"));
+        tpRing.setAttribute("stroke", safeRatio >= 0.9 ? "#ef4444" : (safeRatio >= 0.7 ? "#f59e0b" : "#60a5fa"));
       }
       if (banner && bText && bMeta) {
         if (!currentModel || pct < 70) {
@@ -6563,61 +6637,245 @@
       }
     }
 
-    function openContextInspectorModal() {
-      const mod = document.getElementById("context-inspector-modal");
-      if (!mod) return;
-      const chat = getCurrentChat();
+    function switchContextInspectorTab(tab) {
+      const isPrev = tab === "preview";
+      document.getElementById("ctx-tab-breakdown")?.classList.toggle("active", !isPrev);
+      document.getElementById("ctx-tab-preview")?.classList.toggle("active", isPrev);
+      const pb = document.getElementById("ctx-pane-breakdown");
+      const pp = document.getElementById("ctx-pane-preview");
+      if (pb) pb.style.display = isPrev ? "none" : "block";
+      if (pp) pp.style.display = isPrev ? "block" : "none";
+      if (isPrev) renderContextPromptPreview(getCurrentChat());
+    }
+
+    function renderContextPromptPreview(chat) {
+      const pre = document.getElementById("ctx-insp-preview-pre");
+      if (!pre) return;
       const bd = computeContextBreakdown(chat);
+      const blocks = [];
+      if (bd.sysUserText) blocks.push(`=== SYSTEM PROMPT ===\n${bd.sysUserText}`);
+      if (agentEnabled) blocks.push(`=== BUILT-IN AGENT PROMPT ===\n(~${bd.agentBuiltinTok} tokens active)`);
+      if (bd.rawSegments.memory) blocks.push(`=== PERSISTENT MEMORY ===\n${bd.rawSegments.memory}`);
+      if (chat && Array.isArray(chat.messages)) {
+        chat.messages.forEach((m, i) => {
+          if (m.hiddenToolResult) return;
+          const body = (m.role === "assistant" ? String(m.content || "").replace(/^\s*<think>[\s\S]*?(?:<\/think>|$)/i, "") : String(m.content || "")).trim();
+          const cut = body.length > 900 ? body.slice(0, 900) + "\n...[truncated in preview]..." : body;
+          blocks.push(`=== #${i + 1} ${m.role.toUpperCase()} ===\n${cut || "(attachment)"}`);
+        });
+      }
+      if (bd.rawSegments.draft) blocks.push(`=== CURRENT DRAFT & FILES ===\n${bd.rawSegments.draft.slice(0, 1200)}`);
+      pre.textContent = blocks.join("\n\n") || "(empty context)";
+    }
+
+    function renderContextInspectorContent(bd, exactLabel = false) {
       const sumEl = document.getElementById("ctx-insp-summary");
       const srvEl = document.getElementById("ctx-insp-server");
       const barEl = document.getElementById("ctx-insp-bar");
       const rowsEl = document.getElementById("ctx-insp-rows");
       const heavyEl = document.getElementById("ctx-insp-heavy");
-      const raiseBtn = document.getElementById("ctx-insp-raise-btn");
-      const memBtn = document.getElementById("ctx-insp-mem-btn");
-      if (raiseBtn) raiseBtn.style.display = currentRole === "admin" ? "inline-flex" : "none";
-      if (memBtn) memBtn.style.display = currentRole === "guest" ? "none" : "inline-flex";
-
+      const badgeEl = document.getElementById("ctx-insp-mode-badge");
+      const pfx = exactLabel ? "" : "~";
+      if (badgeEl) {
+        badgeEl.className = exactLabel ? "rt-badge live" : "rt-badge";
+        badgeEl.textContent = exactLabel ? t("ctxInsp.exactBadge") : "~est";
+      }
       const mLabel = currentModel ? ((MODEL_CATALOG[currentModel]?.shortName) || currentModel) : "No model";
-      if (sumEl) sumEl.textContent = `${mLabel} (${bd.backendLabel}) · ~${bd.totalTokens.toLocaleString()} / ${bd.maxCtx.toLocaleString()} tokens (${bd.pct}%)`;
+      if (sumEl) sumEl.textContent = `${mLabel} (${bd.backendLabel}) · ${pfx}${bd.totalTokens.toLocaleString()} / ${bd.maxCtx.toLocaleString()} tokens (${bd.pct}%)`;
       if (srvEl) {
-        if (lastServerPromptEval && lastServerPromptEval > 0) {
+        if (bd.lastPromptEval > 0) {
           srvEl.style.display = "block";
-          srvEl.textContent = t("ctxInsp.serverEval", { n: lastServerPromptEval.toLocaleString() });
+          let txt = t("ctxInsp.serverEval", { n: bd.lastPromptEval.toLocaleString() });
+          if (bd.lastCacheTokens > 0) txt += ` · ⚡ ${bd.lastCacheTokens.toLocaleString()} cached`;
+          srvEl.textContent = txt;
         } else {
           srvEl.style.display = "none";
         }
       }
       const segs = [
-        { cls: "seg-sys", color: "#a78bfa", label: t("ctxInsp.sysPrompt"), val: bd.sysTokens, sub: "" },
+        { cls: "seg-sys", color: "#a78bfa", label: t("ctxInsp.sysPrompt"), val: bd.sysTokens, sub: bd.agentBuiltinTok ? `(+agent ${bd.agentBuiltinTok})` : "" },
         { cls: "seg-mem", color: "#38bdf8", label: t("ctxInsp.memory"), val: bd.memTokens, sub: "" },
         { cls: "seg-tools", color: "#f59e0b", label: t("ctxInsp.tools"), val: bd.toolTokens, sub: "" },
         { cls: "seg-rag", color: "#34d399", label: t("ctxInsp.ragWeb"), val: bd.ragTokens, sub: "" },
         { cls: "seg-hist", color: "#60a5fa", label: t("ctxInsp.history"), val: bd.histTokens, sub: bd.histTokens > 0 ? `(U:${bd.userTokens} A:${bd.asstTokens}${bd.toolResTokens ? " T:" + bd.toolResTokens : ""}${bd.imgTokens ? " Img:" + bd.imgTokens : ""})` : "" },
         { cls: "seg-draft", color: "#fb7185", label: t("ctxInsp.draft"), val: bd.draftTokens, sub: "" }
       ];
+      const denom = Math.max(bd.maxCtx, bd.totalTokens, 1);
       if (barEl) {
-        barEl.innerHTML = segs.filter(s => s.val > 0).map(s => {
-          const w = Math.max(0.6, Math.min(100, (s.val / bd.maxCtx) * 100));
-          return `<div class="ctx-seg ${s.cls}" style="width:${w.toFixed(2)}%;" title="${escapeHtml(s.label)}: ~${s.val.toLocaleString()}"></div>`;
+        const segHtml = segs.filter(s => s.val > 0).map(s => {
+          const w = Math.max(0.5, (s.val / denom) * 100);
+          return `<div class="ctx-seg ${s.cls}" style="width:${w.toFixed(2)}%;" title="${escapeHtml(s.label)}: ${pfx}${s.val.toLocaleString()}"></div>`;
         }).join("");
+        const limitMarker = (bd.totalTokens > bd.maxCtx)
+          ? `<div class="ctx-limit-marker" style="left:${((bd.maxCtx / denom) * 100).toFixed(2)}%;" title="100% limit (${bd.maxCtx.toLocaleString()})"></div>`
+          : "";
+        barEl.innerHTML = segHtml + limitMarker;
       }
       if (rowsEl) {
         const freePct = Math.max(0, Math.round((bd.freeTokens / bd.maxCtx) * 100));
         rowsEl.innerHTML = segs.map(s => {
           const sp = Math.round((s.val / bd.maxCtx) * 100);
-          return `<div class="ctx-bd-row"><div class="ctx-bd-left"><span class="ctx-dot" style="background:${s.color};"></span><span>${escapeHtml(s.label)}</span>${s.sub ? `<span class="ctx-bd-sub">${escapeHtml(s.sub)}</span>` : ""}</div><span class="ctx-bd-right">~${s.val.toLocaleString()} (${sp}%)</span></div>`;
+          return `<div class="ctx-bd-row"><div class="ctx-bd-left"><span class="ctx-dot" style="background:${s.color};"></span><span>${escapeHtml(s.label)}</span>${s.sub ? `<span class="ctx-bd-sub">${escapeHtml(s.sub)}</span>` : ""}</div><span class="ctx-bd-right">${pfx}${s.val.toLocaleString()} (${sp}%)</span></div>`;
         }).join("") + `<div class="ctx-bd-row"><div class="ctx-bd-left"><span class="ctx-dot" style="background:rgba(255,255,255,0.18);"></span><span>${escapeHtml(t("ctxInsp.free"))}</span></div><span class="ctx-bd-right">${bd.freeTokens.toLocaleString()} (${freePct}%)</span></div>`;
       }
       if (heavyEl) {
         heavyEl.innerHTML = bd.heavyItems.length === 0
           ? `<div class="hint-text" style="font-size:11px;">${escapeHtml(t("ctxInsp.noHeavy"))}</div>`
-          : bd.heavyItems.map(it => `<div class="ctx-top-item"><span class="ctx-top-label">${escapeHtml(it.label)}</span><span style="font-variant-numeric:tabular-nums; color:var(--text-primary);">~${it.tokens.toLocaleString()}</span></div>`).join("");
+          : bd.heavyItems.map(it => {
+            const actBtn = it.kind === "msg"
+              ? `<button type="button" class="btn-secondary" style="padding:1px 6px; font-size:10px;" onclick="jumpToChatMessage(${it.msgIdx})">${escapeHtml(t("ctxInsp.jumpBtn"))}</button><button type="button" class="btn-secondary" style="padding:1px 6px; font-size:10px; color:#fca5a5;" onclick="deleteMessageAtIndex(${it.msgIdx}, true)">✕</button>`
+              : `<button type="button" class="btn-secondary" style="padding:1px 6px; font-size:10px; color:#fca5a5;" onclick="detachAttachedFileFromInspector(${it.fileIdx})">✕</button>`;
+            return `<div class="ctx-top-item"><span class="ctx-top-label" title="${escapeHtml(it.label)}">${escapeHtml(it.label)}</span><span class="ctx-top-actions"><span style="font-variant-numeric:tabular-nums; color:var(--text-primary); margin-right:4px;">${pfx}${it.tokens.toLocaleString()}</span>${actBtn}</span></div>`;
+          }).join("");
       }
+    }
+
+    function jumpToChatMessage(idx) {
+      closeContextInspectorModal();
+      setTimeout(() => {
+        const el = document.querySelector(`.message[data-msg-idx="${idx}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.classList.add("msg-highlight-flash");
+          setTimeout(() => el.classList.remove("msg-highlight-flash"), 1600);
+        }
+      }, 60);
+    }
+
+    function detachAttachedFileFromInspector(fileIdx) {
+      if (fileIdx >= 0 && fileIdx < attachedFiles.length) {
+        attachedFiles.splice(fileIdx, 1);
+        renderAttachmentPreviews();
+        updateContextEstimate(getCurrentChat());
+        openContextInspectorModal();
+      }
+    }
+
+    async function compactCurrentChatFromInspector() {
+      const chat = getCurrentChat();
+      if (!chat || !Array.isArray(chat.messages) || chat.messages.length <= 4) {
+        showToast(t("ctxInsp.compactTooShort"), "info", 2400);
+        return;
+      }
+      if (currentRole === "guest") { showToast(t("research.accountOnly"), "warn"); return; }
+      const btn = document.getElementById("ctx-insp-compact-btn");
+      if (btn) { btn.disabled = true; btn.textContent = t("ctxInsp.compacting"); }
+      try {
+        const r = await fetch("/api/chat/compact", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ model: currentModel, messages: chat.messages.map(m => ({ role: m.role, content: m.content || "" })), keepRecent: 4 })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || "Compact failed");
+        const kept = chat.messages.slice(-4);
+        const nowStr = new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false });
+        chat.messages = [
+          { role: "assistant", content: `**[Compacted Context Summary - ${d.compactedCount} earlier messages]**\n\n${d.summary}`, model: currentModel, time: nowStr, isCompactionSummary: true },
+          ...kept
+        ];
+        chat.lastPromptEval = 0;
+        chat.lastCacheTokens = 0;
+        await saveChatToDisk(chat);
+        renderMessages();
+        showToast(t("ctxInsp.compactedToast", { n: d.compactedCount }), "success", 2600);
+        if (document.getElementById("context-inspector-modal")?.classList.contains("open")) {
+          openContextInspectorModal();
+        }
+      } catch (e) {
+        showToast(e.message || "Error", "error");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = t("ctxInsp.compactBtn"); }
+      }
+    }
+
+    async function openContextInspectorModal() {
+      const mod = document.getElementById("context-inspector-modal");
+      if (!mod) return;
+      switchContextInspectorTab("breakdown");
+      const chat = getCurrentChat();
+      const bd = computeContextBreakdown(chat);
+      const raiseBtn = document.getElementById("ctx-insp-raise-btn");
+      const memBtn = document.getElementById("ctx-insp-mem-btn");
+      const cmpBtn = document.getElementById("ctx-insp-compact-btn");
+      const slotsEl = document.getElementById("ctx-insp-slots");
+      if (raiseBtn) raiseBtn.style.display = currentRole === "admin" ? "inline-flex" : "none";
+      if (memBtn) memBtn.style.display = currentRole === "guest" ? "none" : "inline-flex";
+      if (cmpBtn) cmpBtn.style.display = (currentRole !== "guest" && chat && Array.isArray(chat.messages) && chat.messages.length > 4) ? "inline-flex" : "none";
+      if (slotsEl) { slotsEl.style.display = "none"; slotsEl.textContent = ""; }
+      renderContextInspectorContent(bd, false);
       mod.classList.add("open");
+
+      const meta = currentModel ? MODEL_CATALOG[currentModel] : null;
+      if (meta && (meta.isLocalLlama || meta.isExternalLlama)) {
+        const mySeq = ++ctxInspReqSeq;
+        try {
+          const r = await fetch("/api/context/inspect", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ model: currentModel, segments: bd.rawSegments })
+          });
+          if (!r.ok) return;
+          const d = await r.json();
+          if (mySeq !== ctxInspReqSeq || !mod.classList.contains("open")) return;
+          if (d && d.ok && d.exact && d.counts) {
+            const c = d.counts;
+            if (c.system >= 0) bd.sysTokens = c.system + bd.agentBuiltinTok;
+            if (c.memory >= 0) bd.memTokens = c.memory;
+            if (c.rag >= 0) bd.ragTokens = c.rag;
+            if (c.user >= 0) bd.userTokens = c.user;
+            if (c.assistant >= 0) bd.asstTokens = c.assistant;
+            if (c.toolResults >= 0) bd.toolResTokens = c.toolResults;
+            bd.histTokens = bd.userTokens + bd.asstTokens + bd.toolResTokens + bd.imgTokens;
+            if (c.draft >= 0) bd.draftTokens = c.draft + (Array.isArray(attachedImages) ? attachedImages.length * 250 : 0);
+            bd.totalTokens = bd.sysTokens + bd.memTokens + bd.toolTokens + bd.ragTokens + bd.histTokens + bd.draftTokens;
+            bd.freeTokens = Math.max(0, bd.maxCtx - bd.totalTokens);
+            bd.pct = Math.round((bd.totalTokens / bd.maxCtx) * 100);
+            renderContextInspectorContent(bd, true);
+          }
+          if (slotsEl && Array.isArray(d.slots) && d.slots.length > 0) {
+            const s0 = d.slots[0];
+            slotsEl.textContent = `Slot #${s0.id}: ${(s0.cacheTokens || 0).toLocaleString()} cached / ${(s0.nCtx || bd.maxCtx).toLocaleString()} ctx${s0.isProcessing ? " (active)" : ""}`;
+            slotsEl.style.display = "block";
+          }
+        } catch {}
+      }
     }
     function closeContextInspectorModal() {
+      ctxInspReqSeq++;
       document.getElementById("context-inspector-modal")?.classList.remove("open");
+    }
+
+    function forkChatAtMessage(idx) {
+      const chat = getCurrentChat();
+      if (!chat || !Array.isArray(chat.messages) || !chat.messages[idx]) return;
+      const clonedMsgs = JSON.parse(JSON.stringify(chat.messages.slice(0, idx + 1)));
+      const newChat = {
+        id: "chat_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
+        title: `${chat.title || t("groups.chatDefault")} (Branch)`.slice(0, 120),
+        model: chat.model || currentModel,
+        workDir: chat.workDir || "",
+        lockToWorkDir: !!chat.lockToWorkDir,
+        workspaceId: chat.workspaceId || "",
+        updatedAt: new Date().toLocaleString(getLangIntl(), { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" }),
+        updatedTs: Date.now(),
+        messages: clonedMsgs
+      };
+      allChats.unshift(newChat);
+      currentChatId = newChat.id;
+      saveChatToDisk(newChat);
+      renderChatList();
+      renderMessages();
+      showToast(t("chat.forkedToast"), "success", 2200);
+    }
+
+    function deleteMessageAtIndex(idx, refreshInspector = false) {
+      const chat = getCurrentChat();
+      if (!chat || !Array.isArray(chat.messages) || idx < 0 || idx >= chat.messages.length) return;
+      chat.messages.splice(idx, 1);
+      saveChatToDisk(chat);
+      renderMessages();
+      if (refreshInspector && document.getElementById("context-inspector-modal")?.classList.contains("open")) {
+        openContextInspectorModal();
+      }
     }
 
     function handleStarterChip(kind) {
@@ -6664,6 +6922,7 @@
         if (msg.hiddenToolResult) return;
         const div = document.createElement("div");
         div.className = `message ${msg.role}`;
+        div.dataset.msgIdx = String(index);
         if (msg.role === "user") {
           let imgsHtml = "";
           if (msg.images && msg.images.length > 0) {
@@ -6677,7 +6936,7 @@
           if (msg.files && msg.files.length > 0) {
             filesHtml = `<div class="user-files-row">` + msg.files.map(f => `<span class="file-pill-tag">${escapeHtml(f.name)}</span>`).join("") + `</div>`;
           }
-          div.innerHTML = `<div class="message-bubble">${imgsHtml}${filesHtml}<div>${escapeHtml(msg.displayText || msg.content)}</div></div><div class="message-actions"><button type="button" class="msg-act-btn" onclick="editUserMessage(${index})">${escapeHtml(t("chat.edit"))}</button></div>`;
+          div.innerHTML = `<div class="message-bubble">${imgsHtml}${filesHtml}<div>${escapeHtml(msg.displayText || msg.content)}</div></div><div class="message-actions"><button type="button" class="msg-act-btn" onclick="editUserMessage(${index})">${escapeHtml(t("chat.edit"))}</button><button type="button" class="msg-act-btn" onclick="deleteMessageAtIndex(${index})" title="${escapeHtml(t("groups.delete"))}">✕</button></div>`;
         } else {
           const meta = MODEL_CATALOG[msg.model];
           const modelLabel = msg.generatedImage ? t("imgGen.label") : (meta ? meta.badge : (msg.model || "Local LLM"));
@@ -6690,13 +6949,16 @@
           const genImgUrl = msg.generatedImage ? sanitizeUrl(msg.generatedImage.url || "") : "";
           const genImgHtml = (genImgUrl && genImgUrl !== "#") ? `<div style="display:inline-flex; flex-direction:column; max-width:100%; margin:6px 0;"><img src="${escapeHtml(genImgUrl)}" alt="${escapeHtml(msg.generatedImage.prompt || "")}" style="max-width:100%; max-height:460px; border-radius:10px; border:1px solid #2a2a2a; cursor:pointer; display:block;" onclick="openLightbox(this.src)" /><div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:6px; font-size:11.5px; color:var(--text-muted);"><span>${escapeHtml(msg.generatedImage.prompt || "")}</span><a href="${escapeHtml(genImgUrl)}" download="onyx-image.png" class="btn-secondary" style="padding:2px 8px; font-size:11px; text-decoration:none; white-space:nowrap;">${escapeHtml(t("preview.download"))}</a></div></div>` : "";
           const ctxWarnPrefix = msg.contextWarningHtml ? sanitizeSavedHtml(msg.contextWarningHtml) : "";
+          const cacheBadge = (msg.cacheTokens && msg.cacheTokens > 0) ? `<span class="cache-pill-tag" title="KV prompt cache reused">⚡ ${Number(msg.cacheTokens).toLocaleString()}</span>` : "";
           div.innerHTML = `
-            <div class="message-header">${escapeHtml(modelLabel)}${originBadge}${speedInfo} · ${escapeHtml(msg.time || "")}</div>
+            <div class="message-header">${escapeHtml(modelLabel)}${originBadge}${cacheBadge}${speedInfo} · ${escapeHtml(msg.time || "")}</div>
             <div class="message-bubble">${ctxWarnPrefix}${genImgHtml}${genImgHtml ? "" : formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
             <div class="message-actions">
               <button type="button" class="msg-act-btn" onclick="copyMessageText(${index}, this)">${escapeHtml(t("chat.copy"))}</button>
               <button type="button" class="msg-act-btn" onclick="speakMessageAtIndex(${index}, this)" title="${escapeHtml(isSpeakingThis ? t("voice.stopTitle") : t("voice.speakTitle"))}">${isSpeakingThis ? "⏹" : "🔊"}</button>
+              <button type="button" class="msg-act-btn" onclick="forkChatAtMessage(${index})" title="${escapeHtml(t("chat.forkTitle"))}">⑂ ${escapeHtml(t("chat.forkBtn"))}</button>
               <button type="button" class="msg-act-btn" onclick="regenerateResponse(${index})">${escapeHtml(t("chat.regenerate"))}</button>
+              <button type="button" class="msg-act-btn" onclick="deleteMessageAtIndex(${index})" title="${escapeHtml(t("groups.delete"))}">✕</button>
             </div>`;
         }
         inner.appendChild(div);
@@ -7121,6 +7383,13 @@
         return;
       }
 
+      // Intercept /compact to summarize older conversation messages
+      if (/^\/compact\s*$/i.test(text) && currentImages.length === 0 && currentFiles.length === 0) {
+        if (!isOverride) { input.value = ""; input.style.height = "auto"; }
+        await compactCurrentChatFromInspector();
+        return;
+      }
+
       // Intercept /research <topic> for multi-step Deep Research report
       if (/^\/research\s+/i.test(text) && currentImages.length === 0 && currentFiles.length === 0) {
         if (currentRole === "guest") { showToast(t("research.accountOnly"), "warn"); return; }
@@ -7334,7 +7603,9 @@
           if (planSlot.innerHTML) accumulatedToolCardsHtml = planSlot.innerHTML + accumulatedToolCardsHtml;
           const liveChat = allChats.find(c => c && c.id === chat.id) || chat;
           if (!liveChat.messages.some(m => m.agentRunId === runId)) {
-            liveChat.messages.push({ role: "assistant", agentRunId: runId, thinking: partialThinking, content: partialReply || (runOutcome.error ? `*(${t("chat.errorLabel")}: ${runOutcome.error})*` : ""), sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            if (runOutcome.promptEvalCount > 0) liveChat.lastPromptEval = Number(runOutcome.promptEvalCount);
+            if (runOutcome.cacheTokens > 0) liveChat.lastCacheTokens = Number(runOutcome.cacheTokens);
+            liveChat.messages.push({ role: "assistant", agentRunId: runId, thinking: partialThinking, content: partialReply || (runOutcome.error ? `*(${t("chat.errorLabel")}: ${runOutcome.error})*` : ""), sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, cacheTokens: Number(runOutcome.cacheTokens || 0), time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
           }
           savedVisibleAssistant = true;
         } else {
@@ -7376,13 +7647,12 @@
 
           const reader = res.body.getReader();
           const decoder = new TextDecoder("utf-8");
-          let ndjsonBuffer = ""; let lastRenderTime = 0;
+          let ndjsonBuffer = ""; let lastRenderTime = 0; let lastStreamCacheTokens = 0;
           const processStreamLine = (line) => {
             if (!line || !line.trim()) return;
             let data; try { data = JSON.parse(line); } catch (e) { return; }
             if (data.error) throw new Error(data.error);
             if (data.context_warning) {
-              if (data.context_warning.estTokens > 0) lastServerPromptEval = Number(data.context_warning.estTokens) || lastServerPromptEval;
               contextWarningHtml = buildContextWarningCardHtml(data.context_warning);
               ctxWarnSlot.innerHTML = contextWarningHtml;
               scrollChatToBottom(false);
@@ -7399,7 +7669,9 @@
             }
             if (data.done) {
               renderLiveStream(false); stepStatusEl.innerHTML = "";
-              if (data.prompt_eval_count > 0) { lastServerPromptEval = Number(data.prompt_eval_count); }
+              const targetChat = allChats.find(c => c && c.id === chat.id) || chat;
+              if (data.prompt_eval_count > 0) targetChat.lastPromptEval = Number(data.prompt_eval_count);
+              if (data.cache_tokens > 0) { lastStreamCacheTokens = Number(data.cache_tokens); targetChat.lastCacheTokens = lastStreamCacheTokens; }
               if (data.eval_duration) { measuredSpeed = (data.eval_count / (data.eval_duration / 1e9)).toFixed(1); document.getElementById("speed-metric").textContent = measuredSpeed; }
             }
           };
@@ -7418,7 +7690,7 @@
 
           if (!savedVisibleAssistant) {
             const liveChat = allChats.find(c => c && c.id === chat.id) || chat;
-            liveChat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            liveChat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, cacheTokens: lastStreamCacheTokens, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
             savedVisibleAssistant = true;
           }
         }
@@ -7984,7 +8256,7 @@
             onDelta(ed.thinking || lastLiveThink, ed.content || lastLiveReply);
             stepStatusEl.innerHTML = "";
             if (Array.isArray(ed.planSteps) && ed.planSteps.length > 0) planSlot.innerHTML = renderPlanChecklistHtml(ed.planSteps);
-            return { detached: false, status: ed.status || pd.status || "done", error: ed.error || "" };
+            return { detached: false, status: ed.status || pd.status || "done", error: ed.error || "", promptEvalCount: Number(pd.promptEvalCount || ed.promptEvalCount || 0), cacheTokens: Number(pd.cacheTokens || ed.cacheTokens || 0) };
           }
         }
 
@@ -8097,7 +8369,7 @@
       await fetchInstalledModels();
       loadPromptLibrary();
       loadWorkspaces();
-      if (currentRole === "admin") { await fetchNetworkInfo(); loadGuestConfig(); }
+      if (currentRole === "admin") { await fetchNetworkInfo(); loadGuestConfig(); loadToolSettings(); loadMcpServers(); }
       await loadChatsFromDisk();
       if (allChats.length === 0) createNewChat(false); else selectChat(allChats[0].id);
       if (currentRole === "admin" && getCurrentChat()) resumeActiveAgentRunIfAny(getCurrentChat());
@@ -8166,6 +8438,8 @@
       if (e.key === "Escape") {
         // Close ONLY the topmost open overlay/modal (prevents Esc on Confirm from closing Settings too!)
         if (document.getElementById("lightbox-modal")?.classList.contains("open")) { closeLightbox(); return; }
+        if (document.getElementById("context-inspector-modal")?.classList.contains("open")) { closeContextInspectorModal(); return; }
+        if (document.getElementById("arena-leaderboard-modal")?.classList.contains("open")) { document.getElementById("arena-leaderboard-modal").classList.remove("open"); return; }
         if (document.getElementById("confirm-modal")?.classList.contains("open")) { closeConfirmModal(); return; }
         if (document.getElementById("feedback-modal")?.classList.contains("open")) { closeFeedbackModal(); return; }
         if (document.getElementById("shutdown-modal")?.classList.contains("open")) { closeShutdownModal(); return; }
@@ -8282,7 +8556,7 @@
         const kv = document.getElementById("rt-kv-select"); if (kv && rt.ollamaKvCacheType) kv.value = String(rt.ollamaKvCacheType);
         const fa = document.getElementById("rt-flashattn-chk"); if (fa) fa.checked = rt.ollamaFlashAttn !== false;
         const setOpt = (id, v) => { const el = document.getElementById(id); if (el) el.value = (v !== null && v !== undefined) ? String(v) : ""; };
-        setOpt("rt-topp", rt.topP); setOpt("rt-topk", rt.topK); setOpt("rt-repeat", rt.repeatPenalty); setOpt("rt-minp", rt.minP); setOpt("rt-seed", rt.seed);
+        setOpt("rt-topp", rt.topP); setOpt("rt-topk", rt.topK); setOpt("rt-repeat", rt.repeatPenalty); setOpt("rt-minp", rt.minP); setOpt("rt-dry", rt.dryMultiplier); setOpt("rt-seed", rt.seed);
         updateRtSliderLabels();
         checkOllamaRestartNeeded();
       } catch (e) {}
@@ -8291,7 +8565,7 @@
       const gs = document.getElementById("rt-gpu-slider"); if (gs) gs.value = "-1";
       const ts = document.getElementById("rt-thread-slider"); if (ts) ts.value = "0";
       const ka = document.getElementById("rt-keepalive-select"); if (ka) ka.value = "5m";
-      ["rt-topp","rt-topk","rt-repeat","rt-minp","rt-seed"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
+      ["rt-topp","rt-topk","rt-repeat","rt-minp","rt-dry","rt-seed"].forEach(id => { const el = document.getElementById(id); if (el) el.value = ""; });
       updateRtSliderLabels();
       await saveRuntimeOpts(true);
     }
@@ -8312,6 +8586,7 @@
         topK: numOrNull("rt-topk", true),
         repeatPenalty: numOrNull("rt-repeat", false),
         minP: numOrNull("rt-minp", false),
+        dryMultiplier: numOrNull("rt-dry", false),
         seed: numOrNull("rt-seed", true)
       };
     }
@@ -8456,7 +8731,7 @@
       const selSet = new Set(p.models || []);
       const q = String(query || "").toLowerCase();
       const filtered = q ? disc.filter(m => m.toLowerCase().includes(q)) : disc;
-      box.innerHTML = filtered.slice(0, 60).map(m => `<button type="button" class="model-chip ${selSet.has(m) ? 'on' : ''}" onclick="toggleProviderModelChip(${idx}, '${escapeHtml(m)}')">${selSet.has(m) ? '✓ ' : ''}${escapeHtml(m)}</button>`).join("");
+      box.innerHTML = filtered.slice(0, 60).map(m => `<button type="button" class="model-chip ${selSet.has(m) ? 'on' : ''}" data-pidx="${idx}" data-mid="${escapeHtml(m)}" onclick="toggleProviderModelChip(Number(this.dataset.pidx), this.dataset.mid)">${selSet.has(m) ? '✓ ' : ''}${escapeHtml(m)}</button>`).join("");
     }
     function toggleProviderModelChip(idx, modelId) {
       const p = providersCache[idx]; if (!p) return;
@@ -8481,7 +8756,7 @@
         const filteredDisc = filterQ ? disc.filter(m => m.toLowerCase().includes(filterQ)) : disc;
         const chipsHtml = disc.length > 0 ? `
           ${disc.length > 8 ? `<input type="text" class="field-input" id="prov-mf-${idx}" placeholder="${escapeHtml(t("providers.filterModels"))}" value="${escapeHtml(filterQ)}" oninput="filterProviderModelChips(${idx}, this.value)" style="padding:4px 8px; font-size:11.5px;" />` : ""}
-          <div class="model-chips-box" id="prov-chips-${idx}">${filteredDisc.slice(0, 60).map(m => `<button type="button" class="model-chip ${selSet.has(m) ? 'on' : ''}" onclick="toggleProviderModelChip(${idx}, '${escapeHtml(m)}')">${selSet.has(m) ? '✓ ' : ''}${escapeHtml(m)}</button>`).join("")}</div>` : "";
+          <div class="model-chips-box" id="prov-chips-${idx}">${filteredDisc.slice(0, 60).map(m => `<button type="button" class="model-chip ${selSet.has(m) ? 'on' : ''}" data-pidx="${idx}" data-mid="${escapeHtml(m)}" onclick="toggleProviderModelChip(Number(this.dataset.pidx), this.dataset.mid)">${selSet.has(m) ? '✓ ' : ''}${escapeHtml(m)}</button>`).join("")}</div>` : "";
         const hdrPairs = Object.entries(p.headers || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
         return `
         <div class="provider-card" data-pidx="${idx}">
@@ -8861,6 +9136,7 @@
       saveChatToDisk(chat);
       updateWorkspacePillUI();
       renderWorkspacesModal();
+      updateContextEstimate(chat);
       showToast(wid ? t("ws.attached") : t("ws.detached"), "info", 1800);
     }
 
@@ -9125,7 +9401,10 @@
       if (!val.startsWith("/") || val.includes(" ") || val.includes("\n") || el.selectionStart !== val.length) { pop.classList.remove("open"); return; }
       const q = val.toLowerCase();
       const builtins = [];
-      if (currentRole !== "guest") builtins.push({ slash: "/research", title: t("research.menuBtn"), content: "/research {{cursor}}", builtin: true });
+      if (currentRole !== "guest") {
+        builtins.push({ slash: "/compact", title: t("ctxInsp.compactBtn"), content: "/compact", builtin: true });
+        builtins.push({ slash: "/research", title: t("research.menuBtn"), content: "/research {{cursor}}", builtin: true });
+      }
       if (currentRole === "admin") builtins.push({ slash: "/imagine", title: t("imgGen.menuBtn"), content: "/imagine {{cursor}}", builtin: true });
       slashMatches = [...builtins, ...promptLibCache].filter(p => (p.slash || "").toLowerCase().startsWith(q) || getLocalizedPromptTitle(p).toLowerCase().includes(q.slice(1)));
       if (slashMatches.length === 0) { pop.classList.remove("open"); return; }
@@ -9375,7 +9654,9 @@
         const list = Array.isArray(d.memories) ? d.memories : [];
         if (d.enabled === false || list.length === 0) {
           cachedMemoryTokens = 0;
+          cachedMemoryText = "";
         } else {
+          cachedMemoryText = list.map(m => `- ${String(m.text || "")}`).join("\n");
           const memChars = 110 + list.reduce((s, m) => s + String(m.text || "").length + 4, 0);
           cachedMemoryTokens = Math.ceil(memChars / 3.4);
         }
@@ -9403,7 +9684,7 @@
         const d = await r.json();
         if (!d.ok) { showToast(d.error || "Failed", "error"); return; }
         inp.value = "";
-        showToast(d.replaced && d.replaced.length ? t("memory.replacedToast") : t("memory.savedToast"), "ok", 2200);
+        showToast(d.replaced && d.replaced.length ? t("memory.replacedToast") : t("memory.savedToast"), "success", 2200);
         loadMemories();
       } catch (e) { showToast(e.message || "Error", "error"); }
     }
@@ -9418,7 +9699,7 @@
         const r = await fetch("/api/memories/tidy", { method: "POST" });
         const d = await r.json();
         if (d.ok) {
-          showToast(t("memory.tidiedToast", { n: d.merged || 0 }), "ok", 2500);
+          showToast(t("memory.tidiedToast", { n: d.merged || 0 }), "success", 2500);
           loadMemories();
         }
       } catch {}
@@ -9427,6 +9708,7 @@
       if (currentRole !== "admin") return;
       try {
         await fetch("/api/memories/toggle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !!enabled }) });
+        await loadMemories();
       } catch {}
     }
 
@@ -9483,8 +9765,9 @@
       await saveChatToDisk(chat);
       renderMessages();
 
-      const msgBox = document.getElementById("chat-messages");
-      const wrap = document.createElement("div"); wrap.className = "msg-row assistant";
+      const msgBox = document.getElementById("chat-inner");
+      if (!msgBox) { isGenerating = false; showToast(t("chat.initError"), "error"); return; }
+      const wrap = document.createElement("div"); wrap.className = "message assistant";
       const card = document.createElement("div"); card.className = "research-card";
       card.innerHTML = `<div class="research-head"><span class="res-phase">${escapeHtml(t("research.starting"))}</span><button type="button" class="btn-secondary res-cancel" style="padding:2px 8px; font-size:11px;">${escapeHtml(t("composer.cancel"))}</button></div><div class="vram-bar-bg" style="margin-bottom:8px;"><div class="vram-bar-fill res-bar" style="width:10%;"></div></div><div class="research-queries res-queries"></div><div class="res-body"></div><div class="research-sources res-sources"></div>`;
       wrap.appendChild(card);
@@ -9569,8 +9852,10 @@
         }
       } catch {}
     }
+    let backendSwitchSeq = 0;
     async function setPrimaryBackend(backend) {
       if (!["ollama", "llama-server", "external-llama"].includes(backend)) return;
+      const mySeq = ++backendSwitchSeq;
       try {
         const r = await fetch("/api/settings/backend", {
           method: "POST", headers: { "Content-Type": "application/json" },
@@ -9578,12 +9863,15 @@
         });
         const d = await r.json();
         if (!r.ok || !d.ok) throw new Error(d.error || "Failed to save backend");
+        if (mySeq !== backendSwitchSeq) return;
         primaryBackend = d.primaryBackend;
         await loadBackendConfig();
+        if (mySeq !== backendSwitchSeq) return;
         await fetchInstalledModels();
+        if (mySeq !== backendSwitchSeq) return;
         await updateGpuTelemetry();
         showToast(t("backend.savedToast", { name: backend }), "success", 2400);
-      } catch (e) { showToast(e.message || "Error", "error"); }
+      } catch (e) { if (mySeq === backendSwitchSeq) showToast(e.message || "Error", "error"); }
     }
     async function testExternalLlama() {
       const url = (document.getElementById("ext-llama-url-input")?.value || "").trim();
@@ -9631,6 +9919,31 @@
     let llamaPollTimer = null;
     let llamaCmdPreviewTimer = null;
     let llamaStatusCache = null;
+    let llamaLogsOpen = false;
+
+    async function toggleLlamaLogs() {
+      const box = document.getElementById("llama-logs-box");
+      const acts = document.getElementById("llama-logs-actions");
+      const btn = document.getElementById("llama-logs-toggle-btn");
+      if (!box) return;
+      llamaLogsOpen = !llamaLogsOpen;
+      box.style.display = llamaLogsOpen ? "block" : "none";
+      if (acts) acts.style.display = llamaLogsOpen ? "inline-flex" : "none";
+      if (btn) btn.textContent = llamaLogsOpen ? t("llama.hideLogsBtn") : t("llama.viewLogsBtn");
+      if (llamaLogsOpen) await loadLlamaLogs();
+    }
+    async function loadLlamaLogs() {
+      const box = document.getElementById("llama-logs-box");
+      if (!box) return;
+      try {
+        const r = await fetch("/api/llama/logs", { cache: "no-store" });
+        const d = await r.json();
+        if (!r.ok || !d.ok) { box.textContent = d.error || "Unable to read logs."; return; }
+        const lines = Array.isArray(d.lines) ? d.lines : [];
+        box.textContent = lines.length ? lines.join("\n") : t("llama.noLogs");
+        box.scrollTop = box.scrollHeight;
+      } catch (e) { box.textContent = e.message || "Error"; }
+    }
 
     function renderLlamaExtraDirs(dirsInfo) {
       const box = document.getElementById("llama-extra-dirs-list");

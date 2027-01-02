@@ -312,7 +312,17 @@ function global:Get-EnabledCloudModels {
     $palette = @{ openai = "#10a37f"; anthropic = "#d97757"; openrouter = "#8b5cf6"; groq = "#f97316"; deepseek = "#3b82f6"; gemini = "#4285f4"; custom = "#06b6d4"; "local-llama-server" = "#10b981"; "external-llama-server" = "#06b6d4" }
     $localLlamaCtx = 0
     $localLlamaRunning = $false
-    if ($State -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
+    $localLlamaVision = $false
+    if ($State -and (Get-Command Get-LlamaServerRuntimeInfo -ErrorAction SilentlyContinue)) {
+        try {
+            $lsP = Get-LlamaServerRuntimeInfo -State $State
+            if ($lsP -and $lsP.running) {
+                $localLlamaRunning = $true
+                if ($lsP.actualCtxSize -ge 2048) { $localLlamaCtx = [int]$lsP.actualCtxSize }
+                $localLlamaVision = [bool]$lsP.hasVision
+            }
+        } catch {}
+    } elseif ($State -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
         try {
             $lsP = Get-LlamaServerStatus -State $State
             if ($lsP -and $lsP.running) {
@@ -353,11 +363,14 @@ function global:Get-EnabledCloudModels {
         foreach ($mId in $modelIds) {
             if ([string]::IsNullOrWhiteSpace($mId)) { continue }
             $caps = Get-CloudModelCapabilities -ModelId $mId -ContextOverride $ctxOv
+            $effVision = if ($isLocalLlama) { [bool]($localLlamaVision -or $caps.vision) }
+                         elseif ($isExtLlama) { $true }
+                         else { [bool]$caps.vision }
             $fullId = "provider:$($p.id):$mId"
             $cat = if ($isLocalLlama) { "local-llama" } elseif ($isExtLlama) { "external-llama" } else { "cloud" }
             $metaTxt = if ($isLocalLlama) { "$([int][Math]::Round($caps.ctx / 1024))K · llama-server" }
                        elseif ($isExtLlama) { "$([int][Math]::Round($caps.ctx / 1024))K · External" }
-                       elseif ($caps.vision) { "Cloud · Vision" } else { "Cloud API" }
+                       elseif ($effVision) { "Cloud · Vision" } else { "Cloud API" }
             [void]$out.Add(@{
                 id = $fullId
                 providerModelId = $mId
@@ -375,7 +388,7 @@ function global:Get-EnabledCloudModels {
                 meta = $metaTxt
                 category = $cat
                 color = $col
-                vision = $caps.vision
+                vision = $effVision
                 supportsThink = $caps.supportsThink
                 supportsTools = $caps.supportsTools
                 uncensored = $false
@@ -557,11 +570,21 @@ function global:Invoke-CloudProviderSseCore {
         [string]$RequestId = "",
         [string]$OwnerScope = "admin",
         [scriptblock]$OnDelta = $null,
-        $Run = $null
+        $Run = $null,
+        $RuntimeOpts = $null,
+        $RequestOptions = $null
     )
     $baseUrl = ([string]$Provider["baseUrl"]).Trim().TrimEnd('/')
     $kind = if ([string]$Provider["kind"] -eq "anthropic") { "anthropic" } else { "openai" }
     $apiKey = if ($Provider.ContainsKey("apiKey") -and $Provider["apiKey"]) { ([string]$Provider["apiKey"]).Trim() } else { "" }
+    $isLlamaBackend = ($Provider.id -in @("local-llama-server", "external-llama-server"))
+    $effRt = $RuntimeOpts
+    if (-not $effRt -and $State -and (Get-Command Get-ServerSettings -ErrorAction SilentlyContinue)) {
+        try {
+            $scRt = Get-ServerSettings -State $State
+            if ($scRt -and $scRt.runtimeOpts) { $effRt = $scRt.runtimeOpts }
+        } catch {}
+    }
 
     $endpoint = if ($kind -eq "anthropic") { "$baseUrl/messages" } else { "$baseUrl/chat/completions" }
     $payload = $null
@@ -576,25 +599,64 @@ function global:Invoke-CloudProviderSseCore {
     } else {
         $oMsgs = ConvertTo-OpenAiMessages -Messages $Messages -ExtraSystem $ExtraSystem
         $payload = @{ model = $ModelId; messages = [object[]]@($oMsgs); stream = $true }
-        if ($Provider.id -in @("local-llama-server", "external-llama-server") -or $baseUrl -match 'openai\.com|openrouter\.ai|groq\.com|deepseek\.com|mistral\.ai|x\.ai|127\.0\.0\.1|localhost') {
+        if ($isLlamaBackend -or $baseUrl -match 'openai\.com|openrouter\.ai|groq\.com|deepseek\.com|mistral\.ai|x\.ai|127\.0\.0\.1|localhost') {
             $payload.stream_options = @{ include_usage = $true }
         }
         # Omit temperature for OpenAI reasoning models (o1/o3/o4/gpt-5-mini reasoning) which reject it with HTTP 400
-        $isReasoningOai = ($ModelId -match '(?i)(?:^|/)(?:o1|o3|o4)(?:-|$)|deepseek-reasoner')
+        $isReasoningOai = ($ModelId -match '(?i)(?:^|/)(?:o1|o3|o4|gpt-5)(?:-|$)|deepseek-reasoner')
         if ($null -ne $Temperature -and (-not $isReasoningOai)) { $payload.temperature = [double]$Temperature }
+        # Forward samplers: llama-server supports cache_prompt + full llama.cpp samplers; cloud OpenAI supports top_p / seed
+        if ($isLlamaBackend) {
+            $payload.cache_prompt = $true
+            $topPVal = $null; $topKVal = $null; $minPVal = $null; $repVal = $null; $seedVal = $null; $dryVal = $null
+            if ($effRt) {
+                if ($null -ne $effRt.topP) { $topPVal = [double]$effRt.topP }
+                if ($null -ne $effRt.topK) { $topKVal = [int]$effRt.topK }
+                if ($null -ne $effRt.minP) { $minPVal = [double]$effRt.minP }
+                if ($null -ne $effRt.repeatPenalty) { $repVal = [double]$effRt.repeatPenalty }
+                if ($null -ne $effRt.seed) { $seedVal = [int]$effRt.seed }
+                if ($null -ne $effRt.dryMultiplier) { $dryVal = [double]$effRt.dryMultiplier }
+            }
+            if ($RequestOptions -is [System.Collections.IDictionary]) {
+                if ($null -ne $RequestOptions["top_p"]) { try { $topPVal = [double]$RequestOptions["top_p"] } catch {} }
+                if ($null -ne $RequestOptions["top_k"]) { try { $topKVal = [int]$RequestOptions["top_k"] } catch {} }
+                if ($null -ne $RequestOptions["min_p"]) { try { $minPVal = [double]$RequestOptions["min_p"] } catch {} }
+                if ($null -ne $RequestOptions["repeat_penalty"]) { try { $repVal = [double]$RequestOptions["repeat_penalty"] } catch {} }
+                if ($null -ne $RequestOptions["seed"]) { try { $seedVal = [int]$RequestOptions["seed"] } catch {} }
+                if ($null -ne $RequestOptions["dry_multiplier"]) { try { $dryVal = [double]$RequestOptions["dry_multiplier"] } catch {} }
+            }
+            if ($null -ne $topPVal) { $payload.top_p = $topPVal }
+            if ($null -ne $topKVal -and $topKVal -gt 0) { $payload.top_k = $topKVal }
+            if ($null -ne $minPVal -and $minPVal -ge 0) { $payload.min_p = $minPVal }
+            if ($null -ne $repVal -and $repVal -gt 0) { $payload.repeat_penalty = $repVal }
+            if ($null -ne $seedVal) { $payload.seed = $seedVal }
+            if ($null -ne $dryVal -and $dryVal -gt 0) { $payload.dry_multiplier = $dryVal }
+        } elseif (-not $isReasoningOai) {
+            if ($effRt -and $null -ne $effRt.topP) { $payload.top_p = [double]$effRt.topP }
+            if ($effRt -and $null -ne $effRt.seed) { $payload.seed = [int]$effRt.seed }
+        }
         if ($ToolSchemas -and $ToolSchemas.Count -gt 0) { $payload.tools = [object[]]@($ToolSchemas) }
     }
 
-    # Warn early when images are attached to a cloud model without known vision capability
+    # Warn early when images are attached to a model without vision capability
     $hasReqImgs = $false
     foreach ($rm in @($Messages)) {
         $rImgs = if ($rm -is [System.Collections.IDictionary]) { $rm["images"] } else { $rm.images }
         if ($rImgs -and @($rImgs).Count -gt 0) { $hasReqImgs = $true; break }
     }
     if ($hasReqImgs) {
-        $mCapsChk = Get-CloudModelCapabilities -ModelId $ModelId
-        if (-not $mCapsChk.vision) {
-            throw [System.Exception]::new("Model '$ModelId' may not support images. Switch to a vision model (e.g. gpt-4o, claude-sonnet-4, gemini-2.5-flash, or a local vision model).")
+        if ($Provider.id -eq "local-llama-server") {
+            $rtVis = if (Get-Command Get-LlamaServerRuntimeInfo -ErrorAction SilentlyContinue) { Get-LlamaServerRuntimeInfo -State $State } else { $null }
+            if ($rtVis -and $rtVis.running -and (-not $rtVis.hasVision)) {
+                throw [System.Exception]::new("No mmproj vision projector is paired with the running GGUF model. Place the matching mmproj*.gguf beside your model and restart llama-server.")
+            }
+        } elseif ($Provider.id -eq "external-llama-server") {
+            # External llama-server handles its own multimodal support; allow image requests through.
+        } else {
+            $mCapsChk = Get-CloudModelCapabilities -ModelId $ModelId
+            if (-not $mCapsChk.vision) {
+                throw [System.Exception]::new("Model '$ModelId' may not support images. Switch to a vision model (e.g. gpt-4o, claude-sonnet-4, gemini-2.5-flash, or a local vision model).")
+            }
         }
     }
 
@@ -635,9 +697,13 @@ function global:Invoke-CloudProviderSseCore {
     $partialThink = New-Object System.Text.StringBuilder
     $partialContent = New-Object System.Text.StringBuilder
     $toolAccum = @{}
+    $toolIdToSlot = @{}
     $doneReason = "stop"
     $evalCount = 0
+    $evalCountReal = $false
     $promptEvalCount = 0
+    $cacheTokens = 0
+    $predictedPerSec = 0.0
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $resp = $null; $rdr = $null
     try {
@@ -707,11 +773,26 @@ function global:Invoke-CloudProviderSseCore {
                         if ($delta["tool_calls"] -and @($delta["tool_calls"]).Count -gt 0) {
                             foreach ($tc in @($delta["tool_calls"])) {
                                 if (-not ($tc -is [System.Collections.IDictionary])) { continue }
-                                $idx = if ($null -ne $tc["index"]) { [string]$tc["index"] } else { "0" }
+                                $tcId = if ($tc["id"]) { ([string]$tc["id"]).Trim() } else { "" }
+                                $rawIdx = if ($null -ne $tc["index"]) { [string]$tc["index"] } else { "" }
+                                $idx = ""
+                                if ($tcId -and $toolIdToSlot.ContainsKey($tcId)) {
+                                    $idx = [string]$toolIdToSlot[$tcId]
+                                } elseif ($rawIdx -ne "" -and ((-not $toolAccum.ContainsKey($rawIdx)) -or (-not $tcId) -or (-not $toolAccum[$rawIdx].id) -or ($toolAccum[$rawIdx].id -eq $tcId))) {
+                                    $idx = $rawIdx
+                                } else {
+                                    # Allocate a fresh slot when index is omitted or collides with a distinct tool call id
+                                    $nextSlot = 0
+                                    while ($toolAccum.ContainsKey([string]$nextSlot)) { $nextSlot++ }
+                                    $idx = [string]$nextSlot
+                                }
                                 if (-not $toolAccum.ContainsKey($idx)) {
                                     $toolAccum[$idx] = @{ id = ""; name = ""; args = New-Object System.Text.StringBuilder }
                                 }
-                                if ($tc["id"]) { $toolAccum[$idx].id = [string]$tc["id"] }
+                                if ($tcId) {
+                                    $toolAccum[$idx].id = $tcId
+                                    $toolIdToSlot[$tcId] = $idx
+                                }
                                 $fn = $tc["function"]
                                 if ($fn -is [System.Collections.IDictionary]) {
                                     if ($fn["name"]) { $toolAccum[$idx].name += [string]$fn["name"] }
@@ -722,12 +803,23 @@ function global:Invoke-CloudProviderSseCore {
                     }
                 }
                 if ($ev["usage"] -is [System.Collections.IDictionary]) {
-                    if ($null -ne $ev["usage"]["completion_tokens"]) { $evalCount = [int]$ev["usage"]["completion_tokens"] }
+                    if ($null -ne $ev["usage"]["completion_tokens"]) { $evalCount = [int]$ev["usage"]["completion_tokens"]; $evalCountReal = $true }
                     if ($null -ne $ev["usage"]["prompt_tokens"]) { $promptEvalCount = [int]$ev["usage"]["prompt_tokens"] }
+                    $pd = $ev["usage"]["prompt_tokens_details"]
+                    if ($pd -is [System.Collections.IDictionary] -and $null -ne $pd["cached_tokens"]) {
+                        $cacheTokens = [int]$pd["cached_tokens"]
+                    }
+                }
+                if ($ev["timings"] -is [System.Collections.IDictionary]) {
+                    $tm = $ev["timings"]
+                    if ($null -ne $tm["prompt_n"] -and $promptEvalCount -le 0) { $promptEvalCount = [int]$tm["prompt_n"] }
+                    if ($null -ne $tm["predicted_n"] -and (-not $evalCountReal)) { $evalCount = [int]$tm["predicted_n"]; $evalCountReal = $true }
+                    if ($null -ne $tm["cache_n"] -and [int]$tm["cache_n"] -gt 0) { $cacheTokens = [int]$tm["cache_n"] }
+                    if ($null -ne $tm["predicted_per_second"] -and [double]$tm["predicted_per_second"] -gt 0) { $predictedPerSec = [double]$tm["predicted_per_second"] }
                 }
             }
             if ($tDelta) { [void]$partialThink.Append($tDelta) }
-            if ($cDelta) { [void]$partialContent.Append($cDelta); $evalCount++ }
+            if ($cDelta) { [void]$partialContent.Append($cDelta); if (-not $evalCountReal) { $evalCount++ } }
             if (($tDelta -or $cDelta) -and $OnDelta) {
                 & $OnDelta $tDelta $cDelta
             }
@@ -748,7 +840,22 @@ function global:Invoke-CloudProviderSseCore {
         $rawArgs = $ta.args.ToString().Trim()
         $parsedArgs = @{}
         if ($rawArgs) {
-            try { $parsedArgs = ConvertFrom-JsonLarge -JsonText $rawArgs } catch { $parsedArgs = @{} }
+            $parsedOk = $false
+            try { $parsedArgs = ConvertFrom-JsonLarge -JsonText $rawArgs; $parsedOk = $true } catch {}
+            if (-not $parsedOk -and (Get-Command Repair-AgentJsonString -ErrorAction SilentlyContinue)) {
+                try {
+                    $repaired = Repair-AgentJsonString -Raw $rawArgs
+                    $parsedArgs = ConvertFrom-JsonLarge -JsonText $repaired
+                    $parsedOk = $true
+                } catch {}
+            }
+            if (-not $parsedOk) {
+                $snip = if ($rawArgs.Length -gt 400) { $rawArgs.Substring(0, 400) } else { $rawArgs }
+                $parsedArgs = @{
+                    __json_parse_error = "Malformed JSON tool arguments: check escaping of Windows backslashes (use \\\\) and quotes."
+                    __raw_args         = $snip
+                }
+            }
         }
         [void]$finalToolCalls.Add(@{
             id = if ($ta.id) { $ta.id } else { "call_$tk" }
@@ -757,14 +864,18 @@ function global:Invoke-CloudProviderSseCore {
     }
 
     $evalDurNs = [int64]($sw.Elapsed.TotalMilliseconds * 1000000.0)
+    if ($predictedPerSec -gt 0 -and $evalCount -gt 0) {
+        $evalDurNs = [int64](($evalCount / $predictedPerSec) * 1000000000.0)
+    }
     return @{
-        Thinking = $partialThink.ToString()
-        Content = $partialContent.ToString()
-        ToolCalls = @($finalToolCalls.ToArray())
-        DoneReason = $doneReason
-        EvalCount = $evalCount
+        Thinking        = $partialThink.ToString()
+        Content         = $partialContent.ToString()
+        ToolCalls       = @($finalToolCalls.ToArray())
+        DoneReason      = $doneReason
+        EvalCount       = $evalCount
         PromptEvalCount = $promptEvalCount
-        EvalDur = $evalDurNs
+        CacheTokens     = $cacheTokens
+        EvalDur         = $evalDurNs
     }
 }
 
@@ -816,9 +927,9 @@ function global:Invoke-CloudChatStream {
     try {
         # Emit context_warning before starting upstream SSE if prompt + RAG approaches active context window
         $ctxLim = 0
-        if ($Provider.id -eq "local-llama-server" -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
+        if ($Provider.id -eq "local-llama-server" -and (Get-Command Get-LlamaServerRuntimeInfo -ErrorAction SilentlyContinue)) {
             try {
-                $lsCW = Get-LlamaServerStatus -State $State
+                $lsCW = Get-LlamaServerRuntimeInfo -State $State
                 if ($lsCW -and $lsCW.actualCtxSize -ge 2048) { $ctxLim = [int]$lsCW.actualCtxSize }
             } catch {}
         } elseif ($Provider.id -eq "external-llama-server") {
@@ -850,7 +961,8 @@ function global:Invoke-CloudChatStream {
             }
         }
 
-        $res = Invoke-CloudProviderSseCore -State $State -Provider $Provider -ModelId $ModelId -Messages $msgs -Temperature $temp -ThinkEnabled $thinkOn -RequestId $requestId -OwnerScope $OwnerScope -OnDelta $emitCb
+        $reqOptsIn = if ($reqObj["options"] -is [System.Collections.IDictionary]) { $reqObj["options"] } else { $null }
+        $res = Invoke-CloudProviderSseCore -State $State -Provider $Provider -ModelId $ModelId -Messages $msgs -Temperature $temp -ThinkEnabled $thinkOn -RequestId $requestId -OwnerScope $OwnerScope -OnDelta $emitCb -RequestOptions $reqOptsIn
         if (-not $stBox.Disconnected) {
             if ($res.ToolCalls -and $res.ToolCalls.Count -gt 0) {
                 Write-NdjsonLine -ClientStream $ClientStream -Obj @{ model = "provider:$($Provider.id):$ModelId"; message = @{ role = "assistant"; tool_calls = @($res.ToolCalls) }; done = $false }
@@ -864,6 +976,7 @@ function global:Invoke-CloudChatStream {
                 eval_duration = $res.EvalDur
             }
             if ($res.PromptEvalCount -gt 0) { $doneObj.prompt_eval_count = [int]$res.PromptEvalCount }
+            if ($res.CacheTokens -gt 0) { $doneObj.cache_tokens = [int]$res.CacheTokens }
             Write-NdjsonLine -ClientStream $ClientStream -Obj $doneObj
         }
     } catch [System.OperationCanceledException] {
@@ -895,7 +1008,8 @@ function global:Invoke-CloudAgentTurn {
         [bool]$ThinkEnabled = $false,
         [string]$RequestId = "",
         $Run = $null,
-        [int]$Step = 1
+        [int]$Step = 1,
+        $RuntimeOpts = $null
     )
     $emitBox = @{ Last = [DateTime]::UtcNow }
     $thinkAcc = New-Object System.Text.StringBuilder
@@ -914,7 +1028,7 @@ function global:Invoke-CloudAgentTurn {
             }
         }
     }
-    $res = Invoke-CloudProviderSseCore -State $State -Provider $Provider -ModelId $ModelId -Messages $Messages -ToolSchemas $ToolSchemas -Temperature $Temperature -ThinkEnabled $ThinkEnabled -RequestId $RequestId -OwnerScope "admin" -OnDelta $cb -Run $Run
+    $res = Invoke-CloudProviderSseCore -State $State -Provider $Provider -ModelId $ModelId -Messages $Messages -ToolSchemas $ToolSchemas -Temperature $Temperature -ThinkEnabled $ThinkEnabled -RequestId $RequestId -OwnerScope "admin" -OnDelta $cb -Run $Run -RuntimeOpts $RuntimeOpts
     if ($Run -and (Get-Command Add-AgentRunEvent -ErrorAction SilentlyContinue)) {
         Add-AgentRunEvent -State $State -Run $Run -Type "delta" -Data @{
             thinking = $res.Thinking

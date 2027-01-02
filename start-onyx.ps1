@@ -108,6 +108,7 @@ if ($primaryBackend -eq "llama-server") {
     if (-not $ollamaListening) {
         $ollamaExe = Find-OllamaExe
         if ($ollamaExe) {
+            $env:ONYX_STARTED_OLLAMA = "1"
             Start-Process -FilePath $ollamaExe -ArgumentList "serve" -WindowStyle Hidden
             for ($i = 0; $i -lt 25; $i++) {
                 Start-Sleep -Milliseconds 300
