@@ -1352,7 +1352,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.8.0" }
+            clientInfo = @{ name = "onyx"; version = "1.8.1" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1469,7 +1469,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.8.0" }
+        clientInfo = @{ name = "onyx"; version = "1.8.1" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -1938,7 +1938,7 @@ function global:Invoke-RagSearchDocs {
 }
 
 function global:Get-DynamicAgentSystemPromptV2 {
-    param($State, [string]$AgentMode = "confirm", [bool]$UseNativeTools = $true, [int]$Step = 1, [int]$MaxSteps = 25, [string]$WorkDirOverride = "", [bool]$LockToWorkDir = $false, [string]$ChatId = "default", [string[]]$ActiveToolNames = @())
+    param($State, [string]$AgentMode = "confirm", [bool]$UseNativeTools = $true, [int]$Step = 1, [int]$MaxSteps = 150, [string]$WorkDirOverride = "", [bool]$LockToWorkDir = $false, [string]$ChatId = "default", [string[]]$ActiveToolNames = @())
     $hasValidOverride = ($WorkDirOverride -and (Test-Path -LiteralPath $WorkDirOverride -PathType Container))
     $workDir = if ($hasValidOverride) { [System.IO.Path]::GetFullPath($WorkDirOverride) }
                elseif ($State -and $State.RootDir) { $State.RootDir }
@@ -2003,12 +2003,16 @@ ENVIRONMENT:
         default { "EXECUTION MODE: CONFIRMATION. Read-only tools auto-run; mutating file edits and shell commands ask the user for approval." }
     }
 
-    $remaining = [Math]::Max(0, $MaxSteps - $Step + 1)
-    $lowThresh = [Math]::Min(6, [Math]::Max(4, [int][Math]::Ceiling($MaxSteps * 0.15)))
-    $budgetNote = if ($remaining -le $lowThresh) {
-        "`n<turn-budget>Step $Step/$MaxSteps ($remaining remaining). LOW BUDGET: stop exploring, batch final verification, and conclude clearly with observed results.</turn-budget>"
+    $budgetNote = if ($MaxSteps -le 0) {
+        "`n<turn-budget>Step $Step (Unlimited mode: work methodically, verify your changes, and stop as soon as the task is complete).</turn-budget>"
     } else {
-        "`n<turn-budget>Step $Step/$MaxSteps ($remaining remaining).</turn-budget>"
+        $remaining = [Math]::Max(0, $MaxSteps - $Step + 1)
+        $lowThresh = [Math]::Min(6, [Math]::Max(4, [int][Math]::Ceiling($MaxSteps * 0.15)))
+        if ($remaining -le $lowThresh) {
+            "`n<turn-budget>Step $Step/$MaxSteps ($remaining remaining). LOW BUDGET: stop exploring, batch final verification, and conclude clearly with observed results.</turn-budget>"
+        } else {
+            "`n<turn-budget>Step $Step/$MaxSteps ($remaining remaining).</turn-budget>"
+        }
     }
 
     $formatNote = if (-not $UseNativeTools) {
@@ -2829,6 +2833,43 @@ function global:Read-ProcessStreamBounded {
     return $sb.ToString()
 }
 
+function global:Test-DictHasKey {
+    param($Obj, [string]$Key)
+    if ($null -eq $Obj -or [string]::IsNullOrEmpty($Key)) { return $false }
+    if ($Obj -is [System.Collections.Hashtable]) {
+        return $Obj.ContainsKey($Key)
+    }
+    if ($Obj -is [System.Collections.Generic.IDictionary[string, object]]) {
+        return $Obj.ContainsKey($Key)
+    }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        try { return [bool]$Obj.ContainsKey($Key) } catch {
+            try { return [bool]$Obj.Contains($Key) } catch { return $false }
+        }
+    }
+    if ($Obj.PSObject -and $Obj.PSObject.Properties) {
+        return ($null -ne $Obj.PSObject.Properties[$Key])
+    }
+    return $false
+}
+
+function global:Get-DictValue {
+    param($Obj, [string]$Key)
+    if (-not (Test-DictHasKey -Obj $Obj -Key $Key)) { return $null }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        return ,$Obj[$Key]
+    }
+    return ,$Obj.PSObject.Properties[$Key].Value
+}
+
+function global:Test-IsScalarStringValue {
+    param($Val)
+    if ($null -eq $Val) { return $false }
+    if ($Val -is [string] -or $Val -is [char]) { return $true }
+    if ($Val -is [bool] -or $Val -is [int] -or $Val -is [long] -or $Val -is [double] -or $Val -is [decimal] -or $Val -is [float]) { return $true }
+    return $false
+}
+
 function global:Invoke-AgentToolV2 {
     param(
         $State, $Payload, [bool]$IsLocal, [string]$RemoteIp,
@@ -2857,66 +2898,66 @@ function global:Invoke-AgentToolV2 {
     if ($Payload -is [System.Collections.IDictionary]) {
         $fileTools = @("read_file","write_file","patch_file","multi_edit","append_to_file","delete_file")
         $dirTools = @("list_dir","glob_files","grep_search","git_status","git_diff","git_checkpoint","index_docs","search_docs")
-        if (($fileTools -contains $action) -and [string]::IsNullOrWhiteSpace([string]$Payload["path"])) {
+        if (($fileTools -contains $action) -and [string]::IsNullOrWhiteSpace([string](Get-DictValue -Obj $Payload -Key "path"))) {
             foreach ($ak in @("file_path","filepath","filename","file_name","target_file","target_path","targetPath","file")) {
-                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["path"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["path"] = $Payload[$ak]; break }
             }
         }
-        if (($dirTools -contains $action) -and [string]::IsNullOrWhiteSpace([string]$Payload["path"])) {
+        if (($dirTools -contains $action) -and [string]::IsNullOrWhiteSpace([string](Get-DictValue -Obj $Payload -Key "path"))) {
             foreach ($ak in @("dir","directory","folder","root","dir_path","file_path","filepath")) {
-                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["path"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["path"] = $Payload[$ak]; break }
             }
         }
-        if ($action -in @("write_file","append_to_file") -and (-not $Payload.Contains("content"))) {
+        if ($action -in @("write_file","append_to_file") -and (-not (Test-DictHasKey -Obj $Payload -Key "content"))) {
             foreach ($ak in @("contents","text","body","code","data","value")) {
-                if ($Payload.Contains($ak) -and $null -ne $Payload[$ak]) { $Payload["content"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and $null -ne $Payload[$ak]) { $Payload["content"] = $Payload[$ak]; break }
             }
         }
-        if ($action -in @("run_powershell","start_background") -and [string]::IsNullOrWhiteSpace([string]$Payload["command"])) {
+        if ($action -in @("run_powershell","start_background") -and [string]::IsNullOrWhiteSpace([string](Get-DictValue -Obj $Payload -Key "command"))) {
             foreach ($ak in @("cmd","script","powershell","shell","command_line","code","ps")) {
-                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["command"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["command"] = $Payload[$ak]; break }
             }
         }
-        if ($action -in @("web_search","search_docs") -and [string]::IsNullOrWhiteSpace([string]$Payload["query"])) {
+        if ($action -in @("web_search","search_docs") -and [string]::IsNullOrWhiteSpace([string](Get-DictValue -Obj $Payload -Key "query"))) {
             foreach ($ak in @("q","search","text","term")) {
-                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["query"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["query"] = $Payload[$ak]; break }
             }
         }
-        if ($action -in @("grep_search","glob_files") -and [string]::IsNullOrWhiteSpace([string]$Payload["pattern"])) {
+        if ($action -in @("grep_search","glob_files") -and [string]::IsNullOrWhiteSpace([string](Get-DictValue -Obj $Payload -Key "pattern"))) {
             foreach ($ak in @("query","regex","glob","search","term")) {
-                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["pattern"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["pattern"] = $Payload[$ak]; break }
             }
         }
-        if ($action -eq "fetch_webpage" -and [string]::IsNullOrWhiteSpace([string]$Payload["url"])) {
+        if ($action -eq "fetch_webpage" -and [string]::IsNullOrWhiteSpace([string](Get-DictValue -Obj $Payload -Key "url"))) {
             foreach ($ak in @("link","uri","href","address")) {
-                if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["url"] = $Payload[$ak]; break }
+                if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["url"] = $Payload[$ak]; break }
             }
         }
         if ($action -eq "patch_file") {
-            if (-not $Payload.Contains("target")) {
+            if (-not (Test-DictHasKey -Obj $Payload -Key "target")) {
                 foreach ($ak in @("old_string","old_text","search","find","old")) {
-                    if ($Payload.Contains($ak) -and $null -ne $Payload[$ak]) { $Payload["target"] = $Payload[$ak]; break }
+                    if ((Test-DictHasKey -Obj $Payload -Key $ak) -and $null -ne $Payload[$ak]) { $Payload["target"] = $Payload[$ak]; break }
                 }
             }
-            if (-not $Payload.Contains("replacement")) {
+            if (-not (Test-DictHasKey -Obj $Payload -Key "replacement")) {
                 foreach ($ak in @("new_string","new_text","replace","new")) {
-                    if ($Payload.Contains($ak) -and $null -ne $Payload[$ak]) { $Payload["replacement"] = $Payload[$ak]; break }
+                    if ((Test-DictHasKey -Obj $Payload -Key $ak) -and $null -ne $Payload[$ak]) { $Payload["replacement"] = $Payload[$ak]; break }
                 }
             }
         }
         if ($action -eq "move_file") {
-            if (-not $Payload.Contains("source") -or [string]::IsNullOrWhiteSpace([string]$Payload["source"])) {
+            if (-not (Test-DictHasKey -Obj $Payload -Key "source") -or [string]::IsNullOrWhiteSpace([string]$Payload["source"])) {
                 foreach ($ak in @("src","from","old_path","source_path","oldPath","sourcePath")) {
-                    if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["source"] = $Payload[$ak]; break }
+                    if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["source"] = $Payload[$ak]; break }
                 }
             }
-            if (-not $Payload.Contains("destination") -or [string]::IsNullOrWhiteSpace([string]$Payload["destination"])) {
+            if (-not (Test-DictHasKey -Obj $Payload -Key "destination") -or [string]::IsNullOrWhiteSpace([string]$Payload["destination"])) {
                 foreach ($ak in @("dst","dest","to","new_path","dest_path","newPath","destPath","target")) {
-                    if ($Payload.Contains($ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["destination"] = $Payload[$ak]; break }
+                    if ((Test-DictHasKey -Obj $Payload -Key $ak) -and -not [string]::IsNullOrWhiteSpace([string]$Payload[$ak])) { $Payload["destination"] = $Payload[$ak]; break }
                 }
             }
         }
-        if ($Payload.Contains("__json_parse_error")) {
+        if (Test-DictHasKey -Obj $Payload -Key "__json_parse_error") {
             return @{ ok = $false; validationError = $true; output = "Tool call JSON parse error for '$action': $($Payload['__json_parse_error']) Re-emit valid JSON with doubled backslashes (\\\\) in Windows paths." }
         }
     }
@@ -3102,17 +3143,20 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = $false; output = "Saved: $p ($lineCnt lines, $($fi.Length) bytes).$lint" }
         }
         elseif ($action -eq "patch_file") {
-            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
-            $hasTgt = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("target")) -or ($null -ne $Payload.PSObject.Properties["target"])
-            $hasRep = ($Payload -is [System.Collections.IDictionary] -and $Payload.ContainsKey("replacement")) -or ($null -ne $Payload.PSObject.Properties["replacement"])
+            $p = Resolve-AgentToolPath -RawPath ([string](Get-DictValue -Obj $Payload -Key "path")) -BaseDir $effDefaultDir
+            $hasTgt = Test-DictHasKey -Obj $Payload -Key "target"
+            $hasRep = Test-DictHasKey -Obj $Payload -Key "replacement"
+            $rawTgt = Get-DictValue -Obj $Payload -Key "target"
+            $rawRep = Get-DictValue -Obj $Payload -Key "replacement"
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for patch_file." } }
             $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
-            if (-not $hasTgt -or [string]::IsNullOrEmpty([string]$Payload.target)) { return @{ ok = $false; validationError = $true; output = "Missing required 'target' parameter for patch_file." } }
-            if (-not $hasRep -or $null -eq $Payload.replacement) { return @{ ok = $false; validationError = $true; output = "Missing required 'replacement' parameter for patch_file (pass empty string explicitly to delete)." } }
-            $tgt = [string]$Payload.target; $rep = [string]$Payload.replacement
-            $orig = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
-            $eol = if ($orig.Contains("`r`n")) { "`r`n" } else { "`n" }
+            if (-not $hasTgt -or -not (Test-IsScalarStringValue -Val $rawTgt) -or [string]::IsNullOrEmpty([string]$rawTgt)) { return @{ ok = $false; validationError = $true; output = "Missing or invalid non-empty string 'target' parameter for patch_file." } }
+            if (-not $hasRep -or -not (Test-IsScalarStringValue -Val $rawRep)) { return @{ ok = $false; validationError = $true; output = "Missing or invalid string 'replacement' parameter for patch_file (pass empty string explicitly to delete)." } }
+            $tgt = [string]$rawTgt; $rep = [string]$rawRep
+            $origRaw = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+            $orig = if ($null -eq $origRaw) { "" } else { [string]$origRaw }
+            $eol = if ($orig.IndexOf("`r`n", [System.StringComparison]::Ordinal) -ge 0) { "`r`n" } else { "`n" }
             $m = Find-TextBlockMatch -Original $orig -Target $tgt -Replacement $rep
             if (-not $m.Found) {
                 Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$p (NOT FOUND)" -Ok $false
@@ -3131,38 +3175,69 @@ function global:Invoke-AgentToolV2 {
             $res = @{ ok = $true; snapshotId = $snapId; path = $p; diffTruncated = [bool]$diff.Truncated; output = "Patched [$($m.Strategy)] in $p ($($fi.Length) bytes).$lint$dupWarn`n$($diff.Text)" }
         }
         elseif ($action -eq "multi_edit") {
-            $p = Resolve-AgentToolPath -RawPath ([string]$Payload.path) -BaseDir $effDefaultDir
-            $edits = @($Payload.edits)
+            $p = Resolve-AgentToolPath -RawPath ([string](Get-DictValue -Obj $Payload -Key "path")) -BaseDir $effDefaultDir
+            $rawEdits = $null
+            if (Test-DictHasKey -Obj $Payload -Key "edits") {
+                if ($Payload -is [System.Collections.IDictionary]) { $rawEdits = $Payload["edits"] }
+                else { $rawEdits = $Payload.PSObject.Properties["edits"].Value }
+            }
             if ([string]::IsNullOrWhiteSpace($p)) { return @{ ok = $false; validationError = $true; output = "Missing required 'path' parameter for multi_edit." } }
             $fErr = Test-FenceOrError -CheckPath $p -ActName $action; if ($fErr) { return @{ ok = $false; output = $fErr } }
             if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return @{ ok = $false; output = "File not found: $p" } }
-            if (-not $edits -or $edits.Count -eq 0) { return @{ ok = $false; validationError = $true; output = "Missing non-empty 'edits' array." } }
-            $orig = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
-            $eol = if ($orig.Contains("`r`n")) { "`r`n" } else { "`n" }
-            # Single-pass atomic validation on a working copy before touching disk (Continue pattern)
+            if ($null -eq $rawEdits -or ($rawEdits -is [string]) -or ($rawEdits -is [System.Collections.IDictionary])) {
+                return @{ ok = $false; validationError = $true; output = "Missing non-empty 'edits' array." }
+            }
+            $edits = @($rawEdits)
+            if ($edits.Count -eq 0) { return @{ ok = $false; validationError = $true; output = "Missing non-empty 'edits' array." } }
+            $origRaw = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+            $orig = if ($null -eq $origRaw) { "" } else { [string]$origRaw }
+            $eol = if ($orig.IndexOf("`r`n", [System.StringComparison]::Ordinal) -ge 0) { "`r`n" } else { "`n" }
+            # Single-pass atomic validation on a working copy before touching disk
             $working = $orig; $strategies = @()
             for ($ei = 0; $ei -lt $edits.Count; $ei++) {
                 $ed = $edits[$ei]
-                if ($ed -is [System.Collections.IDictionary]) {
-                    if ((-not $ed.Contains("target")) -or $null -eq $ed["target"]) {
-                        foreach ($ak in @("old_string","old_text","search","find","old")) {
-                            if ($ed.Contains($ak) -and $null -ne $ed[$ak]) { $ed["target"] = $ed[$ak]; break }
-                        }
-                    }
-                    if ((-not $ed.Contains("replacement")) -or $null -eq $ed["replacement"]) {
-                        foreach ($ak in @("new_string","new_text","replace","new")) {
-                            if ($ed.Contains($ak) -and $null -ne $ed[$ak]) { $ed["replacement"] = $ed[$ak]; break }
+                if ($null -eq $ed -or (Test-IsScalarStringValue -Val $ed) -or ($ed -is [System.Array])) {
+                    return @{ ok = $false; validationError = $true; output = "multi_edit aborted (no files modified): edit #$($ei + 1) must be an object with 'target' and 'replacement'." }
+                }
+                $tgtVal = $null
+                if (Test-DictHasKey -Obj $ed -Key "target") { $tgtVal = Get-DictValue -Obj $ed -Key "target" }
+                if ($null -eq $tgtVal) {
+                    foreach ($ak in @("old_string","old_text","search","find","old")) {
+                        if (Test-DictHasKey -Obj $ed -Key $ak) {
+                            $cand = Get-DictValue -Obj $ed -Key $ak
+                            if ($null -ne $cand) { $tgtVal = $cand; break }
                         }
                     }
                 }
-                if ($null -eq $ed -or $null -eq $ed.target -or $null -eq $ed.replacement) {
-                    return @{ ok = $false; validationError = $true; output = "multi_edit aborted (no files modified): edit #$($ei + 1) missing 'target' or 'replacement'." }
+                $repVal = $null
+                $hasRepVal = $false
+                if (Test-DictHasKey -Obj $ed -Key "replacement") {
+                    $candR = Get-DictValue -Obj $ed -Key "replacement"
+                    if ($null -ne $candR) { $repVal = $candR; $hasRepVal = $true }
                 }
-                $m = Find-TextBlockMatch -Original $working -Target ([string]$ed.target) -Replacement ([string]$ed.replacement)
+                if (-not $hasRepVal) {
+                    foreach ($ak in @("new_string","new_text","replace","new")) {
+                        if (Test-DictHasKey -Obj $ed -Key $ak) {
+                            $candR = Get-DictValue -Obj $ed -Key $ak
+                            if ($null -ne $candR) { $repVal = $candR; $hasRepVal = $true; break }
+                        }
+                    }
+                }
+                if (-not (Test-IsScalarStringValue -Val $tgtVal) -or [string]::IsNullOrEmpty([string]$tgtVal)) {
+                    return @{ ok = $false; validationError = $true; output = "multi_edit aborted (no files modified): edit #$($ei + 1) requires a non-empty string 'target' (or 'old_string')." }
+                }
+                if (-not $hasRepVal -or -not (Test-IsScalarStringValue -Val $repVal)) {
+                    return @{ ok = $false; validationError = $true; output = "multi_edit aborted (no files modified): edit #$($ei + 1) requires a string 'replacement' (or 'new_string'; pass empty string '' to delete)." }
+                }
+                if ($working.Length -eq 0) {
+                    return @{ ok = $false; output = "multi_edit aborted (no files modified) at edit #$($ei + 1): file '$p' is empty; use write_file or append_to_file instead." }
+                }
+                $tgtS = [string]$tgtVal
+                $repS = [string]$repVal
+                $m = Find-TextBlockMatch -Original $working -Target $tgtS -Replacement $repS
                 if (-not $m.Found) {
                     return @{ ok = $false; ambiguous = [bool]$m.Ambiguous; output = "multi_edit aborted (no files modified) at edit #$($ei + 1): $($m.Reason)" }
                 }
-                $repS = [string]$ed.replacement
                 $adj = if ($m.Strategy -in @("trim_both","relative_indent")) { Apply-ReindentedReplacement -Replacement $repS -ActualIndent $m.LeadingIndent -PatternIndent $m.PatternIndent -Eol $eol }
                        else { $nr = ($repS -replace "`r`n", "`n" -replace "`r", "`n"); if ($eol -eq "`r`n") { $nr.Replace("`n", "`r`n") } else { $nr } }
                 $working = $working.Substring(0, $m.Start) + $adj + $working.Substring($m.Start + $m.Length)
@@ -3646,6 +3721,11 @@ function global:Add-AgentRunEvent {
             $Run.UpdatedUtc = [DateTime]::UtcNow
             return
         }
+        if ($Type -eq "step_start") {
+            $Run.FinalThinking = ""
+            $Run.FinalContent = ""
+            $Run.LiveStep = [int]$Data.step
+        }
         $ev = @{ seq = $Run.Events.Count; type = $Type; ts = [DateTime]::UtcNow.ToString("o"); data = $Data }
         [void]$Run.Events.Add($ev)
         $Run.UpdatedUtc = [DateTime]::UtcNow
@@ -3804,7 +3884,19 @@ function global:Invoke-ExecuteServerAgentLoop {
     $modelName = [string]$Run.Model
     $modeNorm = ([string]$Run.AgentMode -replace '\s+', '').ToLowerInvariant()
     if ($modeNorm -notin @("plan","confirm","turbo")) { $modeNorm = "confirm" }
-    $maxSteps = if ($Run.MaxSteps -gt 0) { [Math]::Max(5, [Math]::Min(150, [int]$Run.MaxSteps)) } else { 25 }
+    $rawMaxSteps = if ($null -ne $Run.MaxSteps) { [int]$Run.MaxSteps } else { 150 }
+    $isUnlimited = ($rawMaxSteps -eq 0)
+    $maxSteps = if ($isUnlimited) { 0 } else { [Math]::Max(5, [Math]::Min(300, $rawMaxSteps)) }
+    if ($isUnlimited -and (Get-Command Test-IsBillableCloudModelId -ErrorAction SilentlyContinue) -and (Test-IsBillableCloudModelId -ModelId $modelName)) {
+        $isUnlimited = $false
+        $maxSteps = 50
+        $Run.MaxSteps = 50
+        $Run.CloudAutoCapped = $true
+        Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "Unlimited mode auto-capped to 50 steps for billable cloud model ($modelName) to protect API credits." }
+    }
+    $hardSafetyCap = 1000
+    $noProgressSteps = 0
+    $noProgressLimit = 18
     $chatId = if ($Run.ChatId) { [string]$Run.ChatId } else { "default" }
     $remoteIp = if ($Run.RemoteIp) { [string]$Run.RemoteIp } else { "127.0.0.1" }
     $isLocal = [bool]$Run.IsLocal
@@ -3890,7 +3982,7 @@ function global:Invoke-ExecuteServerAgentLoop {
     }
 
     try {
-        for ($step = 1; $step -le $maxSteps; $step++) {
+        for ($step = 1; ($isUnlimited -and $step -le $hardSafetyCap) -or ((-not $isUnlimited) -and $step -le $maxSteps); $step++) {
             if ($Run.CancelRequested) {
                 $Run.Status = "cancelled"
                 Add-AgentRunEvent -State $State -Run $Run -Type "status" -Data @{ status = "cancelled"; message = "Cancelled by user." }
@@ -3972,12 +4064,18 @@ function global:Invoke-ExecuteServerAgentLoop {
             # - Final-stretch countdown lets the model finish cleanly with its own answer before hard stop
             # - Periodic goal anchor prevents attention drift on 10+ step runs
             if ($latestUserGoal) {
-                $stepsLeft = $maxSteps - $step
                 $anchorText = ""
-                if ($maxSteps -ge 6 -and $stepsLeft -le 1) {
-                    $anchorText = "[Step $step/${maxSteps}: final stretch. Wrap up now, avoid starting new exploration, and answer this user question directly: $latestUserGoal]"
-                } elseif ($step -ge 10 -and (($step % 8) -eq 0)) {
-                    $anchorText = "[Goal check at step $step/${maxSteps}: stay focused on the user's latest question: $latestUserGoal]"
+                if ($isUnlimited) {
+                    if ($step -ge 10 -and (($step % 8) -eq 0)) {
+                        $anchorText = "[Goal check at step $step (Unlimited): stay focused on the user's latest question: $latestUserGoal]"
+                    }
+                } else {
+                    $stepsLeft = $maxSteps - $step
+                    if ($maxSteps -ge 6 -and $stepsLeft -le 1) {
+                        $anchorText = "[Step $step/${maxSteps}: final stretch. Wrap up now, avoid starting new exploration, and answer this user question directly: $latestUserGoal]"
+                    } elseif ($step -ge 10 -and (($step % 8) -eq 0)) {
+                        $anchorText = "[Goal check at step $step/${maxSteps}: stay focused on the user's latest question: $latestUserGoal]"
+                    }
                 }
                 if ($anchorText) {
                     $prepList = New-Object System.Collections.ArrayList
@@ -4348,7 +4446,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                     $Run.Status = "done"
                     break
                 }
-                if ($dirtyExecFiles.Count -gt 0 -and (-not $verifyNudged) -and ($maxSteps - $step) -ge 2) {
+                if ($dirtyExecFiles.Count -gt 0 -and (-not $verifyNudged) -and ($isUnlimited -or ($maxSteps - $step) -ge 2)) {
                     $verifyNudged = $true
                     $dirtyList = ($dirtyExecFiles | Select-Object -First 4) -join ", "
                     [void]$messages.Add(@{ role = "assistant"; content = $replyStr })
@@ -4434,6 +4532,7 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $pci++
             }
 
+            $stepMadeProgress = $false
             foreach ($br in $batchResults) {
                 if ($Run.CancelRequested) { break }
                 $pc = $br.PC
@@ -4550,6 +4649,9 @@ function global:Invoke-ExecuteServerAgentLoop {
 
                 # Track freshly edited files so redundant post-edit read_file gets nudged and unverified scripts trigger a 1-time check
                 if ($execData.ok) {
+                    if ($tName -in @("write_file","patch_file","multi_edit","append_to_file","move_file","delete_file","undo_last_edit","git_checkpoint","update_plan","save_memory","update_notes")) {
+                        $stepMadeProgress = $true
+                    }
                     $normPath = if ($tp.path) { ([string]$tp.path).Trim().ToLowerInvariant() } else { "" }
                     if ($tName -in @("write_file","patch_file","multi_edit","append_to_file") -and $normPath) {
                         $editedCleanFiles[$normPath] = @{ Action = $tName; DiffTruncated = [bool]$execData.diffTruncated }
@@ -4648,10 +4750,35 @@ function global:Invoke-ExecuteServerAgentLoop {
                 }
             }
 
-            if ($step -eq $maxSteps) {
+            if ($stepMadeProgress) {
+                $noProgressSteps = 0
+            } else {
+                $noProgressSteps++
+                if ($noProgressSteps -ge $noProgressLimit) {
+                    $wrapTxt = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason "paused after $noProgressSteps consecutive steps with no file changes or plan updates"
+                    $bodyFinal = if ($wrapTxt) { $wrapTxt } else { $replyStr }
+                    $Run.PauseReason = "no_progress"
+                    $Run.PausedAtStep = $step
+                    $Run.FinalContent = "$bodyFinal`n`n*(Paused automatically after $noProgressSteps consecutive steps with no file changes or plan updates. Click Continue below to resume.)*".Trim()
+                    $Run.Status = "done"
+                    Add-AgentRunEvent -State $State -Run $Run -Type "notice" -Data @{ message = "No-progress guard paused run at step $step ($noProgressSteps steps without file or plan changes)." }
+                    break
+                }
+            }
+
+            if ((-not $isUnlimited) -and $step -eq $maxSteps) {
                 $wrapTxt = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason "reached maximum step budget ($maxSteps steps)"
                 $bodyFinal = if ($wrapTxt) { $wrapTxt } else { $replyStr }
-                $Run.FinalContent = "$bodyFinal`n`n*(Reached maximum agent step budget: $maxSteps steps.)*".Trim()
+                $Run.PauseReason = "max_steps"
+                $Run.PausedAtStep = $step
+                $Run.FinalContent = "$bodyFinal`n`n*(Reached agent step limit: $maxSteps steps. Click Continue below to keep going.)*".Trim()
+                $Run.Status = "done"
+            } elseif ($isUnlimited -and $step -eq $hardSafetyCap) {
+                $wrapTxt = Invoke-FinalAgentWrapUp -State $State -Run $Run -Messages $messages.ToArray() -ModelName $stepModel -ContextLimit $modelCtxLimit -RuntimeOpts $rtCfgA -StopReason "reached safety ceiling ($hardSafetyCap steps)"
+                $bodyFinal = if ($wrapTxt) { $wrapTxt } else { $replyStr }
+                $Run.PauseReason = "max_steps"
+                $Run.PausedAtStep = $step
+                $Run.FinalContent = "$bodyFinal`n`n*(Reached safety step ceiling: $hardSafetyCap steps. Click Continue below to keep going.)*".Trim()
                 $Run.Status = "done"
             }
         }
@@ -4668,6 +4795,10 @@ function global:Invoke-ExecuteServerAgentLoop {
             content = $Run.FinalContent
             speed = $Run.LastSpeed
             planSteps = $Run.PlanSteps
+            maxSteps = [int]$Run.MaxSteps
+            pauseReason = [string]$Run.PauseReason
+            pausedAtStep = [int]$Run.PausedAtStep
+            cloudAutoCapped = [bool]$Run.CloudAutoCapped
             error = $Run.Error
         }
         Save-AgentRunCheckpoint -State $State -Run $Run
@@ -4693,7 +4824,10 @@ function global:Save-AgentRunCheckpoint {
             $snapObj = @{
                 ok = $true; runId = [string]$Run.Id; chatId = [string]$Run.ChatId; status = [string]$Run.Status
                 planSteps = @($Run.PlanSteps); nextSeq = $cnt; events = $evsKeep
-                liveStep = [int]$Run.LiveStep; thinking = [string]$Run.FinalThinking
+                liveStep = [int]$Run.LiveStep; maxSteps = [int]$Run.MaxSteps
+                pauseReason = [string]$Run.PauseReason; pausedAtStep = [int]$Run.PausedAtStep
+                cloudAutoCapped = [bool]$Run.CloudAutoCapped
+                thinking = [string]$Run.FinalThinking
                 content = [string]$Run.FinalContent; speed = [string]$Run.LastSpeed; error = [string]$Run.Error
                 updatedUtc = [DateTime]::UtcNow.ToString("o")
             }
@@ -4728,9 +4862,16 @@ function global:Start-ServerAgentRun {
     if ($Payload.options -and $null -ne $Payload.options.num_ctx) {
         try { $reqCtx = [int]$Payload.options.num_ctx } catch { $reqCtx = 0 }
     }
-    $parsedMaxSteps = 25
-    if ($Payload.maxSteps) {
-        try { $parsedMaxSteps = [Math]::Max(5, [Math]::Min(150, [int]$Payload.maxSteps)) } catch { $parsedMaxSteps = 25 }
+    $parsedMaxSteps = 150
+    if ((Test-DictHasKey -Obj $Payload -Key "maxSteps")) {
+        $msRawVal = Get-DictValue -Obj $Payload -Key "maxSteps"
+        if ($null -ne $msRawVal -and -not [string]::IsNullOrWhiteSpace([string]$msRawVal)) {
+            try {
+                $msInt = [int]$msRawVal
+                if ($msInt -eq 0) { $parsedMaxSteps = 0 }
+                else { $parsedMaxSteps = [Math]::Max(5, [Math]::Min(300, $msInt)) }
+            } catch { $parsedMaxSteps = 150 }
+        }
     }
     $resolvedWorkDir = ""
     if ($Payload.workDir -and -not [string]::IsNullOrWhiteSpace([string]$Payload.workDir)) {
@@ -4752,6 +4893,9 @@ function global:Start-ServerAgentRun {
         RequestedNumCtx = $reqCtx
         UserSystemPrompt = if ($Payload.userSystemPrompt) { [string]$Payload.userSystemPrompt } else { "" }
         MaxSteps = $parsedMaxSteps
+        PauseReason = ""
+        PausedAtStep = 0
+        CloudAutoCapped = $false
         InitialMessages = @($Payload.messages)
         IsLocal = $IsLocal
         RemoteIp = $RemoteIp
@@ -4870,9 +5014,36 @@ function global:Get-ServerAgentRunSnapshot {
             ok = $true; runId = $run.Id; chatId = $run.ChatId; status = $run.Status
             pendingConfirm = $run.PendingConfirm; planSteps = @($run.PlanSteps)
             nextSeq = $run.Events.Count; events = $evs; liveStep = [int]$run.LiveStep
+            maxSteps = [int]$run.MaxSteps; model = [string]$run.Model; agentMode = [string]$run.AgentMode
+            pauseReason = [string]$run.PauseReason; pausedAtStep = [int]$run.PausedAtStep
+            cloudAutoCapped = [bool]$run.CloudAutoCapped
             liveTool = $run.LiveToolOutput; turnContract = $run.TurnContract
             thinking = $run.FinalThinking; content = $run.FinalContent; speed = $run.LastSpeed
             promptEvalCount = [int]$run.PromptEvalCount; cacheTokens = [int]$run.CacheTokens; error = $run.Error
         }
     } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+}
+
+function global:Get-ActiveAgentRunForChat {
+    param($State, [string]$ChatId, [int]$Since = 0)
+    if (-not $State -or [string]::IsNullOrWhiteSpace($ChatId) -or -not $State.AgentRuns) { return $null }
+    $hitId = ""
+    [System.Threading.Monitor]::Enter($State.AgentRunsLock)
+    try {
+        $matchesAll = @($State.AgentRuns.Values | Where-Object { $_ -and [string]$_.ChatId -eq $ChatId })
+        if ($matchesAll.Count -eq 0) { return $null }
+        $active = @($matchesAll | Where-Object { $_.Status -in @("running", "waiting_confirm") } | Sort-Object -Property CreatedUtc -Descending)
+        if ($active.Count -gt 0) {
+            $hitId = [string]$active[0].Id
+        } else {
+            $recent = @($matchesAll | Where-Object {
+                $_.CompletedUtc -and $_.CompletedUtc -gt [DateTime]::MinValue -and ([DateTime]::UtcNow - [DateTime]$_.CompletedUtc).TotalMinutes -lt 10
+            } | Sort-Object -Property CompletedUtc -Descending)
+            if ($recent.Count -gt 0) {
+                $hitId = [string]$recent[0].Id
+            }
+        }
+    } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
+    if (-not $hitId) { return $null }
+    return (Get-ServerAgentRunSnapshot -State $State -RunId $hitId -Since $Since)
 }

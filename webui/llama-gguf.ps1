@@ -405,7 +405,7 @@ function global:Get-GgufKvLayoutFromRemoteUrl {
         $req.AllowAutoRedirect = $true
         $req.Timeout = $TimeoutMs
         $req.ReadWriteTimeout = $TimeoutMs
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
         $req.AddRange(0, $global:GgufHeaderBytes - 1)
         $resp = $req.GetResponse()
         $rs = $resp.GetResponseStream()
@@ -1302,7 +1302,7 @@ function global:Get-LlamaServerReleases {
     param([string]$Variant = "")
     $req = [System.Net.HttpWebRequest]::Create($global:LlamaReleasesApiUrl)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -1439,7 +1439,7 @@ function global:Start-LlamaServerInstall {
                     $destZip = Join-Path $tmpDir ([System.IO.Path]::GetFileName([string]$a.name))
                     $req = [System.Net.HttpWebRequest]::Create([string]$a.url)
                     $req.Method = "GET"; $req.AllowAutoRedirect = $true; $req.Timeout = 60000; $req.ReadWriteTimeout = 60000
-                    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+                    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
                     $resp = $req.GetResponse()
                     $rs = $resp.GetResponseStream()
                     $fs = [System.IO.File]::Create($destZip)
@@ -1686,7 +1686,7 @@ function global:Start-HfGgufDownload {
             $apiUrl = "https://huggingface.co/api/models/$RepoId`?blobs=true"
             $req = [System.Net.HttpWebRequest]::Create($apiUrl)
             $req.Method = "GET"; $req.Timeout = 15000; $req.ReadWriteTimeout = 15000
-            $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+            $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
             $resp = $req.GetResponse()
             $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
             $data = ConvertFrom-JsonLarge -JsonText ($sr.ReadToEnd())
@@ -1730,7 +1730,7 @@ function global:Start-HfGgufDownload {
                 $dlUrl = "https://huggingface.co/$RepoId/resolve/main/$encRf"
                 $dReq = [System.Net.HttpWebRequest]::Create($dlUrl)
                 $dReq.Method = "GET"; $dReq.AllowAutoRedirect = $true; $dReq.Timeout = 60000; $dReq.ReadWriteTimeout = 60000
-                $dReq.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+                $dReq.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
                 $dResp = $dReq.GetResponse()
                 $rs = $dResp.GetResponseStream()
                 $fs = [System.IO.File]::Create($partPath)

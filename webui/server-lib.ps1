@@ -4107,7 +4107,7 @@ function global:Search-OllamaRegistry {
     $url = "https://ollama.com/search?q=$qEnc$sortParam"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -4182,7 +4182,7 @@ function global:Search-HuggingFaceGguf {
     $url = "https://huggingface.co/api/models?filter=gguf&search=$qEnc&sort=$sortParam&direction=-1&limit=$Limit"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -4471,7 +4471,7 @@ function global:Get-RemoteModelTags {
         $escId = [regex]::Escape($id)
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
         $resp = $null; $sr = $null
         try {
             $resp = $req.GetResponse()
@@ -4519,7 +4519,7 @@ function global:Get-RemoteModelTags {
         $url = "https://huggingface.co/api/models/$id`?blobs=true"
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.1"
         $resp = $null; $sr = $null
         try {
             $resp = $req.GetResponse()
@@ -4681,7 +4681,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.8.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.8.1" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -4809,7 +4809,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.8.0" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.8.1" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
@@ -6593,11 +6593,24 @@ function global:Invoke-HandleClientConnection {
                 Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "BLOCKED_AGENT_RUN" -Target "403 Forbidden ($sessionRole)" -Ok $false
                 Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"PC Agent access is disabled for this account."}')) -IsHttps $isHttpsOrigin
             } elseif ($method -eq "GET") {
-                $rid = if ($queryStr -match "id=([^&]+)") { [uri]::UnescapeDataString($Matches[1]) } else { "" }
-                $since = if ($queryStr -match "since=(\d+)") { [int]$Matches[1] } else { 0 }
-                $snap = if ($rid) { Get-ServerAgentRunSnapshot -State $State -RunId $rid -Since $since } else { $null }
-                if ($snap) {
-                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $snap))) -IsHttps $isHttpsOrigin
+                $rid = Get-QueryParamValue -QueryString $queryStr -Key "id"
+                $qChatId = Get-QueryParamValue -QueryString $queryStr -Key "chatId"
+                $sinceRaw = Get-QueryParamValue -QueryString $queryStr -Key "since"
+                $since = 0; if ($sinceRaw -match '^\d+$') { $since = [int]$sinceRaw }
+                if ($rid) {
+                    $snap = Get-ServerAgentRunSnapshot -State $State -RunId $rid -Since $since
+                    if ($snap) {
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $snap))) -IsHttps $isHttpsOrigin
+                    } else {
+                        Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Agent run not found."}')) -IsHttps $isHttpsOrigin
+                    }
+                } elseif ($qChatId) {
+                    $snapC = if (Get-Command Get-ActiveAgentRunForChat -ErrorAction SilentlyContinue) { Get-ActiveAgentRunForChat -State $State -ChatId $qChatId -Since $since } else { $null }
+                    if ($snapC) {
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $snapC))) -IsHttps $isHttpsOrigin
+                    } else {
+                        Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":true,"active":false}')) -IsHttps $isHttpsOrigin
+                    }
                 } else {
                     Send-HttpResponse -Stream $stream -StatusCode 404 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Agent run not found."}')) -IsHttps $isHttpsOrigin
                 }

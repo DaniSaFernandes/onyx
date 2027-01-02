@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.8.0"></script>
+  <script src="/i18n.js?v=1.8.1"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -989,6 +989,12 @@
       overflow-y: auto;
     }
     .agent-confirm-bar { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+    .agent-continue-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; padding: 10px 12px; border: 1px solid rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); border-radius: 10px; flex-wrap: wrap; font-size: 12.5px; color: var(--text-primary); }
+    .agent-continue-bar .continue-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .agent-continue-bar .btn-continue-primary { padding: 5px 12px; font-size: 12px; font-weight: 600; border-radius: 7px; border: 1px solid rgba(16, 185, 129, 0.55); background: rgba(16, 185, 129, 0.18); color: #6ee7b7; cursor: pointer; }
+    .agent-continue-bar .btn-continue-primary:hover { background: rgba(16, 185, 129, 0.28); }
+    .agent-continue-bar .btn-continue-secondary { padding: 5px 12px; font-size: 12px; font-weight: 500; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-elevated, #1a1a1a); color: var(--text-secondary, #d4d4d8); cursor: pointer; }
+    .agent-continue-bar .btn-continue-secondary:hover { background: rgba(255, 255, 255, 0.08); color: #fff; }
     .btn-approve, .btn-deny {
       border: none;
       border-radius: 6px;
@@ -2882,11 +2888,12 @@
         </div>
         <div class="field-group" id="admin-max-steps-section">
           <label class="field-label">
-            <span><span data-i18n="settings.maxStepsLabel">Max Agent Steps</span> (<span id="max-steps-val">25</span>)</span>
+            <span><span data-i18n="settings.maxStepsLabel">Max Agent Steps</span> (<span id="max-steps-val">150</span>)</span>
           </label>
-          <input type="range" id="max-steps-slider" min="5" max="150" step="5" value="25" oninput="onMaxStepsInput(this.value)" />
+          <input type="range" id="max-steps-slider" min="5" max="150" step="5" value="150" oninput="onMaxStepsInput(this.value)" />
           <div class="ctx-presets" id="max-steps-presets"></div>
-          <div class="hint-text" data-i18n="settings.maxStepsHint">Default is 25. Increase for longer multi-file tasks so the agent doesn't stop early.</div>
+          <div class="hint-text" id="max-steps-cloud-warn" style="display:none; color:#f59e0b;"></div>
+          <div class="hint-text" data-i18n="settings.maxStepsHint">Default is 150. Choose Unlimited for long local runs (protected by loop breakers and an 18-step no-progress guard).</div>
         </div>
         <div class="field-group" id="admin-tool-toggles-section" style="border-top:1px solid var(--border); padding-top:12px;">
           <label class="field-label">
@@ -2904,7 +2911,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.8.0</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.8.1</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -4262,7 +4269,7 @@
     }
     function closeSettingsModal() { document.getElementById("settings-modal").classList.remove("open"); }
     function getFeedbackSysInfoText() {
-      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.8.0").replace(/^v/i, "");
+      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.8.1").replace(/^v/i, "");
       const sp = systemProfile || {};
       const lines = [
         `Onyx version: v${ver}`,
@@ -6086,31 +6093,48 @@
       updateCtxUI();
       updateContextEstimate(getCurrentChat());
     }
-    const MAX_STEPS_PRESETS = [15, 25, 40, 60, 100, 150];
-    let savedMaxSteps = 25;
+    const MAX_STEPS_PRESETS = [25, 50, 100, 150, 0];
+    let savedMaxSteps = 150;
     function getAgentMaxSteps() {
-      return Math.max(5, Math.min(150, Number.isFinite(savedMaxSteps) ? savedMaxSteps : 25));
+      if (savedMaxSteps === 0) return 0;
+      return Math.max(5, Math.min(300, Number.isFinite(savedMaxSteps) ? savedMaxSteps : 150));
     }
     function updateMaxStepsUI() {
       const sl = document.getElementById("max-steps-slider");
       const valEl = document.getElementById("max-steps-val");
       const presetsEl = document.getElementById("max-steps-presets");
+      const warnEl = document.getElementById("max-steps-cloud-warn");
       const v = getAgentMaxSteps();
-      if (sl) sl.value = String(v);
-      if (valEl) valEl.textContent = String(v);
+      const unlimLabel = t("settings.maxStepsUnlimited");
+      if (sl) {
+        sl.disabled = (v === 0);
+        if (v > 0) sl.value = String(Math.min(150, v));
+      }
+      if (valEl) valEl.textContent = (v === 0) ? `∞ ${unlimLabel}` : String(v);
       if (presetsEl) {
         presetsEl.innerHTML = MAX_STEPS_PRESETS.map(p =>
-          `<button type="button" class="ctx-preset-btn${v === p ? " active" : ""}" onclick="selectMaxStepsPreset(${p})">${p}</button>`
+          `<button type="button" class="ctx-preset-btn${v === p ? " active" : ""}" onclick="selectMaxStepsPreset(${p})">${p === 0 ? `∞ ${escapeHtml(unlimLabel)}` : p}</button>`
         ).join("");
+      }
+      if (warnEl) {
+        if (v === 0) {
+          const isCloudActive = !!(currentModel && MODEL_CATALOG[currentModel] && MODEL_CATALOG[currentModel].isCloud);
+          warnEl.textContent = t("settings.maxStepsCloudWarn");
+          warnEl.style.display = "block";
+          warnEl.style.color = isCloudActive ? "#f87171" : "#f59e0b";
+        } else {
+          warnEl.style.display = "none";
+        }
       }
     }
     function onMaxStepsInput(valStr) {
-      savedMaxSteps = Math.max(5, Math.min(150, parseInt(valStr, 10) || 25));
+      const n = parseInt(valStr, 10);
+      savedMaxSteps = Number.isFinite(n) ? Math.max(5, Math.min(300, n)) : 150;
       saveSettings();
       updateMaxStepsUI();
     }
     function selectMaxStepsPreset(val) {
-      savedMaxSteps = Math.max(5, Math.min(150, val));
+      savedMaxSteps = (val === 0) ? 0 : Math.max(5, Math.min(300, val));
       saveSettings();
       updateMaxStepsUI();
     }
@@ -6150,7 +6174,7 @@
       const ctxRaw = parseInt(localStorage.getItem("onyx_num_ctx") || "", 10);
       savedNumCtx = (Number.isFinite(ctxRaw) && ctxRaw >= 2048) ? ctxRaw : 24576;
       const msRaw = parseInt(localStorage.getItem("onyx_agent_max_steps") || "", 10);
-      savedMaxSteps = (Number.isFinite(msRaw) && msRaw >= 5 && msRaw <= 150) ? msRaw : 25;
+      savedMaxSteps = (Number.isFinite(msRaw) && (msRaw === 0 || (msRaw >= 5 && msRaw <= 300))) ? msRaw : 150;
       document.getElementById("system-prompt-input").value = sp;
       document.getElementById("temp-slider").value = temp;
       document.getElementById("temp-auto-chk").checked = isAutoTemp;
@@ -6950,9 +6974,16 @@
           const genImgHtml = (genImgUrl && genImgUrl !== "#") ? `<div style="display:inline-flex; flex-direction:column; max-width:100%; margin:6px 0;"><img src="${escapeHtml(genImgUrl)}" alt="${escapeHtml(msg.generatedImage.prompt || "")}" style="max-width:100%; max-height:460px; border-radius:10px; border:1px solid #2a2a2a; cursor:pointer; display:block;" onclick="openLightbox(this.src)" /><div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:6px; font-size:11.5px; color:var(--text-muted);"><span>${escapeHtml(msg.generatedImage.prompt || "")}</span><a href="${escapeHtml(genImgUrl)}" download="onyx-image.png" class="btn-secondary" style="padding:2px 8px; font-size:11px; text-decoration:none; white-space:nowrap;">${escapeHtml(t("preview.download"))}</a></div></div>` : "";
           const ctxWarnPrefix = msg.contextWarningHtml ? sanitizeSavedHtml(msg.contextWarningHtml) : "";
           const cacheBadge = (msg.cacheTokens && msg.cacheTokens > 0) ? `<span class="cache-pill-tag" title="KV prompt cache reused">⚡ ${Number(msg.cacheTokens).toLocaleString()}</span>` : "";
+          let continueBarHtml = "";
+          if (msg.pauseReason && index === lastAssistantIdx && currentRole === "admin" && !isGenerating) {
+            const pauseText = msg.pauseReason === "no_progress"
+              ? t("chat.pausedNoProgress", { n: msg.pausedAtStep || 18 })
+              : t("chat.pausedMaxSteps", { n: msg.pausedAtStep || "" });
+            continueBarHtml = `<div class="agent-continue-bar"><span>${escapeHtml(pauseText)}</span><div class="continue-actions"><button type="button" class="btn-continue-primary" onclick="continuePausedAgentRun(${index}, 50)">${escapeHtml(t("chat.continue50"))}</button><button type="button" class="btn-continue-secondary" onclick="continuePausedAgentRun(${index}, 0)">${escapeHtml(t("chat.continueUnlimited"))}</button></div></div>`;
+          }
           div.innerHTML = `
             <div class="message-header">${escapeHtml(modelLabel)}${originBadge}${cacheBadge}${speedInfo} · ${escapeHtml(msg.time || "")}</div>
-            <div class="message-bubble">${ctxWarnPrefix}${genImgHtml}${genImgHtml ? "" : formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
+            <div class="message-bubble">${ctxWarnPrefix}${genImgHtml}${genImgHtml ? "" : formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}${continueBarHtml}</div>
             <div class="message-actions">
               <button type="button" class="msg-act-btn" onclick="copyMessageText(${index}, this)">${escapeHtml(t("chat.copy"))}</button>
               <button type="button" class="msg-act-btn" onclick="speakMessageAtIndex(${index}, this)" title="${escapeHtml(isSpeakingThis ? t("voice.stopTitle") : t("voice.speakTitle"))}">${isSpeakingThis ? "⏹" : "🔊"}</button>
@@ -6963,6 +6994,9 @@
         }
         inner.appendChild(div);
       });
+      if (isGenerating && activeLiveStreamEl && chat && activeLiveStreamChatId === chat.id) {
+        inner.appendChild(activeLiveStreamEl);
+      }
       enhanceCodeBlocks(inner);
       scrollChatToBottom(true);
     }
@@ -7024,6 +7058,19 @@
       attachedImages = editingBackup.draftImages || []; attachedFiles = editingBackup.draftFiles || [];
       editingBackup = null; document.getElementById("edit-banner").classList.remove("open");
       renderAttachmentPreviews(); renderMessages();
+    }
+
+    function continuePausedAgentRun(msgIdx, stepsOverride) {
+      if (isGenerating) return;
+      const chat = getCurrentChat(); if (!chat || !chat.messages[msgIdx]) return;
+      chat.messages[msgIdx].pauseReason = "";
+      if (!agentEnabled) {
+        agentEnabled = true;
+        if (typeof updateAgentPillUI === "function") updateAgentPillUI();
+        savePrefs();
+      }
+      saveChatToDisk(chat);
+      sendMessage({ text: "Continue from where you left off and finish the task.", maxStepsOverride: stepsOverride });
     }
 
     function regenerateResponse(idx) {
@@ -7220,6 +7267,9 @@
 
     const ALL_AGENT_TOOLS_RE = "(?:list_dir|glob_files|grep_search|read_file|write_file|patch_file|multi_edit|append_to_file|move_file|delete_file|undo_last_edit|run_powershell|update_plan|update_notes|start_background|list_jobs|read_job_log|stop_job|git_status|git_diff|git_checkpoint|index_docs|search_docs|load_skill|export_pdf|web_search|fetch_webpage|open_path|screenshot|mcp_[a-zA-Z0-9_-]+)";
     let activeAgentRunId = "";
+    let activeLiveStreamEl = null;
+    let activeLiveStreamChatId = "";
+    let activeRunCheckInFlight = false;
     let activeAgentRunAbort = false;
     let activeAgentRunDetached = false;
 
@@ -7434,6 +7484,8 @@
 
       const inner = document.getElementById("chat-inner");
       const botDiv = document.createElement("div"); botDiv.className = "message assistant";
+      activeLiveStreamEl = botDiv;
+      activeLiveStreamChatId = chat.id;
       const streamMeta = MODEL_CATALOG[currentModel] || { badge: currentModel };
       const streamHeader = document.createElement("div"); streamHeader.className = "message-header";
       streamHeader.innerHTML = `<span class="stream-pulse-dot"></span><span>${escapeHtml(streamMeta.badge)} · ${escapeHtml(t("chat.generating"))}</span>`;
@@ -7468,22 +7520,10 @@
           .replace(new RegExp("^\\s*\\{\\s*\"action\"\\s*:\\s*\"" + ALL_AGENT_TOOLS_RE + "\"[\\s\\S]*\\}\\s*$", "g"), "").trim();
       }
       function renderLiveStream(isStillThinking) {
-        let liveThink = (partialThinking || "").trim(); let liveReply = partialReply || "";
-        if (!liveThink) {
-          const m = liveReply.match(/^\s*<think>([\s\S]*?)(?:<\/think>|$)/i);
-          if (m) { liveThink = (m[1] || "").replace(/<\/?think>/gi, "").trim(); isStillThinking = isStillThinking || !/<\/think>/i.test(m[0]); liveReply = liveReply.substring(m[0].length).trim(); }
-        }
-        if (liveThink) {
-          thinkDetails.style.display = "block";
-          thinkLabelEl.textContent = isStillThinking ? t("chat.thinking") : t("chat.reasoning");
-          thinkCountEl.textContent = `${liveThink.length} ch`;
-          const prevTop = thinkContentEl.scrollTop;
-          const nearBottom = (thinkContentEl.scrollHeight - prevTop - thinkContentEl.clientHeight) < 16;
-          thinkContentEl.innerHTML = safeRenderMarkdown(liveThink);
-          if (thinkDetails.open) thinkContentEl.scrollTop = nearBottom ? thinkContentEl.scrollHeight : prevTop;
-        }
-        const cleanedReply = stripAgentMarkup(liveReply);
-        if (cleanedReply) { stepStatusEl.innerHTML = ""; replySlot.innerHTML = safeRenderMarkdown(cleanedReply); }
+        renderLiveAgentStream({
+          thinkDetails, thinkLabelEl, thinkCountEl, thinkContentEl, replySlot, stepStatusEl,
+          partialThinking, partialReply, isStillThinking, clearStatusOnReply: !agentEnabled
+        });
       }
       function appendToolCardHtml(html) {
         accumulatedToolCardsHtml += html;
@@ -7560,13 +7600,16 @@
           const parsedTemp = parseFloat(document.getElementById("temp-slider").value);
           const streamOptions = (!isAutoTemp && Number.isFinite(parsedTemp)) ? { temperature: parsedTemp } : {};
           if (currentRole === "admin" && !savedCtxAuto) streamOptions.num_ctx = getEffectiveNumCtx(currentModel);
+          const effReqMaxSteps = (overridePayload && overridePayload.maxStepsOverride !== undefined && overridePayload.maxStepsOverride !== null)
+            ? Number(overridePayload.maxStepsOverride)
+            : getAgentMaxSteps();
           const startRes = await fetch("/api/agent/run", {
             method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               chatId: chat.id, model: currentModel, messages: apiMessages,
               agentMode: agentAutonomy, thinkMode, thinkEnabled,
               workDir: chat.workDir || "", lockToWorkDir: !!chat.lockToWorkDir,
-              userSystemPrompt: userSysPrompt, options: streamOptions, maxSteps: getAgentMaxSteps()
+              userSystemPrompt: userSysPrompt, options: streamOptions, maxSteps: effReqMaxSteps
             }),
             signal: abortController.signal
           });
@@ -7605,7 +7648,7 @@
           if (!liveChat.messages.some(m => m.agentRunId === runId)) {
             if (runOutcome.promptEvalCount > 0) liveChat.lastPromptEval = Number(runOutcome.promptEvalCount);
             if (runOutcome.cacheTokens > 0) liveChat.lastCacheTokens = Number(runOutcome.cacheTokens);
-            liveChat.messages.push({ role: "assistant", agentRunId: runId, thinking: partialThinking, content: partialReply || (runOutcome.error ? `*(${t("chat.errorLabel")}: ${runOutcome.error})*` : ""), sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, cacheTokens: Number(runOutcome.cacheTokens || 0), time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            liveChat.messages.push({ role: "assistant", agentRunId: runId, thinking: partialThinking, content: partialReply || (runOutcome.error ? `*(${t("chat.errorLabel")}: ${runOutcome.error})*` : ""), sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, cacheTokens: Number(runOutcome.cacheTokens || 0), pauseReason: runOutcome.pauseReason || "", pausedAtStep: Number(runOutcome.pausedAtStep || 0), time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
           }
           savedVisibleAssistant = true;
         } else {
@@ -7730,6 +7773,8 @@
       } finally {
         isGenerating = false;
         activeChatRequestId = "";
+        activeLiveStreamEl = null;
+        activeLiveStreamChatId = "";
         if (!activeAgentRunDetached) activeAgentRunId = "";
         activeAgentRunDetached = false;
         document.getElementById("send-btn").style.display = "inline-flex";
@@ -7886,7 +7931,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.8.0");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.8.1");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -8114,14 +8159,49 @@
       }
     }
 
+    function stripAgentMarkupShared(str) {
+      return (str || "")
+        .replace(/<agent_tool>[\s\S]*?(?:<\/agent_tool>|$)/g, "")
+        .replace(new RegExp("```(?:json)?\\s*\\{\\s*\"action\"\\s*:\\s*\"" + ALL_AGENT_TOOLS_RE + "\"[\\s\\S]*?```", "g"), "")
+        .replace(new RegExp("^\\s*\\{\\s*\"action\"\\s*:\\s*\"" + ALL_AGENT_TOOLS_RE + "\"[\\s\\S]*\\}\\s*$", "g"), "").trim();
+    }
+
+    function renderLiveAgentStream({ thinkDetails, thinkLabelEl, thinkCountEl, thinkContentEl, replySlot, stepStatusEl, partialThinking, partialReply, isStillThinking, clearStatusOnReply = false }) {
+      let liveThink = (partialThinking || "").trim();
+      let liveReply = partialReply || "";
+      if (!liveThink) {
+        const m = liveReply.match(/^\s*<think>([\s\S]*?)(?:<\/think>|$)/i);
+        if (m) {
+          liveThink = (m[1] || "").replace(/<\/?think>/gi, "").trim();
+          isStillThinking = isStillThinking || !/<\/think>/i.test(m[0]);
+          liveReply = liveReply.substring(m[0].length).trim();
+        }
+      }
+      if (liveThink && thinkDetails && thinkContentEl) {
+        thinkDetails.style.display = "block";
+        if (thinkLabelEl) thinkLabelEl.textContent = isStillThinking ? t("chat.thinking") : t("chat.reasoning");
+        if (thinkCountEl) thinkCountEl.textContent = `${liveThink.length} ch`;
+        const prevTop = thinkContentEl.scrollTop;
+        const nearBottom = (thinkContentEl.scrollHeight - prevTop - thinkContentEl.clientHeight) < 16;
+        thinkContentEl.innerHTML = safeRenderMarkdown(liveThink);
+        if (thinkDetails.open) thinkContentEl.scrollTop = nearBottom ? thinkContentEl.scrollHeight : prevTop;
+      }
+      const cleanedReply = stripAgentMarkupShared(liveReply);
+      if (cleanedReply && replySlot) {
+        if (clearStatusOnReply && stepStatusEl) stepStatusEl.innerHTML = "";
+        replySlot.innerHTML = safeRenderMarkdown(cleanedReply);
+      }
+    }
+
     async function pollDurableAgentRun({ runId, chatId, mode, signal, planSlot, toolsSlot, stepStatusEl, onDelta, onToolCard, onContextWarning, onSpeed }) {
       let sinceSeq = 0;
+      let seenEventSeqs = new Set();
       let activeConfirmCard = null;
       let activeConfirmId = "";
       let liveToolCard = null;
       let liveToolIdShown = "";
       let netErrStreak = 0;
-      let lastLiveThink = "", lastLiveReply = "";
+      let lastLiveThink = "", lastLiveReply = "", lastLiveStep = 0;
 
       const clearLiveTool = () => { if (liveToolCard) { liveToolCard.remove(); liveToolCard = null; liveToolIdShown = ""; } };
       const updateLiveTool = (lt) => {
@@ -8211,9 +8291,24 @@
         const pd = await pollRes.json();
         sinceSeq = pd.nextSeq || sinceSeq;
 
+        const formatStepLabel = (sNum, mNum) => {
+          if (Number(mNum) === 0) return t("chat.stepUnlimited", { n: sNum });
+          return `${t("chat.generatingStep", { n: sNum })} (${sNum}/${mNum})`;
+        };
+        const srvStep = Number(pd.liveStep || 0);
+        const srvMaxSteps = (pd.maxSteps !== undefined && pd.maxSteps !== null) ? Number(pd.maxSteps) : getAgentMaxSteps();
+        const stepChanged = (srvStep > 0 && srvStep !== lastLiveStep);
+        if (stepChanged) {
+          lastLiveStep = srvStep;
+          if (!pd.thinking && !pd.content) { lastLiveThink = ""; lastLiveReply = ""; }
+          const tc = pd.turnContract;
+          const tcBadge = tc && tc.toolCount ? `<span class="contract-pill" title="${escapeHtml((tc.activeGroups || []).join(', '))}">${tc.toolCount} tools · ~${tc.estTokens}t${tc.compactApplied ? ' · compact' : ''}</span>` : "";
+          stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(formatStepLabel(srvStep, srvMaxSteps))}</span>${tcBadge}`;
+        }
+
         if (typeof pd.thinking === "string" || typeof pd.content === "string") {
           const nt = pd.thinking || ""; const nc = pd.content || "";
-          if (nt !== lastLiveThink || nc !== lastLiveReply) {
+          if ((nt || nc) && (nt !== lastLiveThink || nc !== lastLiveReply)) {
             lastLiveThink = nt; lastLiveReply = nc;
             onDelta(nt, nc);
           }
@@ -8225,14 +8320,21 @@
         updateLiveTool(pd.liveTool);
 
         for (const ev of (pd.events || [])) {
+          if (ev && typeof ev.seq === "number") {
+            if (seenEventSeqs.has(ev.seq)) continue;
+            seenEventSeqs.add(ev.seq);
+          }
           const ed = ev.data || {};
           if (ev.type === "step_start") {
+            lastLiveStep = Number(ed.step || srvStep || 1);
+            lastLiveThink = ""; lastLiveReply = "";
+            const evMaxSteps = (ed.maxSteps !== undefined && ed.maxSteps !== null) ? Number(ed.maxSteps) : srvMaxSteps;
             const tc = pd.turnContract;
             const tcBadge = tc && tc.toolCount ? `<span class="contract-pill" title="${escapeHtml((tc.activeGroups || []).join(', '))}">${tc.toolCount} tools · ~${tc.estTokens}t${tc.compactApplied ? ' · compact' : ''}</span>` : "";
-            stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.generatingStep", { n: ed.step || 1 }))} (${ed.step || 1}/${ed.maxSteps || getAgentMaxSteps()})</span>${tcBadge}`;
+            stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(formatStepLabel(lastLiveStep, evMaxSteps))}</span>${tcBadge}`;
           } else if (ev.type === "delta") {
-            lastLiveThink = ed.thinking || ""; lastLiveReply = ed.content || "";
-            onDelta(lastLiveThink, lastLiveReply);
+            const dt = ed.thinking || ""; const dc = ed.content || "";
+            if (dt || dc) { lastLiveThink = dt; lastLiveReply = dc; onDelta(lastLiveThink, lastLiveReply); }
           } else if (ev.type === "context_warning") {
             if (typeof onContextWarning === "function") onContextWarning(ed);
           } else if (ev.type === "notice") {
@@ -8256,7 +8358,7 @@
             onDelta(ed.thinking || lastLiveThink, ed.content || lastLiveReply);
             stepStatusEl.innerHTML = "";
             if (Array.isArray(ed.planSteps) && ed.planSteps.length > 0) planSlot.innerHTML = renderPlanChecklistHtml(ed.planSteps);
-            return { detached: false, status: ed.status || pd.status || "done", error: ed.error || "", promptEvalCount: Number(pd.promptEvalCount || ed.promptEvalCount || 0), cacheTokens: Number(pd.cacheTokens || ed.cacheTokens || 0) };
+            return { detached: false, status: ed.status || pd.status || "done", error: ed.error || "", pauseReason: ed.pauseReason || pd.pauseReason || "", pausedAtStep: Number(ed.pausedAtStep || pd.pausedAtStep || 0), promptEvalCount: Number(pd.promptEvalCount || ed.promptEvalCount || 0), cacheTokens: Number(pd.cacheTokens || ed.cacheTokens || 0) };
           }
         }
 
@@ -8267,38 +8369,66 @@
           clearLiveTool();
           if (activeConfirmCard) activeConfirmCard.remove();
           stepStatusEl.innerHTML = "";
-          return { detached: false, status: pd.status, error: pd.error || "" };
+          return { detached: false, status: pd.status, error: pd.error || "", pauseReason: pd.pauseReason || "", pausedAtStep: Number(pd.pausedAtStep || 0) };
         }
       }
     }
 
-    async function resumeActiveAgentRunIfAny(chatObj) {
-      if (!chatObj || currentRole === "guest" || isGenerating) return;
-      let rid = "";
-      try { rid = localStorage.getItem(`onyx_active_run_${chatObj.id}`) || ""; } catch (e) {}
-      if (!rid) return;
+    async function resumeActiveAgentRunIfAny(chatObj, silent = false) {
+      if (!chatObj || currentRole === "guest" || isGenerating || activeRunCheckInFlight) return;
+      activeRunCheckInFlight = true;
       const chatId = chatObj.id;
+      let rid = "";
+      try { rid = localStorage.getItem(`onyx_active_run_${chatId}`) || ""; } catch (e) {}
       try {
-        const res = await fetch(`/api/agent/run?id=${encodeURIComponent(rid)}&since=0`, { cache: "no-store" });
-        if (res.status === 404) { try { localStorage.removeItem(`onyx_active_run_${chatId}`); } catch (e) {} return; }
-        if (!res.ok) return;
+        let res = null;
+        if (rid) {
+          res = await fetch(`/api/agent/run?id=${encodeURIComponent(rid)}&since=0`, { cache: "no-store" });
+          if (res.status === 404) {
+            try { localStorage.removeItem(`onyx_active_run_${chatId}`); } catch (e) {}
+            rid = "";
+            res = null;
+          }
+        }
+        // Cross-device lookup: if Phone opened a chat whose run started on PC (no localStorage entry!), ask server by chatId
+        if (!res) {
+          res = await fetch(`/api/agent/run?chatId=${encodeURIComponent(chatId)}&since=0`, { cache: "no-store" });
+        }
+        if (!res || !res.ok) return;
         const pd = await res.json();
-        if (!pd || !pd.ok) return;
+        if (!pd || !pd.ok || pd.active === false || !pd.runId) return;
+        rid = pd.runId;
+        if (currentChatId !== chatId || isGenerating) return;
 
         if (["done", "cancelled", "error"].includes(pd.status)) {
           try { localStorage.removeItem(`onyx_active_run_${chatId}`); } catch (e) {}
-          const liveChat = allChats.find(c => c && c.id === chatId);
+          let liveChat = allChats.find(c => c && c.id === chatId);
           if (!liveChat || liveChat.messages.some(m => m.agentRunId === rid)) return;
-          const cards = (pd.events || []).filter(e => e.type === "tool_result").map(e => buildAgentToolCardHtml(e.data || {}, agentAutonomy, chatId)).join("");
+          // Refresh from disk first so we never duplicate a message the PC already saved
+          await loadChatsFromDisk();
+          liveChat = allChats.find(c => c && c.id === chatId);
+          if (!liveChat || liveChat.messages.some(m => m.agentRunId === rid)) {
+            if (currentChatId === chatId && !silent) renderMessages();
+            return;
+          }
+          const cards = (pd.events || []).filter(e => e.type === "tool_result").map(e => buildAgentToolCardHtml(e.data || {}, pd.agentMode || agentAutonomy, chatId)).join("");
           const planHtml = renderPlanChecklistHtml(pd.planSteps);
-          liveChat.messages.push({ role: "assistant", agentRunId: rid, thinking: pd.thinking || "", content: pd.content || (pd.error ? `*(${pd.error})*` : ""), toolCardsHtml: planHtml + cards, model: liveChat.model || currentModel, speed: pd.speed || "", time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+          liveChat.messages.push({ role: "assistant", agentRunId: rid, thinking: pd.thinking || "", content: pd.content || (pd.error ? `*(${pd.error})*` : ""), toolCardsHtml: planHtml + cards, model: pd.model || liveChat.model || currentModel, speed: pd.speed || "", cacheTokens: Number(pd.cacheTokens || 0), pauseReason: pd.pauseReason || "", pausedAtStep: Number(pd.pausedAtStep || 0), time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+          if (pd.promptEvalCount > 0) liveChat.lastPromptEval = Number(pd.promptEvalCount);
+          if (pd.cacheTokens > 0) liveChat.lastCacheTokens = Number(pd.cacheTokens);
           await saveChatToDisk(liveChat);
           if (currentChatId === chatId) renderMessages();
           return;
         }
 
-        // Still running or waiting_confirm -> attach live streaming UI bubble with full Confirm + Stop support!
-        showToast(t("chat.resumingRun"), "info", 2800);
+        // Still running or waiting_confirm -> refresh saved user prompt if needed, then attach live streaming bubble!
+        try { localStorage.setItem(`onyx_active_run_${chatId}`, rid); } catch (e) {}
+        if (silent) {
+          await loadChatsFromDisk();
+          if (currentChatId !== chatId || isGenerating) return;
+        }
+        const runMode = pd.agentMode || agentAutonomy;
+        showToast(t("chat.resumingRun"), "info", 2400);
         isGenerating = true;
         abortController = new AbortController();
         activeAgentRunId = rid;
@@ -8309,35 +8439,40 @@
 
         const inner = document.getElementById("chat-inner");
         const botDiv = document.createElement("div"); botDiv.className = "message assistant";
+        activeLiveStreamEl = botDiv;
+        activeLiveStreamChatId = chatId;
         const streamHeader = document.createElement("div"); streamHeader.className = "message-header";
         streamHeader.innerHTML = `<span class="stream-pulse-dot"></span><span>${escapeHtml(t("chat.agent"))} · ${escapeHtml(t("chat.resumingRun"))}</span>`;
         const bubble = document.createElement("div"); bubble.className = "message-bubble";
+        const ctxWarnSlot = document.createElement("div");
         const planSlot = document.createElement("div");
         const toolsSlot = document.createElement("div");
         const thinkDetails = document.createElement("details"); thinkDetails.className = "think-block"; thinkDetails.style.display = "none";
         thinkDetails.innerHTML = `<summary><span><span class="think-arrow">▶</span><span class="think-label-txt">${escapeHtml(t("chat.thinking"))}</span></span><span class="think-count-txt" style="font-size:11px; color:var(--text-muted);">0 ch</span></summary><div class="think-content"></div>`;
+        const thinkLabelEl = thinkDetails.querySelector(".think-label-txt");
+        const thinkCountEl = thinkDetails.querySelector(".think-count-txt");
+        const thinkContentEl = thinkDetails.querySelector(".think-content");
         const replySlot = document.createElement("div");
         const stepStatusEl = document.createElement("div");
-        bubble.append(planSlot, toolsSlot, thinkDetails, replySlot, stepStatusEl);
+        bubble.append(ctxWarnSlot, planSlot, toolsSlot, thinkDetails, replySlot, stepStatusEl);
         botDiv.append(streamHeader, bubble);
-        inner.appendChild(botDiv);
+        if (silent) renderMessages(); else inner.appendChild(botDiv);
         scrollChatToBottom(true);
 
-        let accCards = "", pThink = "", pReply = "", pSpeed = "";
+        let accCards = "", pThink = "", pReply = "", pSpeed = "", pCtxWarnHtml = "";
         try {
           const outcome = await pollDurableAgentRun({
-            runId: rid, chatId, mode: agentAutonomy, signal: abortController.signal,
+            runId: rid, chatId, mode: runMode, signal: abortController.signal,
             planSlot, toolsSlot, stepStatusEl,
             onDelta: (th, rp) => {
               pThink = th; pReply = rp;
-              if (th) {
-                thinkDetails.style.display = "block";
-                thinkDetails.querySelector(".think-count-txt").textContent = `${th.length} ch`;
-                thinkDetails.querySelector(".think-content").innerHTML = safeRenderMarkdown(th);
-              }
-              if (rp) replySlot.innerHTML = safeRenderMarkdown(rp.replace(/<agent_tool>[\s\S]*?(?:<\/agent_tool>|$)/g, "").trim());
+              renderLiveAgentStream({
+                thinkDetails, thinkLabelEl, thinkCountEl, thinkContentEl, replySlot, stepStatusEl,
+                partialThinking: th, partialReply: rp, isStillThinking: th.length > 0 && !rp, clearStatusOnReply: false
+              });
               scrollChatToBottom(false);
             },
+            onContextWarning: (cw) => { pCtxWarnHtml = buildContextWarningCardHtml(cw); ctxWarnSlot.innerHTML = pCtxWarnHtml; scrollChatToBottom(false); },
             onToolCard: (html) => { accCards += html; const tmp = document.createElement("div"); tmp.innerHTML = html.trim(); if (tmp.firstElementChild) toolsSlot.appendChild(tmp.firstElementChild); scrollChatToBottom(false); },
             onSpeed: (sp) => { pSpeed = sp; document.getElementById("speed-metric").textContent = sp; }
           });
@@ -8345,7 +8480,9 @@
             try { localStorage.removeItem(`onyx_active_run_${chatId}`); } catch (e) {}
             const liveChat = allChats.find(c => c && c.id === chatId);
             if (liveChat && !liveChat.messages.some(m => m.agentRunId === rid)) {
-              liveChat.messages.push({ role: "assistant", agentRunId: rid, thinking: pThink, content: pReply || (outcome.error ? `*(${outcome.error})*` : (outcome.status === "cancelled" ? `*(${t("chat.stopped")})*` : "")), toolCardsHtml: (planSlot.innerHTML || "") + accCards, model: liveChat.model || currentModel, speed: pSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+              if (outcome.promptEvalCount > 0) liveChat.lastPromptEval = Number(outcome.promptEvalCount);
+              if (outcome.cacheTokens > 0) liveChat.lastCacheTokens = Number(outcome.cacheTokens);
+              liveChat.messages.push({ role: "assistant", agentRunId: rid, thinking: pThink, content: pReply || (outcome.error ? `*(${outcome.error})*` : (outcome.status === "cancelled" ? `*(${t("chat.stopped")})*` : "")), contextWarningHtml: pCtxWarnHtml, toolCardsHtml: (planSlot.innerHTML || "") + accCards, model: pd.model || liveChat.model || currentModel, speed: pSpeed, cacheTokens: Number(outcome.cacheTokens || 0), pauseReason: outcome.pauseReason || "", pausedAtStep: Number(outcome.pausedAtStep || 0), time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
               await saveChatToDisk(liveChat);
             }
             if (currentChatId === chatId) renderMessages();
@@ -8354,13 +8491,17 @@
           showToast(e.message || t("chat.genFailed"), "error");
         } finally {
           isGenerating = false;
+          activeLiveStreamEl = null;
+          activeLiveStreamChatId = "";
           if (!activeAgentRunDetached) activeAgentRunId = "";
           activeAgentRunDetached = false;
           document.getElementById("send-btn").style.display = "inline-flex";
           document.getElementById("stop-btn").style.display = "none";
           abortController = null;
         }
-      } catch (e) {}
+      } catch (e) {} finally {
+        activeRunCheckInFlight = false;
+      }
     }
 
     async function bootstrapAuthenticatedApp() {
@@ -8374,7 +8515,13 @@
       if (allChats.length === 0) createNewChat(false); else selectChat(allChats[0].id);
       if (currentRole === "admin" && getCurrentChat()) resumeActiveAgentRunIfAny(getCurrentChat());
       updateGpuTelemetry();
-      if (!telemetryTimer) telemetryTimer = setInterval(updateGpuTelemetry, 3500);
+      if (!telemetryTimer) telemetryTimer = setInterval(() => {
+        updateGpuTelemetry();
+        if (document.visibilityState === "visible" && !isGenerating && currentRole === "admin" && !document.getElementById("auth-lock-overlay")?.classList.contains("open")) {
+          const curC = getCurrentChat();
+          if (curC) resumeActiveAgentRunIfAny(curC, true);
+        }
+      }, 3500);
       if (currentRole === "admin") {
         setTimeout(() => {
           if (currentRole === "admin") {
