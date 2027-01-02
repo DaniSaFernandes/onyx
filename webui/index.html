@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.7.3"></script>
+  <script src="/i18n.js?v=1.7.4"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -2456,6 +2456,24 @@
     .citation-modal-body { background:#0f0f0f; border:1px solid #262626; border-radius:9px; padding:12px; font-size:13px; line-height:1.58; color:var(--text-primary); white-space:pre-wrap; max-height:46vh; overflow-y:auto; }
     .voice-live-preview { font-size:11.5px; color:#93c5fd; padding:4px 10px; font-style:italic; display:none; }
     .voice-live-preview.open { display:block; }
+    .arena-vote-bar { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:8px; padding:8px; border:1px solid var(--border); border-radius:10px; background:var(--bg-elevated); flex-wrap:wrap; }
+    .arena-elo-delta { font-size:11px; font-weight:600; margin-left:4px; }
+    .arena-elo-delta.pos { color:#34d399; }
+    .arena-elo-delta.neg { color:#fca5a5; }
+    .mem-item-row { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; padding:7px 9px; border:1px solid var(--border); border-radius:8px; background:var(--bg-elevated); font-size:12px; }
+    .mem-item-text { flex:1; word-break:break-word; color:var(--text-primary); }
+    .mem-item-meta { font-size:10.5px; color:var(--text-muted); margin-top:2px; }
+    .research-card { border:1px solid var(--border); border-radius:12px; padding:12px 14px; background:var(--bg-elevated); margin-top:6px; }
+    .research-head { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12.5px; font-weight:600; margin-bottom:8px; }
+    .research-queries { display:flex; flex-wrap:wrap; gap:5px; margin:6px 0; }
+    .research-q-pill { font-size:11px; padding:2px 8px; border-radius:999px; border:1px solid var(--border); color:var(--text-secondary); background:var(--bg-main); }
+    .research-sources { display:flex; flex-direction:column; gap:4px; margin-top:8px; font-size:11.5px; color:var(--text-secondary); }
+    .research-sources a { color:#93c5fd; text-decoration:none; }
+    .research-sources a:hover { text-decoration:underline; }
+    .contract-pill { display:inline-flex; align-items:center; gap:4px; font-size:10.5px; padding:1px 7px; border-radius:999px; border:1px solid var(--border); color:var(--text-muted); margin-left:6px; }
+    .arena-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
+    .arena-table th, .arena-table td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); }
+    .arena-table th { color:var(--text-muted); font-weight:500; font-size:11px; }
   </style>
 </head>
 <body>
@@ -2574,9 +2592,14 @@
     <div class="composer-wrap">
       <div class="composer-inner" style="position:relative;">
         <div class="slash-popover" id="slash-prompt-popover" onclick="event.stopPropagation()"></div>
-        <div class="compare-bar" id="compare-bar">
+        <div class="compare-bar" id="compare-bar" style="flex-wrap:wrap;">
           <span data-i18n="compare.with">Compare with:</span>
           <select class="browser-select" id="compare-model-select" style="flex:1; min-width:140px;"></select>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:11.5px; color:var(--text-secondary); cursor:pointer;">
+            <input type="checkbox" id="compare-blind-chk" checked />
+            <span data-i18n="arena.blind">Blind</span>
+          </label>
+          <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="openArenaLeaderboardModal()" data-i18n="arena.leaderboardBtn">Elo</button>
           <button type="button" class="icon-btn" style="width:22px;height:22px;font-size:12px;" onclick="toggleCompareMode(false)">✕</button>
         </div>
         <div class="model-picker-popover" id="model-picker-popover" onclick="event.stopPropagation()"></div>
@@ -2617,8 +2640,12 @@
               <span id="tools-pop-ws-state" style="font-size:11px; color:var(--text-muted);"></span>
             </button>
             <button type="button" class="tools-pop-item" id="tools-pop-cmp-btn" onclick="closeComposerToolsPopover(); toggleCompareMode();">
-              <span data-i18n="compare.title">Compare two models side by side</span>
+              <span data-i18n="arena.menuBtn">Blind Model Arena (A/B)</span>
               <span id="tools-pop-cmp-state" style="font-size:11px; color:var(--text-muted);"></span>
+            </button>
+            <button type="button" class="tools-pop-item" id="tools-pop-research-btn" onclick="closeComposerToolsPopover(); startResearchPrompt();">
+              <span data-i18n="research.menuBtn">Deep Research (/research)</span>
+              <span style="font-size:11px; color:var(--text-muted);">🔎</span>
             </button>
             <button type="button" class="tools-pop-item" id="tools-pop-img-btn" onclick="closeComposerToolsPopover(); startImaginePrompt();">
               <span data-i18n="imgGen.menuBtn">Generate image (/imagine)</span>
@@ -2757,7 +2784,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.3</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.4</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -2857,6 +2884,22 @@
             <input type="file" id="backup-import-input" accept=".zip" style="display:none;" onchange="handleBackupImportFile(event)" />
           </div>
           <div class="hint-text" id="backup-status-msg" style="font-size:11px;"></div>
+        </div>
+        <div class="field-group" id="memory-settings-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="memory.title">Persistent Memory</span><span class="model-tag-pill" id="memory-count-pill">0</span></span>
+            <label style="display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
+              <input type="checkbox" id="memory-enabled-chk" checked onchange="toggleMemoryEnabled(this.checked)" />
+              <span data-i18n="memory.autoLabel">Auto-use &amp; remember</span>
+            </label>
+          </label>
+          <div class="hint-text" data-i18n="memory.hint">Saves facts and preferences you explicitly share across chats. Uses deterministic conflict rules (no vector DB needed).</div>
+          <div class="field-row" style="gap:6px; margin-top:6px;">
+            <input type="text" class="field-input" id="memory-add-input" placeholder="e.g. Always reply in English with concise bullet points" data-i18n-placeholder="memory.placeholder" style="flex:1;" onkeydown="if(event.key==='Enter') addManualMemory();" />
+            <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:11.5px;" onclick="addManualMemory()" data-i18n="memory.addBtn">Add</button>
+            <button type="button" class="btn-secondary" style="padding:6px 10px; font-size:11.5px;" onclick="tidyMemories()" data-i18n="memory.tidyBtn">Tidy</button>
+          </div>
+          <div id="memory-list-wrap" style="display:flex; flex-direction:column; gap:5px; margin-top:6px; max-height:190px; overflow-y:auto;"></div>
         </div>
         <div class="field-row" id="admin-chats-mgmt-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
           <button type="button" class="btn-secondary" onclick="exportAllChatsJson()" data-i18n="settings.exportAll">Export All (.json)</button>
@@ -3204,6 +3247,41 @@
           </div>
           <div class="sys-item-list" id="mcp-servers-list"><div class="sys-item-empty" data-i18n="mcp.empty">No MCP servers configured.</div></div>
         </div>
+        <div class="field-group" id="llama-server-section" style="border-top:1px solid var(--border); padding-top:12px;">
+          <label class="field-label">
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="llama.title">Native llama-server (Optional)</span><span class="rt-badge" id="llama-status-badge">Off</span></span>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadLlamaStatus()" data-i18n="llama.refresh">Refresh</button>
+          </label>
+          <div class="hint-text" data-i18n="llama.hint">Run GGUF models directly with official ggml-org/llama.cpp binaries (SHA-256 verified) alongside or without Ollama.</div>
+          <div id="llama-install-bar" class="field-row" style="gap:6px; flex-wrap:wrap; margin-top:6px;">
+            <select class="browser-select" id="llama-variant-select" style="min-width:110px;">
+              <option value="">Auto GPU</option>
+              <option value="cuda">CUDA 12</option>
+              <option value="vulkan">Vulkan</option>
+              <option value="cpu">CPU</option>
+            </select>
+            <button type="button" class="btn-secondary" id="llama-install-btn" style="padding:5px 10px; font-size:11.5px;" onclick="installLlamaPrebuilt()" data-i18n="llama.installBtn">Install prebuilt</button>
+            <span id="llama-exe-hint" class="hint-text" style="font-size:11px;"></span>
+          </div>
+          <div class="pull-progress-wrap" id="llama-dl-progress-wrap" style="margin-top:6px;">
+            <div class="pull-progress-label" style="gap:8px;"><span id="llama-dl-label" style="flex:1;">Downloading...</span><span id="llama-dl-pct">0%</span><button type="button" class="btn-secondary" id="llama-dl-cancel-btn" style="padding:1px 7px; font-size:10.5px; display:none;" onclick="cancelHfGgufDownload()" data-i18n="llama.cancelDlBtn">Cancel</button></div>
+            <div class="vram-bar-bg"><div class="vram-bar-fill" id="llama-dl-bar"></div></div>
+          </div>
+          <div id="llama-controls-wrap" style="display:none; flex-direction:column; gap:6px; margin-top:6px;">
+            <div class="field-row" style="gap:6px; flex-wrap:wrap;">
+              <select class="browser-select" id="llama-model-select" style="flex:1; min-width:180px;" onchange="updateLlamaModelMeta()"></select>
+              <button type="button" class="btn-primary" id="llama-start-btn" style="padding:5px 12px; font-size:11.5px;" onclick="startLlamaServer()" data-i18n="llama.startBtn">Start</button>
+              <button type="button" class="btn-secondary" id="llama-stop-btn" style="padding:5px 10px; font-size:11.5px; display:none;" onclick="stopLlamaServer()" data-i18n="llama.stopBtn">Stop</button>
+            </div>
+            <div class="field-row" style="gap:8px; flex-wrap:wrap; font-size:11.5px;">
+              <label>ctx <select class="browser-select" id="llama-ctx-select" style="padding:2px 6px;"><option value="4096">4K</option><option value="8192" selected>8K</option><option value="16384">16K</option><option value="32768">32K</option></select></label>
+              <label>ngl <input type="number" class="field-input" id="llama-ngl-input" value="-1" min="-1" max="200" style="width:58px; padding:2px 6px;" title="-1 = all GPU layers" /></label>
+              <label>KV <select class="browser-select" id="llama-kv-select" style="padding:2px 6px;"><option value="q8_0" selected>q8_0</option><option value="f16">f16</option><option value="q4_0">q4_0</option></select></label>
+              <label style="display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="llama-fa-chk" checked /> FA</label>
+            </div>
+            <div id="llama-model-meta" class="hint-text" style="font-size:11px;"></div>
+          </div>
+        </div>
         <div class="field-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
           <button type="button" class="btn-secondary" id="unload-vram-btn" onclick="unloadAllModels(this)" data-i18n="system.unloadVram">Unload VRAM</button>
           <button type="button" class="btn-danger" onclick="closeSettingsModal(); openShutdownModal();" data-i18n="system.shutdownAll">⏻ Shut Down All</button>
@@ -3446,6 +3524,23 @@
 
   <!-- Toast Notifications -->
   <div class="toast-container" id="toast-container"></div>
+
+  <div class="modal-overlay" id="arena-leaderboard-modal" role="dialog" aria-modal="true" style="z-index:330;" onclick="if(event.target===this) closeArenaLeaderboardModal();">
+    <div class="modal-card" style="max-width:560px; width:94%;">
+      <div class="modal-header">
+        <span data-i18n="arena.leaderboardTitle">Arena Elo Leaderboard</span>
+        <button type="button" class="icon-btn" onclick="closeArenaLeaderboardModal()">✕</button>
+      </div>
+      <div style="padding:12px 16px;">
+        <div class="hint-text" id="arena-lb-summary"></div>
+        <div id="arena-lb-body" style="max-height:360px; overflow-y:auto; margin-top:6px;"></div>
+        <div class="field-row" style="justify-content:space-between; margin-top:12px;">
+          <button type="button" class="btn-secondary" id="arena-reset-btn" style="color:#fca5a5; display:none;" onclick="resetArenaLeaderboard()" data-i18n="arena.resetBtn">Reset Elo</button>
+          <button type="button" class="btn-primary" onclick="closeArenaLeaderboardModal()" data-i18n="common.close">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script>
     let MODEL_CATALOG = {};
@@ -3722,6 +3817,10 @@
       if (msSec) msSec.style.display = isRestricted ? "none" : "flex";
       const ttSec = document.getElementById("admin-tool-toggles-section");
       if (ttSec) ttSec.style.display = isRestricted ? "none" : "flex";
+      const memSec = document.getElementById("memory-settings-section");
+      if (memSec) memSec.style.display = isGuest ? "none" : "block";
+      const memChk = document.getElementById("memory-enabled-chk");
+      if (memChk) memChk.disabled = (currentRole !== "admin");
       const fbBtn = document.getElementById("sidebar-feedback-btn");
       if (fbBtn) fbBtn.style.display = isGuest ? "none" : "flex";
       const fbRow = document.getElementById("admin-feedback-row");
@@ -3890,6 +3989,7 @@
       switchSettingsTab(tab);
       loadVoicePrefs();
       loadPromptLibrary();
+      if (currentRole === "admin" || currentRole === "member") loadMemories();
       if (currentRole === "admin") {
         fetchSystemProfile();
         fetchNetworkInfo();
@@ -3906,6 +4006,7 @@
         loadRagStatus();
         loadBgJobs();
         loadMcpServers();
+        loadLlamaStatus();
         if (!updateStatusCache) checkForUpdates(false, false); else renderUpdateUI();
         updateCtxUI();
       }
@@ -3914,7 +4015,7 @@
     }
     function closeSettingsModal() { document.getElementById("settings-modal").classList.remove("open"); }
     function getFeedbackSysInfoText() {
-      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.3").replace(/^v/i, "");
+      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.4").replace(/^v/i, "");
       const sp = systemProfile || {};
       const lines = [
         `Onyx version: v${ver}`,
@@ -4727,6 +4828,12 @@
         if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
         const tags = Array.isArray(d.tags) ? d.tags : [];
         browserTagsCache.set(key, tags);
+        if (!window.browserTagsMetaCache) window.browserTagsMetaCache = new Map();
+        window.browserTagsMetaCache.set(key, {
+          mmprojFile: d.mmprojFile || "",
+          mmprojSizeGb: d.mmprojSizeGb || 0,
+          ggufLayout: d.ggufLayout || {}
+        });
         if (browserDetailModel && browserDetailModel.id === modelObj.id) renderBrowserDetail();
       } catch (e) {
         dv.innerHTML = `<div class="browser-empty" style="color:#fca5a5;">${escapeHtml(e.message || t("browser.tagsFailed"))}</div>`;
@@ -4792,6 +4899,10 @@
             const fCls = fd ? fd.status : tg.fitStatus;
             const fitText = formatDetailFitLabel(tg);
             const recPill = tg.recommended ? `<span class="rt-badge live">★ ${escapeHtml(t("browser.bestForPc"))}</span>` : "";
+            const exactBadge = fd && fd.exactKv ? `<span class="rt-badge" style="font-size:10px; padding:1px 5px;" title="Exact GGUF KV header">KV</span>` : "";
+            const ggufDlBtn = (m.source === "hf" && currentRole === "admin")
+              ? `<button type="button" class="btn-secondary" style="padding:5px 9px; font-size:11px;" data-detail-gguf-repo="${escapeHtml(m.id)}" data-detail-gguf-quant="${escapeHtml(tg.tag)}" title="${escapeHtml(t("llama.dlGgufTitle"))}">GGUF</button>`
+              : "";
             const actBtn = isInst && !pulling
               ? `<span class="model-installed-pill">${escapeHtml(t("models.installedPill"))}</span>`
               : `<button type="button" class="${tg.recommended ? "btn-primary" : "btn-secondary"}" style="padding:5px 14px; font-size:12px; min-width:80px;" data-detail-pull="${escapeHtml(tg.pullTag)}" data-detail-slug="${slug}" ${pulling ? "disabled" : ""}>${escapeHtml(pulling ? t("models.installing") : t("models.install"))}</button>`;
@@ -4801,7 +4912,7 @@
                   <div class="quant-info">
                     <div class="quant-name-line">
                       <span class="quant-name">${escapeHtml(tg.tag)}</span>
-                      ${recPill}
+                      ${recPill}${exactBadge}
                     </div>
                     <span class="quant-hint">${escapeHtml(getQuantHintLabel(tg.hintKey))}</span>
                   </div>
@@ -4811,7 +4922,7 @@
                     </div>
                     ${tg.sizeGb > 0 ? `<div class="quant-bar"><div class="quant-bar-fill ${escapeHtml(fCls)}" style="width:${gpuPct}%;"></div></div><span class="hint-text" style="font-size:10.5px;">${escapeHtml(fitText)}</span>` : ""}
                   </div>
-                  ${actBtn}
+                  <div style="display:flex; gap:5px; align-items:center;">${ggufDlBtn}${actBtn}</div>
                 </div>
                 <div class="pull-progress-wrap ${pulling ? "active" : ""}" id="pull-wrap-${slug}">
                   <div class="pull-progress-label"><span id="pull-status-${slug}">${escapeHtml(prog.status)}</span><span id="pull-pct-${slug}">${Math.round(prog.pct || 0)}%</span></div>
@@ -4820,6 +4931,10 @@
               </div>`;
           }).join("");
 
+      const metaPair = (window.browserTagsMetaCache && window.browserTagsMetaCache.get(key)) || {};
+      const mmBanner = metaPair.mmprojFile
+        ? `<div class="hint-text" style="font-size:11px; color:#34d399; margin-bottom:8px;">✓ ${escapeHtml(t("browser.mmprojPaired"))}: <code>${escapeHtml(metaPair.mmprojFile)}</code> (${metaPair.mmprojSizeGb || "?"} GB)</div>`
+        : "";
       dv.innerHTML = `
         <div class="browser-detail-head">
           <div>
@@ -4840,6 +4955,7 @@
           </label>
         </div>
         ${m.description ? `<div class="browser-detail-desc">${escapeHtml(m.description)}</div>` : ""}
+        ${mmBanner}
         ${sortBar}
         <div class="quant-list">${rowsHtml}</div>`;
 
@@ -4850,6 +4966,9 @@
       });
       dv.querySelectorAll("[data-detail-pull]").forEach(btn => {
         btn.addEventListener("click", () => pullModel(btn.dataset.detailPull, btn.dataset.detailSlug, btn, false));
+      });
+      dv.querySelectorAll("[data-detail-gguf-repo]").forEach(btn => {
+        btn.addEventListener("click", () => downloadHfGgufDirect(btn.dataset.detailGgufRepo, btn.dataset.detailGgufQuant, btn));
       });
     }
 
@@ -5281,12 +5400,12 @@
         if (hint) hint.textContent = t("toolCfg.hintAuto");
         if (grid) grid.style.display = "none";
       } else if (prof === "all") {
-        const tot = groups.reduce((s, g) => s + (Number(g.count) || 0), 0) || 29;
+        const tot = groups.reduce((s, g) => s + (Number(g.count) || 0), 0) || 31;
         if (hint) hint.textContent = t("toolCfg.hintAll", { n: tot, tok: Math.round(tot * 68) });
         if (grid) grid.style.display = "none";
       } else {
         const activeCnt = groups.reduce((s, g) => s + (toolSettingsState.enabledToolGroups[g.id] ? (Number(g.count) || 0) : 0), 0);
-        const tot = groups.reduce((s, g) => s + (Number(g.count) || 0), 0) || 29;
+        const tot = groups.reduce((s, g) => s + (Number(g.count) || 0), 0) || 31;
         if (hint) hint.textContent = t("toolCfg.hintCustom", { a: activeCnt, n: tot, tok: Math.round(activeCnt * 68) });
         if (grid) {
           grid.style.display = "grid";
@@ -6493,6 +6612,16 @@
         return;
       }
 
+      // Intercept /research <topic> for multi-step Deep Research report
+      if (/^\/research\s+/i.test(text) && currentImages.length === 0 && currentFiles.length === 0) {
+        if (currentRole === "guest") { showToast(t("research.accountOnly"), "warn"); return; }
+        const topic = text.replace(/^\/research\s+/i, "").trim();
+        if (!topic) return;
+        if (!isOverride) { input.value = ""; input.style.height = "auto"; }
+        await runDeepResearchInChat(topic);
+        return;
+      }
+
       let chat = getCurrentChat();
       if (!chat || !Array.isArray(chat.messages)) { createNewChat(false); chat = getCurrentChat(); }
       if (!chat) { showToast(t("chat.initError"), "error"); return; }
@@ -6966,7 +7095,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.3");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.4");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -7307,7 +7436,9 @@
         for (const ev of (pd.events || [])) {
           const ed = ev.data || {};
           if (ev.type === "step_start") {
-            stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.generatingStep", { n: ed.step || 1 }))} (${ed.step || 1}/${ed.maxSteps || getAgentMaxSteps()})</span>`;
+            const tc = pd.turnContract;
+            const tcBadge = tc && tc.toolCount ? `<span class="contract-pill" title="${escapeHtml((tc.activeGroups || []).join(', '))}">${tc.toolCount} tools · ~${tc.estTokens}t${tc.compactApplied ? ' · compact' : ''}</span>` : "";
+            stepStatusEl.innerHTML = `<span style="color:var(--text-muted);">${escapeHtml(t("chat.generatingStep", { n: ed.step || 1 }))} (${ed.step || 1}/${ed.maxSteps || getAgentMaxSteps()})</span>${tcBadge}`;
           } else if (ev.type === "delta") {
             lastLiveThink = ed.thinking || ""; lastLiveReply = ed.content || "";
             onDelta(lastLiveThink, lastLiveReply);
@@ -8472,7 +8603,10 @@
       const val = el.value || "";
       if (!val.startsWith("/") || val.includes(" ") || val.includes("\n") || el.selectionStart !== val.length) { pop.classList.remove("open"); return; }
       const q = val.toLowerCase();
-      slashMatches = promptLibCache.filter(p => (p.slash || "").toLowerCase().startsWith(q) || getLocalizedPromptTitle(p).toLowerCase().includes(q.slice(1)));
+      const builtins = [];
+      if (currentRole !== "guest") builtins.push({ slash: "/research", title: t("research.menuBtn"), content: "/research {{cursor}}", builtin: true });
+      if (currentRole === "admin") builtins.push({ slash: "/imagine", title: t("imgGen.menuBtn"), content: "/imagine {{cursor}}", builtin: true });
+      slashMatches = [...builtins, ...promptLibCache].filter(p => (p.slash || "").toLowerCase().startsWith(q) || getLocalizedPromptTitle(p).toLowerCase().includes(q.slice(1)));
       if (slashMatches.length === 0) { pop.classList.remove("open"); return; }
       slashActiveIdx = 0;
       renderSlashPopover();
@@ -8577,27 +8711,39 @@
       }
     }
     async function runSideBySideCompare(chat, modelA, modelB, finalPromptText, userMsgObj, sourcesHtml, sourcesSlot, bubble, stepStatusEl, streamHeader) {
-      streamHeader.innerHTML = `<span class="stream-pulse-dot"></span><span>${escapeHtml(t("compare.running"))}</span>`;
+      const isBlind = !!document.getElementById("compare-blind-chk")?.checked;
+      // Randomize left/right slots when Blind Arena mode is active to remove position bias
+      let leftModel = modelA, rightModel = modelB;
+      if (isBlind && Math.random() < 0.5) { leftModel = modelB; rightModel = modelA; }
+      streamHeader.innerHTML = `<span class="stream-pulse-dot"></span><span>${escapeHtml(isBlind ? t("arena.runningBlind") : t("compare.running"))}</span>`;
       stepStatusEl.innerHTML = "";
       compareAbortControllers = [];
       compareRequestIds = [];
-      const metaA = MODEL_CATALOG[modelA] || { shortName: modelA, isCloud: false };
-      const metaB = MODEL_CATALOG[modelB] || { shortName: modelB, isCloud: false };
+      const metaA = MODEL_CATALOG[leftModel] || { shortName: leftModel, isCloud: false };
+      const metaB = MODEL_CATALOG[rightModel] || { shortName: rightModel, isCloud: false };
       const grid = document.createElement("div"); grid.className = "compare-grid";
+      const cmpUid = "cmp_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      grid.dataset.cmpUid = cmpUid;
       const makePane = (mMeta, side) => {
-        const pane = document.createElement("div"); pane.className = "compare-pane";
-        pane.innerHTML = `<div class="compare-pane-head"><span>${escapeHtml(mMeta.shortName)} <span class="cloud-pill-tag ${mMeta.isCloud ? 'cloud' : 'local'}">${mMeta.isCloud ? 'Cloud' : 'Local'}</span><div class="cmp-stats" id="cmp-stats-${side}">…</div></span><button type="button" class="btn-secondary" style="padding:2px 8px; font-size:11px;" id="cmp-keep-${side}" disabled>${escapeHtml(t("compare.keep"))}</button></div><details class="think-block" id="cmp-think-${side}" style="display:none;"><summary><span class="think-arrow">▶</span>${escapeHtml(t("chat.reasoning"))}</summary><div class="think-content" id="cmp-think-body-${side}"></div></details><div class="compare-pane-body" id="cmp-body-${side}">…</div>`;
+        const label = isBlind ? (side === "a" ? t("arena.modelA") : t("arena.modelB")) : mMeta.shortName;
+        const badgeHtml = isBlind ? `<span class="cloud-pill-tag local">${escapeHtml(t("arena.hidden"))}</span>` : `<span class="cloud-pill-tag ${mMeta.isCloud ? 'cloud' : 'local'}">${mMeta.isCloud ? 'Cloud' : 'Local'}</span>`;
+        const pane = document.createElement("div"); pane.className = "compare-pane"; pane.dataset.side = side;
+        pane.innerHTML = `<div class="compare-pane-head"><span data-role="head">${escapeHtml(label)} ${badgeHtml}<div class="cmp-stats" data-role="stats">…</div></span><button type="button" class="btn-secondary" style="padding:2px 8px; font-size:11px;" data-role="keep" disabled>${escapeHtml(t("compare.keep"))}</button></div><details class="think-block" data-role="think-wrap" style="display:none;"><summary><span class="think-arrow">▶</span>${escapeHtml(t("chat.reasoning"))}</summary><div class="think-content" data-role="think-body"></div></details><div class="compare-pane-body" data-role="body">…</div>`;
         return pane;
       };
       grid.append(makePane(metaA, "a"), makePane(metaB, "b"));
-      bubble.innerHTML = ""; if (sourcesHtml) bubble.appendChild(sourcesSlot); bubble.appendChild(grid);
+      const qSide = (side, role) => grid.querySelector(`[data-side="${side}"] [data-role="${role}"]`);
+      const voteBar = document.createElement("div");
+      voteBar.className = "arena-vote-bar";
+      voteBar.style.display = "none";
+      bubble.innerHTML = ""; if (sourcesHtml) bubble.appendChild(sourcesSlot); bubble.appendChild(grid); bubble.appendChild(voteBar);
       const resA = { text: "", think: "", speed: "", err: "" };
       const resB = { text: "", think: "", speed: "", err: "" };
       const streamOne = async (modelId, side, outRef) => {
-        const bodyEl = document.getElementById(`cmp-body-${side}`);
-        const statsEl = document.getElementById(`cmp-stats-${side}`);
-        const thWrap = document.getElementById(`cmp-think-${side}`);
-        const thBody = document.getElementById(`cmp-think-body-${side}`);
+        const bodyEl = qSide(side, "body");
+        const statsEl = qSide(side, "stats");
+        const thWrap = qSide(side, "think-wrap");
+        const thBody = qSide(side, "think-body");
         const ac = new AbortController(); const rid = mintRequestId();
         compareAbortControllers.push(ac); compareRequestIds.push(rid);
         const t0 = performance.now();
@@ -8605,7 +8751,7 @@
           const apiMessages = chat.messages.map(m => ({ role: m.role, content: m.content || "" }));
           const r = await fetch("/api/chat-stream", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ requestId: rid, model: modelId, messages: apiMessages, agentEnabled: false, thinkMode, thinkEnabled, stream: true }),
+            body: JSON.stringify({ requestId: rid, model: modelId, messages: apiMessages, agentEnabled: false, isArena: true, thinkMode, thinkEnabled, stream: true }),
             signal: ac.signal
           });
           if (!r.ok) throw new Error(`HTTP ${r.status}`);
@@ -8632,7 +8778,7 @@
           const secs = ((performance.now() - t0) / 1000).toFixed(1);
           if (statsEl) statsEl.textContent = `${outRef.speed ? outRef.speed + " t/s · " : ""}${secs}s`;
           enhanceCodeBlocks(bodyEl);
-          const kb = document.getElementById(`cmp-keep-${side}`);
+          const kb = qSide(side, "keep");
           if (kb && outRef.text) kb.disabled = false;
         } catch (err) {
           outRef.err = err.name === "AbortError" ? t("chat.stopped") : (err.message || "Failed");
@@ -8642,10 +8788,10 @@
       };
       const bothLocal = (!metaA.isCloud && !metaB.isCloud);
       if (bothLocal) {
-        await streamOne(modelA, "a", resA);
-        await streamOne(modelB, "b", resB);
+        await streamOne(leftModel, "a", resA);
+        await streamOne(rightModel, "b", resB);
       } else {
-        await Promise.all([streamOne(modelA, "a", resA), streamOne(modelB, "b", resB)]);
+        await Promise.all([streamOne(leftModel, "a", resA), streamOne(rightModel, "b", resB)]);
       }
       compareAbortControllers = []; compareRequestIds = [];
       const commitChoice = async (mId, outRef) => {
@@ -8654,13 +8800,369 @@
         await saveChatToDisk(lc);
         renderMessages();
       };
-      document.getElementById("cmp-keep-a").onclick = () => commitChoice(modelA, resA);
-      document.getElementById("cmp-keep-b").onclick = () => commitChoice(modelB, resB);
+      const revealNames = (eloRes) => {
+        const dA = eloRes ? `<span class="arena-elo-delta ${eloRes.deltaA >= 0 ? 'pos' : 'neg'}">${eloRes.deltaA >= 0 ? '+' : ''}${eloRes.deltaA} Elo (${eloRes.eloA})</span>` : "";
+        const dB = eloRes ? `<span class="arena-elo-delta ${eloRes.deltaB >= 0 ? 'pos' : 'neg'}">${eloRes.deltaB >= 0 ? '+' : ''}${eloRes.deltaB} Elo (${eloRes.eloB})</span>` : "";
+        const hA = qSide("a", "head");
+        const hB = qSide("b", "head");
+        const sATxt = qSide("a", "stats")?.textContent || "";
+        const sBTxt = qSide("b", "stats")?.textContent || "";
+        if (hA) hA.innerHTML = `${escapeHtml(metaA.shortName)} <span class="cloud-pill-tag ${metaA.isCloud ? 'cloud' : 'local'}">${metaA.isCloud ? 'Cloud' : 'Local'}</span>${dA}<div class="cmp-stats" data-role="stats">${escapeHtml(sATxt)}</div>`;
+        if (hB) hB.innerHTML = `${escapeHtml(metaB.shortName)} <span class="cloud-pill-tag ${metaB.isCloud ? 'cloud' : 'local'}">${metaB.isCloud ? 'Cloud' : 'Local'}</span>${dB}<div class="cmp-stats" data-role="stats">${escapeHtml(sBTxt)}</div>`;
+      };
+      const recordVote = async (winner) => {
+        try {
+          const vr = await fetch("/api/arena/vote", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ modelA: leftModel, modelB: rightModel, winner, isBlind, prompt: finalPromptText.slice(0, 120) })
+          });
+          const vd = await vr.json();
+          if (vd.ok) {
+            revealNames(vd);
+            voteBar.innerHTML = `<span style="font-size:12px; color:#34d399;">✓ ${escapeHtml(t("arena.voteSaved"))}</span><button type="button" class="btn-secondary" style="padding:3px 10px; font-size:11px;" onclick="openArenaLeaderboardModal()">${escapeHtml(t("arena.leaderboardBtn"))}</button>`;
+          }
+        } catch (e) { showToast(e.message || "Vote failed", "error"); }
+      };
+      if (resA.text && resB.text) {
+        voteBar.style.display = "flex";
+        const bA = document.createElement("button"); bA.type = "button"; bA.className = "btn-secondary"; bA.style.cssText = "padding:4px 12px; font-size:12px;"; bA.textContent = isBlind ? t("arena.voteA") : `${metaA.shortName} wins`; bA.onclick = () => recordVote("a");
+        const bT = document.createElement("button"); bT.type = "button"; bT.className = "btn-secondary"; bT.style.cssText = "padding:4px 12px; font-size:12px;"; bT.textContent = t("arena.voteTie"); bT.onclick = () => recordVote("tie");
+        const bB = document.createElement("button"); bB.type = "button"; bB.className = "btn-secondary"; bB.style.cssText = "padding:4px 12px; font-size:12px;"; bB.textContent = isBlind ? t("arena.voteB") : `${metaB.shortName} wins`; bB.onclick = () => recordVote("b");
+        voteBar.append(bA, bT, bB);
+      }
+      qSide("a", "keep").onclick = () => { if (isBlind) revealNames(null); commitChoice(leftModel, resA); };
+      qSide("b", "keep").onclick = () => { if (isBlind) revealNames(null); commitChoice(rightModel, resB); };
       const retryBtn = document.createElement("button");
       retryBtn.type = "button"; retryBtn.className = "btn-secondary"; retryBtn.style.cssText = "padding:2px 8px; font-size:11px; margin-left:8px;"; retryBtn.textContent = t("compare.retryBoth");
       retryBtn.onclick = () => runSideBySideCompare(chat, modelA, modelB, finalPromptText, userMsgObj, sourcesHtml, sourcesSlot, bubble, stepStatusEl, streamHeader);
-      streamHeader.innerHTML = `<span>${escapeHtml(t("compare.pickWinner"))}</span>`;
+      streamHeader.innerHTML = `<span>${escapeHtml(isBlind ? t("arena.voteToReveal") : t("compare.pickWinner"))}</span>`;
       streamHeader.appendChild(retryBtn);
+    }
+
+    /* ===== Persistent Memory, Deep Research, Arena Elo & Optional llama-server ===== */
+    async function loadMemories() {
+      const wrap = document.getElementById("memory-list-wrap");
+      const pill = document.getElementById("memory-count-pill");
+      const chk = document.getElementById("memory-enabled-chk");
+      if (!wrap) return;
+      try {
+        const r = await fetch("/api/memories", { cache: "no-store" });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return;
+        if (pill) pill.textContent = String(d.count || 0);
+        if (chk) chk.checked = d.enabled !== false;
+        const list = Array.isArray(d.memories) ? d.memories : [];
+        if (list.length === 0) {
+          wrap.innerHTML = `<div class="hint-text" style="font-size:11px;">${escapeHtml(t("memory.empty"))}</div>`;
+          return;
+        }
+        wrap.innerHTML = list.map(m => `
+          <div class="mem-item-row">
+            <div class="mem-item-text">
+              <div>${escapeHtml(m.text)}</div>
+              <div class="mem-item-meta">${escapeHtml(m.category || "fact")} · ${escapeHtml(m.source || "manual")}</div>
+            </div>
+            <button type="button" class="btn-secondary" style="padding:2px 7px; font-size:11px; color:#fca5a5;" onclick="deleteMemory('${escapeHtml(m.id)}')">✕</button>
+          </div>`).join("");
+      } catch {}
+    }
+    async function addManualMemory() {
+      const inp = document.getElementById("memory-add-input");
+      const txt = (inp?.value || "").trim();
+      if (txt.length < 3) return;
+      try {
+        const r = await fetch("/api/memories", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: txt, category: "note" }) });
+        const d = await r.json();
+        if (!d.ok) { showToast(d.error || "Failed", "error"); return; }
+        inp.value = "";
+        showToast(d.replaced && d.replaced.length ? t("memory.replacedToast") : t("memory.savedToast"), "ok", 2200);
+        loadMemories();
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function deleteMemory(id) {
+      try {
+        await fetch(`/api/memories?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+        loadMemories();
+      } catch {}
+    }
+    async function tidyMemories() {
+      try {
+        const r = await fetch("/api/memories/tidy", { method: "POST" });
+        const d = await r.json();
+        if (d.ok) {
+          showToast(t("memory.tidiedToast", { n: d.merged || 0 }), "ok", 2500);
+          loadMemories();
+        }
+      } catch {}
+    }
+    async function toggleMemoryEnabled(enabled) {
+      if (currentRole !== "admin") return;
+      try {
+        await fetch("/api/memories/toggle", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled: !!enabled }) });
+      } catch {}
+    }
+
+    async function openArenaLeaderboardModal() {
+      const mod = document.getElementById("arena-leaderboard-modal");
+      const body = document.getElementById("arena-lb-body");
+      const sum = document.getElementById("arena-lb-summary");
+      const rBtn = document.getElementById("arena-reset-btn");
+      if (!mod || !body) return;
+      if (rBtn) rBtn.style.display = currentRole === "admin" ? "inline-flex" : "none";
+      mod.classList.add("open");
+      body.innerHTML = `<div class="hint-text">Loading...</div>`;
+      try {
+        const r = await fetch("/api/arena/leaderboard", { cache: "no-store" });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || "Failed");
+        if (sum) sum.textContent = `${d.totalVotes || 0} votes recorded (Elo K=32, start 1500)`;
+        const rows = Array.isArray(d.leaderboard) ? d.leaderboard : [];
+        if (rows.length === 0) {
+          body.innerHTML = `<div class="hint-text" style="padding:16px 0;">${escapeHtml(t("arena.noVotes"))}</div>`;
+          return;
+        }
+        body.innerHTML = `<table class="arena-table"><thead><tr><th>#</th><th>Model</th><th>Elo</th><th>W-L-T</th><th>Matches</th></tr></thead><tbody>${rows.map((x, idx) => `<tr><td>${idx + 1}</td><td>${escapeHtml(x.model)}</td><td><strong>${x.elo}</strong></td><td>${x.wins}-${x.losses}-${x.ties}</td><td>${x.matches}</td></tr>`).join("")}</tbody></table>`;
+      } catch (e) {
+        body.innerHTML = `<div class="hint-text" style="color:#fca5a5;">${escapeHtml(e.message)}</div>`;
+      }
+    }
+    function closeArenaLeaderboardModal() {
+      document.getElementById("arena-leaderboard-modal")?.classList.remove("open");
+    }
+    async function resetArenaLeaderboard() {
+      try {
+        await fetch("/api/arena/reset", { method: "POST" });
+        openArenaLeaderboardModal();
+      } catch {}
+    }
+
+    function startResearchPrompt() {
+      const inp = document.getElementById("prompt-input");
+      if (!inp) return;
+      if (!/^\/research\s+/i.test(inp.value)) inp.value = "/research " + inp.value;
+      inp.focus();
+      autoResize(inp);
+    }
+    async function runDeepResearchInChat(topic) {
+      if (isGenerating) { showToast("Wait for the current response to finish.", "warn"); return; }
+      if (!currentModel) { showToast(t("research.needModel"), "warn"); return; }
+      isGenerating = true;
+      let chat = getCurrentChat();
+      if (!chat || !Array.isArray(chat.messages)) { createNewChat(false); chat = getCurrentChat(); }
+      const nowStr = new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false });
+      if (chat.messages.length === 0) chat.title = `Research: ${topic}`.slice(0, 42);
+      chat.messages.push({ role: "user", displayText: `/research ${topic}`, content: `/research ${topic}`, time: nowStr });
+      await saveChatToDisk(chat);
+      renderMessages();
+
+      const msgBox = document.getElementById("chat-messages");
+      const wrap = document.createElement("div"); wrap.className = "msg-row assistant";
+      const card = document.createElement("div"); card.className = "research-card";
+      card.innerHTML = `<div class="research-head"><span class="res-phase">${escapeHtml(t("research.starting"))}</span><button type="button" class="btn-secondary res-cancel" style="padding:2px 8px; font-size:11px;">${escapeHtml(t("composer.cancel"))}</button></div><div class="vram-bar-bg" style="margin-bottom:8px;"><div class="vram-bar-fill res-bar" style="width:10%;"></div></div><div class="research-queries res-queries"></div><div class="res-body"></div><div class="research-sources res-sources"></div>`;
+      wrap.appendChild(card);
+      msgBox.appendChild(wrap);
+      scrollChatToBottom(true);
+
+      let runId = "";
+      card.querySelector(".res-cancel").onclick = async () => {
+        if (runId) await fetch("/api/research/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: runId }) }).catch(() => {});
+      };
+      try {
+        const sr = await fetch("/api/research/start", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topic, model: currentModel, maxSources: 6 })
+        });
+        const sd = await sr.json();
+        if (!sr.ok || !sd.ok) throw new Error(sd.error || `HTTP ${sr.status}`);
+        runId = sd.runId;
+        while (true) {
+          await new Promise(res => setTimeout(res, 1100));
+          const pr = await fetch(`/api/research/status?id=${encodeURIComponent(runId)}`, { cache: "no-store" });
+          const pd = await pr.json();
+          if (!pr.ok || !pd.ok) throw new Error(pd.error || "Research status failed");
+          card.querySelector(".res-phase").textContent = pd.message || pd.phase || "";
+          card.querySelector(".res-bar").style.width = `${pd.pct || 0}%`;
+          if (Array.isArray(pd.queries) && pd.queries.length > 0) {
+            card.querySelector(".res-queries").innerHTML = pd.queries.map(q => `<span class="research-q-pill">${escapeHtml(q)}</span>`).join("");
+          }
+          if (Array.isArray(pd.sources) && pd.sources.length > 0) {
+            card.querySelector(".res-sources").innerHTML = pd.sources.map(s => `<div>[${s.index}] <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(s.title || s.domain || s.url)}</a></div>`).join("");
+          }
+          if (pd.status === "done") {
+            card.querySelector(".res-cancel").style.display = "none";
+            const srcMd = (pd.sources || []).map(s => `[${s.index}] [${s.title || s.domain}](${s.url})`).join("\n");
+            const fullMd = `${pd.report}\n\n---\n${srcMd}`;
+            card.querySelector(".res-body").innerHTML = safeRenderMarkdown(pd.report);
+            enhanceCodeBlocks(card.querySelector(".res-body"));
+            const lc = allChats.find(c => c && c.id === chat.id) || chat;
+            lc.messages.push({ role: "assistant", content: fullMd, model: currentModel, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            await saveChatToDisk(lc);
+            break;
+          }
+          if (pd.status === "error" || pd.status === "cancelled") {
+            card.querySelector(".res-cancel").style.display = "none";
+            card.querySelector(".res-body").innerHTML = `<div class="cmp-pane-err">${escapeHtml(pd.error || pd.status)}</div>`;
+            break;
+          }
+        }
+      } catch (e) {
+        card.querySelector(".res-cancel").style.display = "none";
+        card.querySelector(".res-body").innerHTML = `<div class="cmp-pane-err">${escapeHtml(e.message || "Research failed")}</div>`;
+      } finally {
+        isGenerating = false;
+      }
+    }
+
+    let llamaPollTimer = null;
+    async function loadLlamaStatus() {
+      if (currentRole !== "admin") return;
+      const badge = document.getElementById("llama-status-badge");
+      const exeHint = document.getElementById("llama-exe-hint");
+      const ctrl = document.getElementById("llama-controls-wrap");
+      const startBtn = document.getElementById("llama-start-btn");
+      const stopBtn = document.getElementById("llama-stop-btn");
+      const sel = document.getElementById("llama-model-select");
+      const metaEl = document.getElementById("llama-model-meta");
+      const dlWrap = document.getElementById("llama-dl-progress-wrap");
+      try {
+        const r = await fetch("/api/llama/status", { cache: "no-store" });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return;
+        const inst = d.installState || {};
+        const dl = d.downloadState || {};
+        const cancelDlBtn = document.getElementById("llama-dl-cancel-btn");
+        if (dlWrap) {
+          if (inst.active) {
+            dlWrap.classList.add("active");
+            if (cancelDlBtn) cancelDlBtn.style.display = "none";
+            document.getElementById("llama-dl-label").textContent = inst.message || "Installing llama-server...";
+            document.getElementById("llama-dl-pct").textContent = `${inst.pct || 0}%`;
+            document.getElementById("llama-dl-bar").style.width = `${inst.pct || 0}%`;
+          } else if (dl.active) {
+            dlWrap.classList.add("active");
+            if (cancelDlBtn) cancelDlBtn.style.display = "inline-flex";
+            document.getElementById("llama-dl-label").textContent = dl.file ? `Downloading ${dl.file}` : "Downloading GGUF...";
+            document.getElementById("llama-dl-pct").textContent = `${dl.pct || 0}%`;
+            document.getElementById("llama-dl-bar").style.width = `${dl.pct || 0}%`;
+          } else {
+            if (cancelDlBtn) cancelDlBtn.style.display = "none";
+            dlWrap.classList.remove("active");
+          }
+        }
+        if (inst.active || dl.active) {
+          clearTimeout(llamaPollTimer);
+          llamaPollTimer = setTimeout(loadLlamaStatus, 1400);
+        }
+        if (badge) {
+          badge.className = d.running ? "rt-badge live" : "rt-badge";
+          badge.textContent = d.running ? `Running :${d.port}` : (d.installed ? "Stopped" : "Not installed");
+        }
+        if (exeHint) {
+          const errMsg = (inst.phase === "error" && inst.error) ? inst.error : (dl.error || "");
+          if (errMsg && !inst.active && !dl.active) {
+            exeHint.textContent = errMsg;
+            exeHint.style.color = "#fca5a5";
+          } else {
+            exeHint.textContent = d.installed ? `Recommended: ${d.recommended} · Found` : `Recommended: ${d.recommended}`;
+            exeHint.style.color = "";
+          }
+        }
+        if (ctrl) ctrl.style.display = d.installed ? "flex" : "none";
+        if (startBtn) startBtn.style.display = d.running ? "none" : "inline-flex";
+        if (stopBtn) stopBtn.style.display = d.running ? "inline-flex" : "none";
+        if (sel) {
+          const mods = Array.isArray(d.models) ? d.models : [];
+          window._lastLlamaModels = mods;
+          const prev = sel.value;
+          if (mods.length === 0) {
+            sel.innerHTML = `<option value="">No local .gguf files yet (use HF GGUF button)</option>`;
+            if (metaEl) metaEl.textContent = d.config?.modelsDir ? `Folder: ${d.config.modelsDir}` : "";
+          } else {
+            sel.innerHTML = mods.map(m => `<option value="${escapeHtml(m.path)}" data-mmproj="${escapeHtml(m.mmprojPath || '')}">${escapeHtml(m.name)} (${m.sizeGb} GB${m.hasVision ? ' + vision' : ''})</option>`).join("");
+            if (prev && mods.some(m => m.path === prev)) sel.value = prev;
+            else if (d.activeModelPath) sel.value = d.activeModelPath;
+            updateLlamaModelMeta();
+          }
+        }
+        if (d.config) {
+          const cs = document.getElementById("llama-ctx-select"); if (cs) cs.value = String(d.config.ctxSize || 8192);
+          const ng = document.getElementById("llama-ngl-input"); if (ng) ng.value = String(d.config.gpuLayers ?? -1);
+          const kv = document.getElementById("llama-kv-select"); if (kv) kv.value = d.config.kvCacheType || "q8_0";
+          const fa = document.getElementById("llama-fa-chk"); if (fa) fa.checked = d.config.flashAttn !== false;
+        }
+      } catch {}
+    }
+    function updateLlamaModelMeta() {
+      const sel = document.getElementById("llama-model-select");
+      const metaEl = document.getElementById("llama-model-meta");
+      const mods = Array.isArray(window._lastLlamaModels) ? window._lastLlamaModels : [];
+      if (!sel || !metaEl || mods.length === 0) return;
+      const curM = mods.find(m => m.path === sel.value) || mods[0];
+      if (!curM) return;
+      const kvStr = curM.kvKbPerTokQ8 > 0 ? `KV q8: ${curM.kvKbPerTokQ8} KB/tok · f16: ${curM.kvKbPerTokF16} KB/tok` : "";
+      metaEl.textContent = [curM.quant, curM.layout?.architecture, curM.hasVision ? "mmproj paired" : "", kvStr].filter(Boolean).join(" · ");
+    }
+    async function installLlamaPrebuilt() {
+      const variant = document.getElementById("llama-variant-select")?.value || "";
+      try {
+        const r = await fetch("/api/llama/install", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ variant }) });
+        const d = await r.json();
+        if (!d.ok) { showToast(d.error || "Failed", "error"); return; }
+        showToast(t("llama.installingToast"), "info", 3000);
+        setTimeout(loadLlamaStatus, 800);
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function downloadHfGgufDirect(repo, quant, btn) {
+      if (btn) btn.disabled = true;
+      try {
+        const r = await fetch("/api/llama/download", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ repo, quant }) });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || "Download failed");
+        showToast(`Downloading GGUF ${repo} (${quant}) + mmproj if available`, "info", 3500);
+        setTimeout(loadLlamaStatus, 900);
+      } catch (e) {
+        showToast(e.message || "Error", "error");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+    async function startLlamaServer() {
+      const sel = document.getElementById("llama-model-select");
+      const mp = sel?.value || "";
+      const opt = sel?.selectedOptions?.[0];
+      const mmprojPath = opt?.dataset?.mmproj || "";
+      if (!mp) { showToast("Select a local GGUF model first.", "warn"); return; }
+      const ctxSize = parseInt(document.getElementById("llama-ctx-select")?.value || "8192", 10);
+      const gpuLayers = parseInt(document.getElementById("llama-ngl-input")?.value || "-1", 10);
+      const kvCacheType = document.getElementById("llama-kv-select")?.value || "q8_0";
+      const flashAttn = !!document.getElementById("llama-fa-chk")?.checked;
+      showToast("Starting llama-server...", "info", 3000);
+      try {
+        const r = await fetch("/api/llama/start", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ modelPath: mp, mmprojPath, ctxSize, gpuLayers, kvCacheType, flashAttn })
+        });
+        const d = await r.json();
+        if (!d.ok) throw new Error(d.error || "Start failed");
+        showToast(`llama-server running on :${d.port} (auto-added to Providers)`, "ok", 3500);
+        loadLlamaStatus();
+        if (typeof loadProviders === "function") loadProviders();
+        if (typeof fetchModels === "function") fetchModels();
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function cancelHfGgufDownload() {
+      try {
+        await fetch("/api/llama/download-cancel", { method: "POST" });
+        showToast("Cancelling GGUF download...", "info", 2000);
+        setTimeout(loadLlamaStatus, 700);
+      } catch {}
+    }
+    async function stopLlamaServer() {
+      try {
+        await fetch("/api/llama/stop", { method: "POST" });
+        showToast("llama-server stopped.", "info", 2200);
+        loadLlamaStatus();
+      } catch {}
     }
 
     /* ===== 4 NEW FEATURES: OCR, URL->Workspace, Backup/Restore, Image Generation ===== */

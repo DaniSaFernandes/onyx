@@ -35,6 +35,9 @@ $providersFile = Join-Path $dataDir "providers.json"
 $usersFile = Join-Path $dataDir "users.json"
 $promptsFile = Join-Path $dataDir "prompts.json"
 $imageGenFile = Join-Path $dataDir "image_gen.json"
+$memoriesFile = Join-Path $dataDir "memories.json"
+$arenaFile = Join-Path $dataDir "arena.json"
+$llamaConfigFile = Join-Path $dataDir "llama_server.json"
 $workspacesDir = Join-Path $dataDir "workspaces"
 $usersChatsDir = Join-Path $dataDir "users_chats"
 $skillsDir = Join-Path $baseDir "skills"
@@ -43,6 +46,8 @@ $providersLibPath = Join-Path $baseDir "providers.ps1"
 $docsRagLibPath = Join-Path $baseDir "docs-rag.ps1"
 $usersLibPath = Join-Path $baseDir "users.ps1"
 $extrasLibPath = Join-Path $baseDir "extras.ps1"
+$llamaGgufLibPath = Join-Path $baseDir "llama-gguf.ps1"
+$workspaceIntelLibPath = Join-Path $baseDir "workspace-intel.ps1"
 $updaterScriptPath = Join-Path $baseDir "updater.ps1"
 foreach ($d in @($updatesDir, $blobsDir, $snapshotsDir, $shellSessionsDir, $agentNotesDir, $bgJobsDir, $ragIndexDir, $workspacesDir, $usersChatsDir)) {
     if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
@@ -297,6 +302,11 @@ $SharedState = [hashtable]::Synchronized(@{
     DocsRagLibPath = $docsRagLibPath
     UsersLibPath = $usersLibPath
     ExtrasLibPath = $extrasLibPath
+    LlamaGgufLibPath = $llamaGgufLibPath
+    WorkspaceIntelLibPath = $workspaceIntelLibPath
+    MemoriesFile = $memoriesFile
+    ArenaFile = $arenaFile
+    LlamaConfigFile = $llamaConfigFile
     SkillsDir = $skillsDir
     BlobsDir = $blobsDir
     SnapshotsDir = $snapshotsDir
@@ -326,7 +336,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.7.3"
+    AppVersion = "1.7.4"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -357,6 +367,10 @@ $SharedState = [hashtable]::Synchronized(@{
     PromptsLock = [object]::new()
     ImageGenLock = [object]::new()
     BlobLock = [object]::new()
+    MemoryLock = [object]::new()
+    ArenaLock = [object]::new()
+    ResearchLock = [object]::new()
+    LlamaLock = [object]::new()
 
     Sessions = @{}
     AuthFailures = @{}
@@ -366,6 +380,16 @@ $SharedState = [hashtable]::Synchronized(@{
     ModelShowCache = @{}
     ModelSearchCache = @{}
     ModelLoadOutcomes = @{}
+    GgufHeaderCache = [hashtable]::Synchronized(@{})
+    ResearchRuns = [hashtable]::Synchronized(@{})
+    LlamaProc = $null
+    LlamaJob = $null
+    LlamaActiveModel = ""
+    LlamaActiveModelPath = ""
+    LlamaActivePort = 0
+    LlamaInstallState = $null
+    LlamaDownloadState = $null
+    LlamaDownloadCancel = $false
     ProviderModelsCache = [hashtable]::Synchronized(@{})
     AssetCache = @{}
     TrayContext = $null
@@ -464,6 +488,12 @@ $workerScript = [scriptblock]::Create({
             }
             if ($State.ExtrasLibPath -and (Test-Path $State.ExtrasLibPath)) {
                 . $State.ExtrasLibPath
+            }
+            if ($State.LlamaGgufLibPath -and (Test-Path $State.LlamaGgufLibPath)) {
+                . $State.LlamaGgufLibPath
+            }
+            if ($State.WorkspaceIntelLibPath -and (Test-Path $State.WorkspaceIntelLibPath)) {
+                . $State.WorkspaceIntelLibPath
             }
             $global:_workerLoaded = $true
         }
@@ -797,6 +827,18 @@ try {
         }
         $SharedState.McpStdioSessions.Clear()
     } finally { [System.Threading.Monitor]::Exit($SharedState.McpLock) }
+} catch {}
+
+try {
+    if ($SharedState.LlamaJob) {
+        try { $SharedState.LlamaJob.TerminateAndDispose() } catch {}
+        $SharedState.LlamaJob = $null
+    }
+    if ($SharedState.LlamaProc) {
+        try { if (-not $SharedState.LlamaProc.HasExited) { $SharedState.LlamaProc.Kill() } } catch {}
+        try { $SharedState.LlamaProc.Dispose() } catch {}
+        $SharedState.LlamaProc = $null
+    }
 } catch {}
 
 if (-not $SharedState.RestartForUpdate) {

@@ -328,7 +328,7 @@ function global:New-OnyxBackupZipBytes {
     try {
         $zip = New-Object System.IO.Compression.ZipArchive($ms, [System.IO.Compression.ZipArchiveMode]::Create, $true)
         # Non-secret top-level configs
-        foreach ($fn in @("settings.json", "prompts.json", "chats.json")) {
+        foreach ($fn in @("settings.json", "prompts.json", "chats.json", "memories.json", "arena.json", "llama_server.json")) {
             $fp = Join-Path $dataDir $fn
             if (Test-Path -LiteralPath $fp) {
                 $b = [System.IO.File]::ReadAllBytes($fp)
@@ -450,12 +450,12 @@ function global:Restore-OnyxBackupZipBytes {
         # Pre-restore safety backup of top-level data files
         $preDir = Join-Path $State.DataDir ("backup\pre_restore_" + (Get-Date).ToString("yyyyMMdd_HHmmss"))
         New-Item -ItemType Directory -Path $preDir -Force | Out-Null
-        foreach ($bf in @("settings.json","prompts.json","chats.json","providers.json","image_gen.json","users.json","guest_config.json","mcp_servers.json","admin_pin.txt")) {
+        foreach ($bf in @("settings.json","prompts.json","chats.json","memories.json","arena.json","llama_server.json","providers.json","image_gen.json","users.json","guest_config.json","mcp_servers.json","admin_pin.txt")) {
             $bp = Join-Path $State.DataDir $bf
             if (Test-Path -LiteralPath $bp) { Copy-Item -LiteralPath $bp -Destination (Join-Path $preDir $bf) -Force }
         }
 
-        $allowedTop = @("settings.json","prompts.json","chats.json","providers.json","image_gen.json","mcp_servers.json","users.json","guest_config.json","admin_pin.txt")
+        $allowedTop = @("settings.json","prompts.json","chats.json","memories.json","arena.json","llama_server.json","providers.json","image_gen.json","mcp_servers.json","users.json","guest_config.json","admin_pin.txt")
         $secretFiles = @("providers.json","image_gen.json","mcp_servers.json","users.json","guest_config.json","admin_pin.txt")
         $restoredCount = 0
         $skippedCount = 0

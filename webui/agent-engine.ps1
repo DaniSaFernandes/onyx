@@ -191,6 +191,7 @@ $global:AgentToolGroups = [ordered]@{
     files      = @("list_dir", "glob_files", "grep_search", "read_file", "write_file", "patch_file", "multi_edit", "append_to_file", "move_file", "delete_file", "undo_last_edit")
     shell      = @("run_powershell")
     planning   = @("update_plan", "update_notes")
+    memory     = @("save_memory", "delete_memory")
     web        = @("web_search", "fetch_webpage")
     desktop    = @("export_pdf", "open_path", "screenshot", "load_skill")
     background = @("start_background", "list_jobs", "read_job_log", "stop_job")
@@ -198,8 +199,72 @@ $global:AgentToolGroups = [ordered]@{
     rag        = @("index_docs", "search_docs")
 }
 
+function global:ConvertTo-CompactToolSchemaForSmallModel {
+    param($SchemaObj)
+    $fnName = [string]$SchemaObj.function.name
+    $compactDescs = @{
+        list_dir       = "List files/dirs inside path (or working folder)."
+        glob_files     = "Find files matching glob pattern (e.g. **/*.ps1)."
+        grep_search    = "Search text/regex in files."
+        read_file      = "Read file lines (1-indexed start_line/end_line)."
+        write_file     = "Create/overwrite file. Required: path, content."
+        patch_file     = "Exact find/replace in file. Required: path, old_string, new_string."
+        multi_edit     = "Batch exact edits in one file. Required: path, edits [{old_string,new_string}]."
+        append_to_file = "Append text to file. Required: path, content."
+        move_file      = "Move or rename file. Required: src, dst."
+        delete_file    = "Delete a file. Required: path."
+        undo_last_edit = "Restore previous snapshot of a file."
+        run_powershell = "Run PowerShell 5.1 command. Required: command."
+        update_plan    = "Set/update checklist steps."
+        update_notes   = "Save short scratchpad notes for this task."
+        save_memory    = "Save a durable user fact/preference for future chats. Required: text."
+        delete_memory  = "Delete a saved user memory matching text or id."
+        web_search     = "Search the web for current info. Required: query."
+        fetch_webpage  = "Read readable text from a public http/https URL. Required: url."
+        load_skill     = "Load a workflow guide by name."
+        export_pdf     = "Convert HTML file to PDF. Required: html_path, pdf_path."
+        open_path      = "Open file/folder/URL on Windows."
+        screenshot     = "Capture desktop screen image."
+    }
+    $origP = $SchemaObj.function.parameters
+    $newProps = @{}
+    if ($origP -and $origP.properties) {
+        foreach ($pk in $origP.properties.Keys) {
+            $pv = $origP.properties[$pk]
+            $np = @{ type = [string]$pv.type }
+            if ($pv.description -and ([string]$pv.description).Length -le 64) {
+                $np.description = [string]$pv.description
+            } elseif ($pv.description) {
+                $firstSent = (([string]$pv.description) -split '\.\s+')[0].Trim()
+                if ($firstSent.Length -gt 64) { $firstSent = $firstSent.Substring(0, 61) + "..." }
+                $np.description = $firstSent
+            }
+            if ($pv.items) { $np.items = $pv.items }
+            if ($pv.enum) { $np.enum = $pv.enum }
+            $newProps[[string]$pk] = $np
+        }
+    }
+    $newParams = @{ type = "object"; properties = $newProps }
+    if ($origP -and $origP.required) { $newParams.required = @($origP.required) }
+    $desc = if ($compactDescs.ContainsKey($fnName)) { $compactDescs[$fnName] } else { (([string]$SchemaObj.function.description) -split '\.\s+')[0].Trim() }
+    return @{ type = "function"; function = @{ name = $fnName; description = $desc; parameters = $newParams } }
+}
+
+function global:Test-IsCompactModelTarget {
+    param([string]$ModelName = "", [int]$CtxLimit = 0)
+    if ($ModelName -match '^provider:') { return $false }
+    if ($CtxLimit -gt 0 -and $CtxLimit -le 12288) { return $true }
+    if ($ModelName -match '(?i)(?:^|[:\-_/])(\d+(?:\.\d+)?)b(?:\b|[:\-_/])') {
+        $bSz = 0.0
+        if ([double]::TryParse($Matches[1], [System.Globalization.NumberStyles]::Any, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$bSz)) {
+            if ($bSz -gt 0 -and $bSz -le 14.5) { return $true }
+        }
+    }
+    return $false
+}
+
 function global:Get-ScopedAgentToolsBundle {
-    param($State, [string]$WorkDir = "", [array]$Messages = @(), [array]$McpSchemas = @())
+    param($State, [string]$WorkDir = "", [array]$Messages = @(), [array]$McpSchemas = @(), [string]$ModelName = "", [int]$CtxLimit = 0)
     $sc = if (Get-Command Get-ServerSettings -ErrorAction SilentlyContinue) { Get-ServerSettings -State $State } else { @{ toolProfile = "auto"; enabledToolGroups = @{} } }
     $profile = if ($sc.toolProfile -in @("auto", "all", "custom")) { [string]$sc.toolProfile } else { "auto" }
     $activeGroups = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -213,15 +278,30 @@ function global:Get-ScopedAgentToolsBundle {
             }
         }
     } else {
-        # Smart Auto: lean 16-tool core, auto-enabling optional groups only when relevant!
-        foreach ($baseG in @("files", "shell", "planning", "web")) { [void]$activeGroups.Add($baseG) }
+        # Turn-contract Smart Auto: lean 14-tool core (files+shell+planning), enabling web/memory/desktop/background/git/rag only when relevant!
+        foreach ($baseG in @("files", "shell", "planning")) { [void]$activeGroups.Add($baseG) }
         $ctxTextSb = New-Object System.Text.StringBuilder
-        $tailStart = [Math]::Max(0, @($Messages).Count - 10)
+        $tailStart = [Math]::Max(0, @($Messages).Count - 8)
+        $usedWebRecently = $false
+        $usedMemRecently = $false
         for ($mi = $tailStart; $mi -lt @($Messages).Count; $mi++) {
             $mm = $Messages[$mi]
             if ($mm -and $mm.content) { [void]$ctxTextSb.AppendLine(([string]$mm.content)) }
+            if ($mm -and $mm.tool_calls) {
+                foreach ($tc in @($mm.tool_calls)) {
+                    $tfn = if ($tc.function -and $tc.function.name) { [string]$tc.function.name } else { "" }
+                    if ($tfn -in @("web_search", "fetch_webpage")) { $usedWebRecently = $true }
+                    if ($tfn -in @("save_memory", "delete_memory")) { $usedMemRecently = $true }
+                }
+            }
         }
         $ctxText = $ctxTextSb.ToString().ToLowerInvariant()
+        if ($usedWebRecently -or $ctxText -match 'https?://|\b(web|search|pesquis|procur|google|online|internet|latest|recent|news|docs|documentation|cve|pricing|weather|release|github\.com|url|website|webpage|fetch|api\s+reference|research)\b') {
+            [void]$activeGroups.Add("web")
+        }
+        if ($usedMemRecently -or $ctxText -match '\b(remember|forget|memoriz|lembra|esquece|guarda|prefer|always\s+reply|never\s+use|my\s+name\s+is|i\s+live\s+in|moro\s+em|prefiro)\b') {
+            [void]$activeGroups.Add("memory")
+        }
         if ($ctxText -match '\b(pdf|html|report|relat[oó]rio|screenshot|screen|capture|captura|print|open|abrir|launch|skill|browser|edge)\b') {
             [void]$activeGroups.Add("desktop")
         }
@@ -246,6 +326,7 @@ function global:Get-ScopedAgentToolsBundle {
         }
     }
 
+    $compactApplied = ($profile -eq "auto") -and (Test-IsCompactModelTarget -ModelName $ModelName -CtxLimit $CtxLimit)
     $allowedNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($gk in $activeGroups) {
         if ($global:AgentToolGroups.Contains($gk)) {
@@ -255,7 +336,10 @@ function global:Get-ScopedAgentToolsBundle {
     $schemas = New-Object System.Collections.ArrayList
     foreach ($ts in $global:AgentToolsSchemaV2) {
         $fn = [string]$ts.function.name
-        if ($allowedNames.Contains($fn)) { [void]$schemas.Add($ts) }
+        if ($allowedNames.Contains($fn)) {
+            if ($compactApplied) { [void]$schemas.Add((ConvertTo-CompactToolSchemaForSmallModel -SchemaObj $ts)) }
+            else { [void]$schemas.Add($ts) }
+        }
     }
     foreach ($ms in @($McpSchemas)) {
         if ($ms -and $ms.function -and $ms.function.name) {
@@ -264,8 +348,9 @@ function global:Get-ScopedAgentToolsBundle {
         }
     }
     $namesArr = @($allowedNames | Sort-Object)
-    $estTokens = [int]($schemas.Count * 68)
-    return @{ Profile = $profile; ActiveGroups = @($activeGroups); AllowedNames = $allowedNames; Names = $namesArr; Schemas = @($schemas.ToArray()); EstTokens = $estTokens }
+    $perToolTok = if ($compactApplied) { 42 } else { 68 }
+    $estTokens = [int]($schemas.Count * $perToolTok)
+    return @{ Profile = $profile; ActiveGroups = @($activeGroups); AllowedNames = $allowedNames; Names = $namesArr; Schemas = @($schemas.ToArray()); EstTokens = $estTokens; CompactApplied = $compactApplied }
 }
 
 $global:MutatingAgentTools = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -344,6 +429,8 @@ $global:AgentToolsSchemaV2 = @(
     @{ type = "function"; function = @{ name = "web_search"; description = "Search the web in real time and return clean snippets and source URLs."; parameters = @{ type = "object"; required = @("query"); properties = @{ query = @{ type = "string" } } } } },
     @{ type = "function"; function = @{ name = "fetch_webpage"; description = "Download a public http/https webpage (SSRF-guarded) and return clean readable text."; parameters = @{ type = "object"; required = @("url"); properties = @{ url = @{ type = "string" } } } } },
     @{ type = "function"; function = @{ name = "open_path"; description = "Open a file, folder, or app visibly on the Windows PC."; parameters = @{ type = "object"; required = @("path"); properties = @{ path = @{ type = "string" } } } } },
+    @{ type = "function"; function = @{ name = "save_memory"; description = "Save a concise, durable user fact or preference (only things the user explicitly stated) across future chats."; parameters = @{ type = "object"; required = @("text"); properties = @{ text = @{ type = "string"; description = "Short fact or preference (3-240 chars)" }; category = @{ type = "string"; description = "profile | preference | project | note" } } } } },
+    @{ type = "function"; function = @{ name = "delete_memory"; description = "Forget a previously saved user memory by id or matching text."; parameters = @{ type = "object"; properties = @{ id = @{ type = "string" }; text = @{ type = "string"; description = "Text matching the memory to remove" } } } } },
     @{ type = "function"; function = @{ name = "screenshot"; description = "Capture the primary Windows desktop screen (downscaled JPEG, offloaded to blob storage)."; parameters = @{ type = "object"; properties = @{} } } }
 )
 
@@ -1243,7 +1330,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.7.3" }
+            clientInfo = @{ name = "onyx"; version = "1.7.4" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1360,7 +1447,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.7.3" }
+        clientInfo = @{ name = "onyx"; version = "1.7.4" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -1877,6 +1964,10 @@ ENVIRONMENT:
     $notesTxt = Get-AgentNotesText -State $State -ChatId $ChatId
     if ($notesTxt) {
         $extraBlocks.Add("PINNED TASK SCRATCHPAD (survives compaction):`n$notesTxt")
+    }
+    if (Get-Command Get-MemoryPromptBlock -ErrorAction SilentlyContinue) {
+        $memBlock = Get-MemoryPromptBlock -State $State -OwnerScope "local"
+        if ($memBlock) { $extraBlocks.Add($memBlock) }
     }
     $extraText = if ($extraBlocks.Count -gt 0) { "`n`n" + ($extraBlocks -join "`n`n") } else { "" }
 
@@ -2808,7 +2899,7 @@ function global:Invoke-AgentToolV2 {
 
     # Plan Mode safety enforcement (strict read-only!)
     if ($modeNorm -eq "plan") {
-        if ($action -in @("write_file","patch_file","multi_edit","append_to_file","move_file","delete_file","undo_last_edit","export_pdf","open_path","start_background","stop_job","git_checkpoint") -or $action.StartsWith("mcp_")) {
+        if ($action -in @("write_file","patch_file","multi_edit","append_to_file","move_file","delete_file","undo_last_edit","export_pdf","open_path","start_background","stop_job","git_checkpoint","save_memory","delete_memory") -or $action.StartsWith("mcp_")) {
             return @{ ok = $false; blockedByPlan = $true; output = "Plan mode (read-only) blocked '$action'. Continue investigating with read-only tools and record the planned edit in update_plan." }
         }
         if ($action -eq "run_powershell" -and (-not (Test-IsReadOnlyPowerShell -CommandText ([string]$Payload.command)))) {
@@ -2841,6 +2932,26 @@ function global:Invoke-AgentToolV2 {
             $nm = if ($Payload.mode -eq "append") { "append" } else { "replace" }
             $res = Save-AgentNotesText -State $State -ChatId $ChatId -Content $nc -Mode $nm
             Write-AgentAuditLog -State $State -RemoteIp $RemoteIp -Action $action -Target "$ChatId ($nm)" -Ok ([bool]$res.ok)
+        }
+        elseif ($action -eq "save_memory") {
+            $mt = if ($Payload.text) { [string]$Payload.text } else { "" }
+            $mc = if ($Payload.category) { [string]$Payload.category } else { "note" }
+            if (Get-Command Add-UserMemory -ErrorAction SilentlyContinue) {
+                $mr = Add-UserMemory -State $State -OwnerScope "local" -Text $mt -Category $mc -Source "agent"
+                $res = if ($mr.ok) { @{ ok = $true; output = "Saved memory: $mt" } } else { @{ ok = $false; output = [string]$mr.error } }
+            } else {
+                $res = @{ ok = $false; output = "Memory module unavailable." }
+            }
+        }
+        elseif ($action -eq "delete_memory") {
+            $mid = if ($Payload.id) { [string]$Payload.id } else { "" }
+            $mtx = if ($Payload.text) { [string]$Payload.text } else { "" }
+            if (Get-Command Remove-UserMemory -ErrorAction SilentlyContinue) {
+                $dr = Remove-UserMemory -State $State -OwnerScope "local" -Id $mid -MatchText $mtx
+                $res = @{ ok = $true; output = "Removed $($dr.removed) matching memory entry(ies)." }
+            } else {
+                $res = @{ ok = $false; output = "Memory module unavailable." }
+            }
         }
         elseif ($action -eq "start_background") {
             $cwdArg = if ($Payload.cwd) { Resolve-AgentToolPath -RawPath ([string]$Payload.cwd) -BaseDir $effDefaultDir } else { $effDefaultDir }
@@ -3700,10 +3811,17 @@ function global:Invoke-ExecuteServerAgentLoop {
                 $forceTextToolsOnce = $false
             }
 
-            # Scope active tools per step (Smart Auto / All On / Custom) to prevent bloat on smaller local models!
-            $scoped = Get-ScopedAgentToolsBundle -State $State -WorkDir ([string]$Run.WorkDir) -Messages $messages.ToArray() -McpSchemas $mcpBundle.Schemas
+            # Scope active tools per step (Turn Contract Smart Auto / All On / Custom) to prevent bloat on smaller local models!
+            $scoped = Get-ScopedAgentToolsBundle -State $State -WorkDir ([string]$Run.WorkDir) -Messages $messages.ToArray() -McpSchemas $mcpBundle.Schemas -ModelName ([string]$Run.Model) -CtxLimit ([int]$modelCtxLimit)
             $stepToolSchemas = $scoped.Schemas
             $Run.AllowedToolNames = $scoped.AllowedNames
+            $Run.TurnContract = @{
+                profile        = [string]$scoped.Profile
+                activeGroups   = @($scoped.ActiveGroups)
+                toolCount      = [int]$scoped.Schemas.Count
+                estTokens      = [int]$scoped.EstTokens
+                compactApplied = [bool]$scoped.CompactApplied
+            }
 
             # Build per-step dynamic system prompt + boundary-aligned compaction
             $dynPrompt = Get-DynamicAgentSystemPromptV2 -State $State -AgentMode $modeNorm -UseNativeTools $stepToolsOk -Step $step -MaxSteps $maxSteps -WorkDirOverride ([string]$Run.WorkDir) -LockToWorkDir ([bool]$Run.LockToWorkDir) -ChatId $chatId -ActiveToolNames $scoped.Names
@@ -4553,6 +4671,8 @@ function global:Start-ServerAgentRun {
                 if ($St.ProvidersLibPath -and (Test-Path $St.ProvidersLibPath)) { . $St.ProvidersLibPath }
                 if ($St.DocsRagLibPath -and (Test-Path $St.DocsRagLibPath)) { . $St.DocsRagLibPath }
                 if ($St.UsersLibPath -and (Test-Path $St.UsersLibPath)) { . $St.UsersLibPath }
+                if ($St.WorkspaceIntelLibPath -and (Test-Path $St.WorkspaceIntelLibPath)) { . $St.WorkspaceIntelLibPath }
+                if ($St.LlamaGgufLibPath -and (Test-Path $St.LlamaGgufLibPath)) { . $St.LlamaGgufLibPath }
                 $global:_agentWorkerLoaded = $true
             }
             Invoke-ExecuteServerAgentLoop -State $St -Run $Rn
@@ -4609,7 +4729,7 @@ function global:Get-ServerAgentRunSnapshot {
             ok = $true; runId = $run.Id; chatId = $run.ChatId; status = $run.Status
             pendingConfirm = $run.PendingConfirm; planSteps = @($run.PlanSteps)
             nextSeq = $run.Events.Count; events = $evs; liveStep = [int]$run.LiveStep
-            liveTool = $run.LiveToolOutput
+            liveTool = $run.LiveToolOutput; turnContract = $run.TurnContract
             thinking = $run.FinalThinking; content = $run.FinalContent; speed = $run.LastSpeed; error = $run.Error
         }
     } finally { [System.Threading.Monitor]::Exit($State.AgentRunsLock) }
