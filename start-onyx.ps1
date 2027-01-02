@@ -21,9 +21,11 @@ try {
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 } catch {}
 
-# Enable Flash Attention & quantized KV cache + optional remote Ollama URL (reads user overrides from webui\data\settings.json)
+# Enable Flash Attention & quantized KV cache + optional primary backend / remote Ollama URL
 $flashAttnVal = "1"
 $kvCacheVal = "q8_0"
+$primaryBackend = ""
+$externalLlamaUrl = ""
 $effectiveOllamaUrl = if (-not [string]::IsNullOrWhiteSpace($OllamaUrl)) { $OllamaUrl.Trim() } elseif (-not [string]::IsNullOrWhiteSpace($env:ONYX_OLLAMA_URL)) { $env:ONYX_OLLAMA_URL.Trim() } else { "" }
 $settingsPath = Join-Path $rootDir "webui\data\settings.json"
 if (Test-Path -LiteralPath $settingsPath) {
@@ -31,6 +33,12 @@ if (Test-Path -LiteralPath $settingsPath) {
         $rawCfg = ([System.IO.File]::ReadAllText($settingsPath, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
         if ($rawCfg) {
             $parsedCfg = $rawCfg | ConvertFrom-Json
+            if ($parsedCfg -and $parsedCfg.primaryBackend -in @("ollama", "llama-server", "external-llama")) {
+                $primaryBackend = [string]$parsedCfg.primaryBackend
+            }
+            if ($parsedCfg -and $parsedCfg.externalLlama -and $parsedCfg.externalLlama.url) {
+                $externalLlamaUrl = ([string]$parsedCfg.externalLlama.url).Trim()
+            }
             if ($parsedCfg -and $parsedCfg.runtimeOpts) {
                 if ($null -ne $parsedCfg.runtimeOpts.ollamaFlashAttn) {
                     $flashAttnVal = if ([bool]$parsedCfg.runtimeOpts.ollamaFlashAttn) { "1" } else { "0" }
@@ -78,8 +86,20 @@ function Find-OllamaExe {
     return $null
 }
 
-# Start local Ollama only when configured for localhost (skip auto-start when pointing at a remote/Tailscale box)
-if ($isRemoteOllama) {
+# Start local Ollama only when Ollama is the active backend and pointing at localhost
+if (-not $primaryBackend) {
+    if ($effectiveOllamaUrl -or (Find-OllamaExe)) { $primaryBackend = "ollama" }
+    else { $primaryBackend = "llama-server" }
+}
+if ($primaryBackend -eq "llama-server") {
+    if (-not $NoBrowser) {
+        Write-Host "[*] Primary backend: Native llama-server (Ollama optional)"
+    }
+} elseif ($primaryBackend -eq "external-llama") {
+    if (-not $NoBrowser) {
+        Write-Host "[*] Primary backend: External llama-server ($externalLlamaUrl)"
+    }
+} elseif ($isRemoteOllama) {
     if (-not $NoBrowser) {
         Write-Host "Using remote Ollama server: $($env:ONYX_OLLAMA_URL)"
     }
@@ -94,7 +114,7 @@ if ($isRemoteOllama) {
                 if (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue) { break }
             }
         } elseif (-not $NoBrowser) {
-            Write-Warning "Ollama was not found. Install it from https://ollama.com/download or set a remote Ollama URL in Settings > System & GPU."
+            Write-Host "[*] Ollama not installed - Onyx will boot cleanly. Choose Native llama-server or an External URL in Settings > System & GPU."
         }
     }
 }

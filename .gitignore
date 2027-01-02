@@ -1,6 +1,8 @@
-# Runtime user data, PINs, certificates, logs, and chat history
+# Runtime user data, PINs, certificates, logs, downloaded binaries, and models
 webui/data/*
 !webui/data/.gitkeep
+*.gguf
+llama-server.exe
 *.pfx
 *.key
 *.pem

@@ -336,7 +336,7 @@ $SharedState = [hashtable]::Synchronized(@{
     ServerCert = $serverCert
     HttpPort = $HttpPort
     HttpsPort = $HttpsPort
-    AppVersion = "1.7.4"
+    AppVersion = "1.8.0"
 
     PinLock = [object]::new()
     GuestLock = [object]::new()
@@ -384,12 +384,18 @@ $SharedState = [hashtable]::Synchronized(@{
     ResearchRuns = [hashtable]::Synchronized(@{})
     LlamaProc = $null
     LlamaJob = $null
+    LlamaJobAttached = $false
+    LlamaJobError = ""
     LlamaActiveModel = ""
     LlamaActiveModelPath = ""
     LlamaActivePort = 0
+    LlamaActiveCommand = ""
+    LlamaActiveExtraArgs = ""
+    LlamaActiveExe = ""
     LlamaInstallState = $null
     LlamaDownloadState = $null
     LlamaDownloadCancel = $false
+    ExternalLlamaCache = [hashtable]::Synchronized(@{})
     ProviderModelsCache = [hashtable]::Synchronized(@{})
     AssetCache = @{}
     TrayContext = $null
@@ -455,6 +461,28 @@ try {
 
 $pool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(2, 16)
 $pool.Open()
+
+# Load llama-gguf manager in coordinator so stale PID sweep, Job Object ownership & tray controls work natively
+try {
+    if ($llamaGgufLibPath -and (Test-Path -LiteralPath $llamaGgufLibPath)) {
+        . $libPath
+        if (Test-Path -LiteralPath $providersLibPath) { . $providersLibPath }
+        . $llamaGgufLibPath
+        [void](Clear-StaleLlamaServerPid -State $SharedState)
+        try {
+            $bootSrv = Get-ServerSettings -State $SharedState
+            $bootLlama = Get-LlamaServerConfig -State $SharedState
+            if ($bootSrv.primaryBackend -eq "llama-server" -and $bootLlama.autoStart -and $bootLlama.lastModelPath -and (Test-Path -LiteralPath $bootLlama.lastModelPath -PathType Leaf)) {
+                $autoExe = Find-LlamaServerExe -State $SharedState
+                if ($autoExe) {
+                    Write-Host "[*] Auto-starting native llama-server with $($bootLlama.lastModelPath)..."
+                    $autoRes = Start-LlamaServerProcess -State $SharedState -ModelPath ([string]$bootLlama.lastModelPath)
+                    if (-not $autoRes.ok) { Write-Warning "llama-server auto-start failed: $($autoRes.error)" }
+                }
+            }
+        } catch {}
+    }
+} catch {}
 
 # Dedicated bounded RunspacePool for durable server-side Agent Runs (prevents handle leaks & concurrency floods)
 $agentPool = [System.Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool(1, 4)
@@ -607,18 +635,37 @@ public static class OnyxTrayIconWin32 {
 
                 $miUnload = $menu.Items.Add("Unload VRAM")
                 $miUnload.add_Click({
+                    $unloadedAny = $false
+                    try {
+                        if ($St.LlamaJob) { try { $St.LlamaJob.TerminateAndDispose() } catch {}; $St.LlamaJob = $null; $unloadedAny = $true }
+                        if ($St.LlamaProc) {
+                            try { if (-not $St.LlamaProc.HasExited) { $St.LlamaProc.Kill(); $unloadedAny = $true } } catch {}
+                            try { $St.LlamaProc.Dispose() } catch {}
+                            $St.LlamaProc = $null
+                        }
+                        $St.LlamaActiveModel = ""
+                        $St.LlamaActiveModelPath = ""
+                        $St.LlamaActivePort = 0
+                        $St.LlamaActiveCommand = ""
+                        $St.LlamaJobAttached = $false
+                        $pfTray = if ($St.DataDir) { Join-Path $St.DataDir "llama_server.pid" } else { "" }
+                        if ($pfTray -and (Test-Path -LiteralPath $pfTray -PathType Leaf)) { Remove-Item -LiteralPath $pfTray -Force -ErrorAction SilentlyContinue }
+                    } catch {}
                     try {
                         $olBaseU = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
-                        $psResp = Invoke-RestMethod -Uri "$olBaseU/api/ps" -TimeoutSec 3 -ErrorAction Stop
+                        $psResp = Invoke-RestMethod -Uri "$olBaseU/api/ps" -TimeoutSec 2 -ErrorAction Stop
                         foreach ($m in @($psResp.models)) {
                             if ($m.name) {
                                 $b = (@{ model = [string]$m.name; keep_alive = 0 } | ConvertTo-Json -Compress)
                                 Invoke-RestMethod -Uri "$olBaseU/api/generate" -Method POST -Body $b -ContentType "application/json" -TimeoutSec 5 -ErrorAction SilentlyContinue | Out-Null
+                                $unloadedAny = $true
                             }
                         }
+                    } catch {}
+                    if ($unloadedAny) {
                         $notify.ShowBalloonTip(2000, "Onyx", "GPU VRAM unloaded.", [System.Windows.Forms.ToolTipIcon]::Info)
-                    } catch {
-                        $notify.ShowBalloonTip(2200, "Onyx", "Ollama is offline or no models loaded.", [System.Windows.Forms.ToolTipIcon]::Warning)
+                    } else {
+                        $notify.ShowBalloonTip(2200, "Onyx", "No local models currently loaded in VRAM.", [System.Windows.Forms.ToolTipIcon]::Info)
                     }
                 })
 
@@ -683,22 +730,50 @@ public static class OnyxTrayIconWin32 {
                     $tickCount.Value++
                     if (($tickCount.Value % 18) -eq 1) {
                         try {
-                            $olBaseT = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
-                            $psInfo = Invoke-RestMethod -Uri "$olBaseT/api/ps" -TimeoutSec 1 -ErrorAction Stop
-                            $loaded = @($psInfo.models)
-                            $isRemT = (Get-Command Test-IsLocalOllamaUrl -ErrorAction SilentlyContinue) -and (-not (Test-IsLocalOllamaUrl -BaseUrl $olBaseT))
-                            if ($loaded.Count -gt 0) {
-                                [double]$vramBytes = 0
-                                foreach ($lm in $loaded) { if ($lm.size_vram) { $vramBytes += [double]$lm.size_vram } }
-                                $gbTxt = [Math]::Round($vramBytes / 1GB, 1)
-                                $tip = if ($isRemT) { "Onyx · remote $($loaded.Count) model(s) ($gbTxt GB)" } else { "Onyx · $($loaded.Count) model(s) ($gbTxt GB)" }
+                            $llamaAlive = $false
+                            if ($St.LlamaProc) {
+                                try { $llamaAlive = (-not $St.LlamaProc.HasExited) } catch { $llamaAlive = $false }
+                            }
+                            $primaryB = "ollama"
+                            $extHost = ""
+                            if ($St.SettingsFile -and (Test-Path -LiteralPath $St.SettingsFile -PathType Leaf)) {
+                                try {
+                                    $scRaw = ([System.IO.File]::ReadAllText($St.SettingsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+                                    if ($scRaw) {
+                                        $scObj = $scRaw | ConvertFrom-Json
+                                        if ($scObj.primaryBackend -in @("ollama", "llama-server", "external-llama")) { $primaryB = [string]$scObj.primaryBackend }
+                                        if ($scObj.externalLlama -and $scObj.externalLlama.url) {
+                                            $eu = $null
+                                            if ([System.Uri]::TryCreate([string]$scObj.externalLlama.url, [System.UriKind]::Absolute, [ref]$eu)) { $extHost = $eu.Authority }
+                                        }
+                                    }
+                                } catch {}
+                            }
+                            if ($llamaAlive) {
+                                $mAlias = if ($St.LlamaActiveModel) { [string]$St.LlamaActiveModel } else { "loaded" }
+                                $tip = "Onyx · llama-server: $mAlias"
+                            } elseif ($primaryB -eq "external-llama") {
+                                $tip = if ($extHost) { "Onyx · External: $extHost" } else { "Onyx · External llama-server" }
+                            } elseif ($primaryB -eq "llama-server") {
+                                $tip = "Onyx · llama-server (idle)"
                             } else {
-                                $tip = if ($isRemT) { "Onyx · remote idle (:$($St.HttpPort))" } else { "Onyx · idle (:$($St.HttpPort))" }
+                                $olBaseT = if (Get-Command Get-OllamaBaseUrl -ErrorAction SilentlyContinue) { Get-OllamaBaseUrl -State $St } else { "http://127.0.0.1:11434" }
+                                $psInfo = Invoke-RestMethod -Uri "$olBaseT/api/ps" -TimeoutSec 1 -ErrorAction Stop
+                                $loaded = @($psInfo.models)
+                                $isRemT = (Get-Command Test-IsLocalOllamaUrl -ErrorAction SilentlyContinue) -and (-not (Test-IsLocalOllamaUrl -BaseUrl $olBaseT))
+                                if ($loaded.Count -gt 0) {
+                                    [double]$vramBytes = 0
+                                    foreach ($lm in $loaded) { if ($lm.size_vram) { $vramBytes += [double]$lm.size_vram } }
+                                    $gbTxt = [Math]::Round($vramBytes / 1GB, 1)
+                                    $tip = if ($isRemT) { "Onyx · remote $($loaded.Count) model(s) ($gbTxt GB)" } else { "Onyx · $($loaded.Count) model(s) ($gbTxt GB)" }
+                                } else {
+                                    $tip = if ($isRemT) { "Onyx · remote idle (:$($St.HttpPort))" } else { "Onyx · idle (:$($St.HttpPort))" }
+                                }
                             }
                             if ($tip.Length -gt 62) { $tip = $tip.Substring(0, 62) }
                             $notify.Text = $tip
                         } catch {
-                            $notify.Text = "Onyx · Ollama offline (:$($St.HttpPort))"
+                            $notify.Text = "Onyx · backend offline (:$($St.HttpPort))"
                         }
                     }
                 })
@@ -838,6 +913,10 @@ try {
         try { if (-not $SharedState.LlamaProc.HasExited) { $SharedState.LlamaProc.Kill() } } catch {}
         try { $SharedState.LlamaProc.Dispose() } catch {}
         $SharedState.LlamaProc = $null
+    }
+    $pfEnd = Join-Path $dataDir "llama_server.pid"
+    if (Test-Path -LiteralPath $pfEnd -PathType Leaf) {
+        Remove-Item -LiteralPath $pfEnd -Force -ErrorAction SilentlyContinue
     }
 } catch {}
 

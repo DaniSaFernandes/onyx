@@ -5,15 +5,15 @@
 <h1 align="center">Onyx</h1>
 
 <p align="center">
-  <strong>A fast, zero-Docker local AI studio for Windows and Ollama.</strong><br/>
-  Quantization picker, exact GGUF KV math, persistent memory, blind Elo arena, deep research, cloud APIs, document OCR, image gen, optional llama-server, Tailscale iOS PWA, and a 31-tool PC Agent.
+  <strong>A fast, zero-Docker local AI studio for Windows.</strong><br/>
+  First-class native <code>llama-server</code>, optional Ollama, external <code>llama-swap</code>/router URLs, exact GGUF KV math, persistent memory, blind Elo arena, deep research, cloud APIs, document OCR, image gen, Tailscale iOS PWA, and a 31-tool PC Agent.
 </p>
 
 <p align="center">
   <a href="https://github.com/DaniSaFernandes/onyx/releases/latest"><img alt="Latest Release" src="https://img.shields.io/github/v/release/DaniSaFernandes/onyx?color=10b981&label=release" /></a>
   <a href="LICENSE"><img alt="License: AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" /></a>
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11-60a5fa.svg" />
-  <img alt="Runtime" src="https://img.shields.io/badge/runtime-PowerShell%205.1%20%2B%20Ollama-22d3ee.svg" />
+  <img alt="Runtime" src="https://img.shields.io/badge/runtime-PowerShell%205.1%20%2B%20llama.cpp%20%2F%20Ollama-22d3ee.svg" />
   <img alt="Docker" src="https://img.shields.io/badge/docker-none-a78bfa.svg" />
 </p>
 
@@ -25,7 +25,7 @@
 
 ## Why Onyx?
 
-Most local LLM web apps drag in Docker Desktop, Python virtual environments, Node build steps, or a database just to chat with Ollama on your own PC. **Onyx** skips all of that. It runs straight on Windows 10/11 with **PowerShell 5.1**, **.NET 4.8**, and **Ollama**. Zero containers, zero npm, and zero telemetry.
+Most local LLM web apps drag in Docker Desktop, Python virtual environments, Node build steps, or a database just to run local models on your own PC. **Onyx** skips all of that. It runs straight on Windows 10/11 with **PowerShell 5.1**, **.NET 4.8**, and **native `llama.cpp` (`llama-server`) or optional Ollama**. Zero containers, zero npm, and zero telemetry.
 
 When it launches, Onyx checks your **GPU (NVIDIA, AMD, or Intel) or CPU-only setup**, **VRAM, RAM, CPU, and free disk space**. It tunes context limits to match your hardware and suggests official Ollama models that actually fit, with 1-click install and live progress. Nothing gets downloaded until you click Install.
 
@@ -34,7 +34,7 @@ When it launches, Onyx checks your **GPU (NVIDIA, AMD, or Intel) or CPU-only set
 | Feature | **Onyx** | Open WebUI | LM Studio | Ollama CLI |
 | :--- | :---: | :---: | :---: | :---: |
 | **Setup on Windows** | Double-click `.bat` | Docker / Python | Large installer | CLI only |
-| **External Dependencies** | **None (PS 5.1 + Ollama)** | Docker, Python, DB | Bundled Electron | Ollama only |
+| **External Dependencies** | **None (PS 5.1; llama.cpp or Ollama)** | Docker, Python, DB | Bundled Electron | Ollama only |
 | **Quant Picker & Fit Math** | Built-in (Ollama + HF GGUF) | Manual | Built-in | Manual |
 | **Per-Model Saved Context** | Built-in dropdown | Manual per chat | Built-in | Modelfile |
 | **Tailscale / iOS PWA** | Built-in HTTPS + SAN cert | Extra reverse proxy | LAN only | No UI |
@@ -49,6 +49,12 @@ When it launches, Onyx checks your **GPU (NVIDIA, AMD, or Intel) or CPU-only set
   - Automatically skips `MTP` draft files, `mmproj` projectors, `LoRA` adapters, and `imatrix` sidecars on Hugging Face so you only see runnable models, while auto-pairing the best vision `mmproj` (`F16` / `BF16` / `Q8_0`) when present.
   - Reads the first 256 KB of local `.gguf` files, local Ollama blobs, or remote Hugging Face GGUFs to compute exact KV-cache memory (including DeepSeek MLA).
   - **Installed Models** sit at the top of **Settings > Models**, each with its own saved **Context Length** (`Auto`, `4K` to `128K`) stored in `settings.json` (`modelContexts`) and applied automatically in chats.
+
+- **First-Class Native `llama-server`, Optional Ollama & Power-User Transparency (v1.8.0)**
+  - **Ollama is truly optional**: choose your **Primary Backend** in **Settings > System & GPU**: **Native `llama-server`**, **Ollama** (local or remote/Tailscale), or **External `llama-server` / `llama-swap` / router URL**. Onyx boots cleanly without Ollama installed, keeps existing Ollama setups untouched, and updates the topbar, model picker, VRAM unload, and system tray accordingly.
+  - **Full `llama-server` transparency**: point to a custom `llama-server.exe` path (e.g. `ik_llama.cpp`) with a live `--version` probe, scan multiple **external local `.gguf` folders read-only** without copying or moving files, set **per-model extra CLI args**, and inspect/copy the **exact generated launch command** live.
+  - **Win32 Job Object safety**: Onyx-spawned `llama-server.exe` processes run inside a `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` Job Object (with a stale-PID startup sweep fallback) so crashes or force-closes never leave zombie processes holding VRAM.
+  - **In-chat context window warnings & breakdown inspector**: live topbar circular gauge opens a segmented **Context Window Breakdown** modal showing exactly how much space is used by **System Prompt, Persistent Memory, Active Tools & MCP, RAG/Web, Conversation History (user / assistant / tool results / images), Draft/Files, and Free Space**, plus top heaviest items and pre-send/server-side warning banners when approaching limits.
 
 - **Hardware Auto-Detection, Remote Ollama & GPU Controls**
   - Point Onyx at **local Ollama** or a **remote Ollama server** on another PC or Tailscale box (e.g. `http://100.x.y.z:11434`) right inside **Settings > System & GPU**, via `$env:ONYX_OLLAMA_URL`, or via `start-onyx.ps1 -OllamaUrl http://...`. When configured for a remote host, Onyx skips auto-starting local Ollama automatically.
@@ -120,7 +126,7 @@ When it launches, Onyx checks your **GPU (NVIDIA, AMD, or Intel) or CPU-only set
 
 ## Quick Start
 
-1. **Install [Ollama](https://ollama.com/download)** on Windows 10/11.
+1. **Choose your backend**: use Onyx's built-in **Native `llama-server`** (1-click official `llama.cpp` binary install or your own `.exe`, no Ollama required) **OR** install **[Ollama](https://ollama.com/download)** (optional, local or remote/Tailscale).
 2. **Download the latest `.zip`** from [GitHub Releases](https://github.com/DaniSaFernandes/onyx/releases/latest) (each release ships with a `.sha256` checksum), or clone:
    ```powershell
    git clone https://github.com/DaniSaFernandes/onyx.git
@@ -149,7 +155,7 @@ Running unsigned `.bat` / `.ps1` scripts on Windows deserves a quick look under 
 - **Disk state**: Stored strictly inside `webui/data/` (gitignored): `admin_pin.txt`, `guest_config.json`, `sessions.json` (SHA-256 hashed), `onyx-ssl.pfx`, `audit.log`, `update_config.json`, `settings.json`, `providers.json`, `users.json`, `image_gen.json`, `workspaces/`, `chats/*.json`, `blobs/`, `agent_snapshots/`, `bg_jobs/`, and `rag_index/`. Short-lived `%TEMP%\onyx_*` files are cleaned on startup.
 - **SmartScreen warning**: Releases are not signed with a paid EV certificate. You can verify the downloaded archive matches the SHA-256 checksum published on the release page:
   ```powershell
-  Get-FileHash .\Onyx-v1.7.4-Windows.zip -Algorithm SHA256
+  Get-FileHash .\Onyx-v1.8.0-Windows.zip -Algorithm SHA256
   ```
 - **Agent safety**: PC Agent mode is **OFF by default**, blocked (`403`) for Guests, includes AST-checked read-only `Plan` mode, and takes Undo snapshots before every edit. Only switch to `Turbo` for prompts and models you trust.
 - **Remote security**: Localhost (`127.0.0.1`) skips PIN login. Every LAN, Tailscale, or proxied request requires authentication. Change your Admin PIN before exposing Onyx publicly (for example, through `tailscale funnel`).

@@ -292,12 +292,13 @@ function global:Test-ProviderConnection {
 }
 
 function global:Get-CloudModelCapabilities {
-    param([string]$ModelId)
+    param([string]$ModelId, [int]$ContextOverride = 0)
     $l = ([string]$ModelId).ToLowerInvariant()
     $vision = ($l -match 'gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|claude-3|claude-4|claude-sonnet-4|claude-opus-4|gemini|vision|\bvl\b|pixtral|llama-4')
     $think = ($l -match '\bo1\b|\bo1-|\bo3\b|\bo3-|\bo4-|\bdeepseek-r1|deepseek-reasoner|claude-3-7|claude-sonnet-4|claude-opus-4|thinking|qwq|magistral|qwen3')
     $ctx = 128000
-    if ($l -match 'gemini-2\.5|gemini-2\.0') { $ctx = 200000 }
+    if ($ContextOverride -ge 2048) { $ctx = $ContextOverride }
+    elseif ($l -match 'gemini-2\.5|gemini-2\.0') { $ctx = 200000 }
     elseif ($l -match 'claude-3|claude-4|claude-sonnet-4|claude-opus-4') { $ctx = 200000 }
     elseif ($l -match 'gpt-4\.1') { $ctx = 128000 }
     elseif ($l -match 'deepseek') { $ctx = 64000 }
@@ -308,38 +309,82 @@ function global:Get-EnabledCloudModels {
     param($State)
     $out = New-Object System.Collections.ArrayList
     $providers = @(Get-ProvidersConfig -State $State -MaskSecrets $true)
-    $palette = @{ openai = "#10a37f"; anthropic = "#d97757"; openrouter = "#8b5cf6"; groq = "#f97316"; deepseek = "#3b82f6"; gemini = "#4285f4"; custom = "#06b6d4" }
+    $palette = @{ openai = "#10a37f"; anthropic = "#d97757"; openrouter = "#8b5cf6"; groq = "#f97316"; deepseek = "#3b82f6"; gemini = "#4285f4"; custom = "#06b6d4"; "local-llama-server" = "#10b981"; "external-llama-server" = "#06b6d4" }
+    $localLlamaCtx = 0
+    $localLlamaRunning = $false
+    if ($State -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
+        try {
+            $lsP = Get-LlamaServerStatus -State $State
+            if ($lsP -and $lsP.running) {
+                $localLlamaRunning = $true
+                if ($lsP.actualCtxSize -ge 2048) { $localLlamaCtx = [int]$lsP.actualCtxSize }
+            }
+        } catch {}
+    }
+    $extCfgCtx = 0
+    if ($State -and (Get-Command Get-ServerSettings -ErrorAction SilentlyContinue)) {
+        try {
+            $srvExtP = Get-ServerSettings -State $State
+            if ($srvExtP.externalLlama -and $srvExtP.externalLlama.ctxSize -ge 2048) { $extCfgCtx = [int]$srvExtP.externalLlama.ctxSize }
+        } catch {}
+    }
     foreach ($p in $providers) {
         if (-not $p.enabled) { continue }
+        $isLocalLlama = ($p.id -eq "local-llama-server")
+        $isExtLlama = ($p.id -eq "external-llama-server")
+        if ($isLocalLlama -and -not $localLlamaRunning) { continue }
         $col = if ($palette.ContainsKey($p.id)) { $palette[$p.id] } elseif ($p.kind -eq "anthropic") { "#d97757" } else { "#06b6d4" }
-        foreach ($mId in @($p.models)) {
+        $modelIds = @($p.models)
+        if ($isExtLlama -and (Get-Command Get-ExternalLlamaModelsCached -ErrorAction SilentlyContinue)) {
+            try {
+                $liveExt = Get-ExternalLlamaModelsCached -State $State -BaseUrl ([string]$p.baseUrl)
+                if ($liveExt -and $liveExt.models -and @($liveExt.models).Count -gt 0) {
+                    $modelIds = @($liveExt.models)
+                }
+                if ($extCfgCtx -le 0 -and $liveExt -and $liveExt.detectedCtx -ge 2048) {
+                    $extCfgCtx = [int]$liveExt.detectedCtx
+                }
+            } catch {}
+        }
+        $ctxOv = if ($isLocalLlama -and $localLlamaCtx -ge 2048) { $localLlamaCtx }
+                 elseif ($isExtLlama -and $extCfgCtx -ge 2048) { $extCfgCtx }
+                 elseif ($isExtLlama) { 32768 }
+                 else { 0 }
+        foreach ($mId in $modelIds) {
             if ([string]::IsNullOrWhiteSpace($mId)) { continue }
-            $caps = Get-CloudModelCapabilities -ModelId $mId
+            $caps = Get-CloudModelCapabilities -ModelId $mId -ContextOverride $ctxOv
             $fullId = "provider:$($p.id):$mId"
+            $cat = if ($isLocalLlama) { "local-llama" } elseif ($isExtLlama) { "external-llama" } else { "cloud" }
+            $metaTxt = if ($isLocalLlama) { "$([int][Math]::Round($caps.ctx / 1024))K · llama-server" }
+                       elseif ($isExtLlama) { "$([int][Math]::Round($caps.ctx / 1024))K · External" }
+                       elseif ($caps.vision) { "Cloud · Vision" } else { "Cloud API" }
             [void]$out.Add(@{
                 id = $fullId
                 providerModelId = $mId
                 providerId = $p.id
                 providerName = $p.name
                 providerKind = $p.kind
-                isCloud = $true
+                isCloud = [bool]((-not $isLocalLlama) -and (-not $isExtLlama))
+                isLocalLlama = [bool]$isLocalLlama
+                isExternalLlama = [bool]$isExtLlama
+                backend = if ($isLocalLlama) { "llama-server" } elseif ($isExtLlama) { "external-llama" } else { "cloud" }
                 shortName = $mId
-                badge = "$($p.name) · $mId"
-                reason = "$($p.name) API"
+                badge = if ($isLocalLlama) { "llama-server · $mId" } else { "$($p.name) · $mId" }
+                reason = if ($isLocalLlama) { "(llama-server)" } elseif ($isExtLlama) { "($($p.name))" } else { "$($p.name) API" }
                 reasonKey = ""
-                meta = if ($caps.vision) { "Cloud · Vision" } else { "Cloud API" }
-                category = "cloud"
+                meta = $metaTxt
+                category = $cat
                 color = $col
                 vision = $caps.vision
                 supportsThink = $caps.supportsThink
                 supportsTools = $caps.supportsTools
                 uncensored = $false
                 ctx = $caps.ctx
-                modelMaxCtx = $caps.ctx
+                modelMaxCtx = if ($isLocalLlama) { [Math]::Max($caps.ctx, 131072) } else { $caps.ctx }
                 sizeGb = 0
                 isInstalled = $true
                 isRecommended = $false
-                tierOrder = 200
+                tierOrder = if ($isLocalLlama) { 5 } elseif ($isExtLlama) { 10 } else { 200 }
             })
         }
     }
@@ -531,6 +576,9 @@ function global:Invoke-CloudProviderSseCore {
     } else {
         $oMsgs = ConvertTo-OpenAiMessages -Messages $Messages -ExtraSystem $ExtraSystem
         $payload = @{ model = $ModelId; messages = [object[]]@($oMsgs); stream = $true }
+        if ($Provider.id -in @("local-llama-server", "external-llama-server") -or $baseUrl -match 'openai\.com|openrouter\.ai|groq\.com|deepseek\.com|mistral\.ai|x\.ai|127\.0\.0\.1|localhost') {
+            $payload.stream_options = @{ include_usage = $true }
+        }
         # Omit temperature for OpenAI reasoning models (o1/o3/o4/gpt-5-mini reasoning) which reject it with HTTP 400
         $isReasoningOai = ($ModelId -match '(?i)(?:^|/)(?:o1|o3|o4)(?:-|$)|deepseek-reasoner')
         if ($null -ne $Temperature -and (-not $isReasoningOai)) { $payload.temperature = [double]$Temperature }
@@ -589,6 +637,7 @@ function global:Invoke-CloudProviderSseCore {
     $toolAccum = @{}
     $doneReason = "stop"
     $evalCount = 0
+    $promptEvalCount = 0
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $resp = $null; $rdr = $null
     try {
@@ -627,6 +676,11 @@ function global:Invoke-CloudProviderSseCore {
                         elseif ($dt -eq "input_json_delta" -and $d["partial_json"] -and $toolAccum.ContainsKey($idx)) {
                             [void]$toolAccum[$idx].args.Append([string]$d["partial_json"])
                         }
+                    }
+                } elseif ($evType -eq "message_start") {
+                    $mObj = $ev["message"]
+                    if ($mObj -is [System.Collections.IDictionary] -and $mObj["usage"] -is [System.Collections.IDictionary] -and $null -ne $mObj["usage"]["input_tokens"]) {
+                        $promptEvalCount = [int]$mObj["usage"]["input_tokens"]
                     }
                 } elseif ($evType -eq "message_delta") {
                     $d = $ev["delta"]
@@ -667,8 +721,9 @@ function global:Invoke-CloudProviderSseCore {
                         }
                     }
                 }
-                if ($ev["usage"] -is [System.Collections.IDictionary] -and $null -ne $ev["usage"]["completion_tokens"]) {
-                    $evalCount = [int]$ev["usage"]["completion_tokens"]
+                if ($ev["usage"] -is [System.Collections.IDictionary]) {
+                    if ($null -ne $ev["usage"]["completion_tokens"]) { $evalCount = [int]$ev["usage"]["completion_tokens"] }
+                    if ($null -ne $ev["usage"]["prompt_tokens"]) { $promptEvalCount = [int]$ev["usage"]["prompt_tokens"] }
                 }
             }
             if ($tDelta) { [void]$partialThink.Append($tDelta) }
@@ -708,6 +763,7 @@ function global:Invoke-CloudProviderSseCore {
         ToolCalls = @($finalToolCalls.ToArray())
         DoneReason = $doneReason
         EvalCount = $evalCount
+        PromptEvalCount = $promptEvalCount
         EvalDur = $evalDurNs
     }
 }
@@ -758,12 +814,48 @@ function global:Invoke-CloudChatStream {
     }
 
     try {
+        # Emit context_warning before starting upstream SSE if prompt + RAG approaches active context window
+        $ctxLim = 0
+        if ($Provider.id -eq "local-llama-server" -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
+            try {
+                $lsCW = Get-LlamaServerStatus -State $State
+                if ($lsCW -and $lsCW.actualCtxSize -ge 2048) { $ctxLim = [int]$lsCW.actualCtxSize }
+            } catch {}
+        } elseif ($Provider.id -eq "external-llama-server") {
+            try {
+                $scCW = Get-ServerSettings -State $State
+                if ($scCW.externalLlama -and $scCW.externalLlama.ctxSize -ge 2048) { $ctxLim = [int]$scCW.externalLlama.ctxSize }
+                elseif ($State.ExternalLlamaCache -and $State.ExternalLlamaCache.ContainsKey("detectedCtx") -and [int]$State.ExternalLlamaCache["detectedCtx"] -ge 2048) { $ctxLim = [int]$State.ExternalLlamaCache["detectedCtx"] }
+                else { $ctxLim = 32768 }
+            } catch { $ctxLim = 32768 }
+        }
+        $mCapsCW = Get-CloudModelCapabilities -ModelId $ModelId -ContextOverride $ctxLim
+        $effCtxLim = [int]$mCapsCW.ctx
+        if ((Get-Command Get-PromptContextBreakdown -ErrorAction SilentlyContinue) -and $effCtxLim -ge 2048) {
+            $bdC = Get-PromptContextBreakdown -Messages $msgs -ToolSchemas @() -ContextLimit $effCtxLim
+            if ($bdC.pct -ge 80) {
+                $sevC = if ($bdC.pct -ge 95) { "critical" } else { "warning" }
+                Write-NdjsonLine -ClientStream $ClientStream -Obj @{
+                    context_warning = @{
+                        severity        = $sevC
+                        compacted       = $false
+                        droppedMessages = 0
+                        estTokens       = [int]$bdC.totalTokens
+                        contextLimit    = $effCtxLim
+                        pct             = [int]$bdC.pct
+                        breakdown       = @{ system = [int]$bdC.systemTokens; history = [int]$bdC.historyTokens; rag = [int]$bdC.ragTokens; tools = 0 }
+                    }
+                    done = $false
+                }
+            }
+        }
+
         $res = Invoke-CloudProviderSseCore -State $State -Provider $Provider -ModelId $ModelId -Messages $msgs -Temperature $temp -ThinkEnabled $thinkOn -RequestId $requestId -OwnerScope $OwnerScope -OnDelta $emitCb
         if (-not $stBox.Disconnected) {
             if ($res.ToolCalls -and $res.ToolCalls.Count -gt 0) {
                 Write-NdjsonLine -ClientStream $ClientStream -Obj @{ model = "provider:$($Provider.id):$ModelId"; message = @{ role = "assistant"; tool_calls = @($res.ToolCalls) }; done = $false }
             }
-            Write-NdjsonLine -ClientStream $ClientStream -Obj @{
+            $doneObj = @{
                 model = "provider:$($Provider.id):$ModelId"
                 message = @{ role = "assistant"; content = "" }
                 done = $true
@@ -771,6 +863,8 @@ function global:Invoke-CloudChatStream {
                 eval_count = $res.EvalCount
                 eval_duration = $res.EvalDur
             }
+            if ($res.PromptEvalCount -gt 0) { $doneObj.prompt_eval_count = [int]$res.PromptEvalCount }
+            Write-NdjsonLine -ClientStream $ClientStream -Obj $doneObj
         }
     } catch [System.OperationCanceledException] {
         try { Write-NdjsonLine -ClientStream $ClientStream -Obj @{ error = "Cancelled by user."; done = $true } } catch {}

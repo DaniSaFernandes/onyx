@@ -135,10 +135,15 @@ public sealed class OnyxWinJobObject : IDisposable {
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool CloseHandle(IntPtr hObject);
     public bool IsValid { get { return _handle != IntPtr.Zero; } }
+    public bool KillOnCloseConfigured { get; private set; }
     public bool MemoryLimitApplied { get; private set; }
+    public int LastWin32Error { get; private set; }
     public OnyxWinJobObject(ulong jobMemoryLimitBytes) {
         _handle = CreateJobObject(IntPtr.Zero, null);
-        if (_handle == IntPtr.Zero) return;
+        if (_handle == IntPtr.Zero) {
+            LastWin32Error = Marshal.GetLastWin32Error();
+            return;
+        }
         var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if (jobMemoryLimitBytes > 0) {
@@ -148,17 +153,34 @@ public sealed class OnyxWinJobObject : IDisposable {
         }
         uint len = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
         if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len)) {
+            LastWin32Error = Marshal.GetLastWin32Error();
             if (MemoryLimitApplied) {
                 info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
                 info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
                 MemoryLimitApplied = false;
-                SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len);
+                if (SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len)) {
+                    KillOnCloseConfigured = true;
+                    LastWin32Error = 0;
+                } else {
+                    LastWin32Error = Marshal.GetLastWin32Error();
+                }
             }
+        } else {
+            KillOnCloseConfigured = true;
+            LastWin32Error = 0;
         }
     }
     public bool AssignProcess(Process proc) {
-        if (_handle == IntPtr.Zero || proc == null) return false;
-        try { return AssignProcessToJobObject(_handle, proc.Handle); } catch { return false; }
+        if (_handle == IntPtr.Zero || proc == null) { LastWin32Error = 6; return false; }
+        try {
+            if (proc.HasExited) { LastWin32Error = 87; return false; }
+            bool ok = AssignProcessToJobObject(_handle, proc.Handle);
+            LastWin32Error = ok ? 0 : Marshal.GetLastWin32Error();
+            return ok;
+        } catch (Exception) {
+            LastWin32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
     }
     public void Terminate(uint exitCode) {
         if (_handle != IntPtr.Zero) { try { TerminateJobObject(_handle, exitCode); } catch {} }
@@ -1330,7 +1352,7 @@ function global:Start-McpStdioSession {
         $init = Invoke-McpStdioJsonRpc -Session $sess -Method "initialize" -Params @{
             protocolVersion = "2024-11-05"
             capabilities = @{}
-            clientInfo = @{ name = "onyx"; version = "1.7.4" }
+            clientInfo = @{ name = "onyx"; version = "1.8.0" }
         } -TimeoutMs $InitTimeoutMs
         if (-not $init.ok) {
             try { $stdinWriter.Close() } catch {}
@@ -1447,7 +1469,7 @@ function global:Get-McpServerSessionAndTools {
     $init = Invoke-McpHttpJsonRpc -Server $Server -Method "initialize" -Params @{
         protocolVersion = "2024-11-05"
         capabilities = @{}
-        clientInfo = @{ name = "onyx"; version = "1.7.4" }
+        clientInfo = @{ name = "onyx"; version = "1.8.0" }
     } -TimeoutMs $TimeoutMs
     if (-not $init.ok) { return @{ ok = $false; error = $init.error; ms = $sw.ElapsedMilliseconds; tools = @() } }
     $sid = [string]$init.sessionId
@@ -3384,9 +3406,12 @@ function global:Get-FoldedFileSignatures {
 }
 
 function global:Invoke-CompactAgentMessages {
-    param([array]$Messages, [int]$ContextLimit = 12288, [int]$ReserveTokens = 2000)
+    param([array]$Messages, [int]$ContextLimit = 12288, [int]$ReserveTokens = 2000, [ref]$CompactionInfo = $null)
     $list = @($Messages)
-    if ($list.Count -le 8) { return $list }
+    if ($list.Count -le 8) {
+        if ($CompactionInfo) { $CompactionInfo.Value = @{ compacted = $false; clearedTools = 0; droppedMessages = 0; beforeTokens = 0; afterTokens = 0 } }
+        return $list
+    }
     $budgetChars = [int][Math]::Max(4500, (($ContextLimit - $ReserveTokens) * 3.1))
 
     # Strip heavy base64 images beyond last 2 messages
@@ -3409,12 +3434,17 @@ function global:Invoke-CompactAgentMessages {
         return $len
     }
 
-    $totalChars = 0; foreach ($x in $cloned) { $totalChars += (Get-MessageWeightChars $x) }
-    if ($totalChars -le $budgetChars) { return @($cloned.ToArray()) }
+    $beforeTotalChars = 0; foreach ($x in $cloned) { $beforeTotalChars += (Get-MessageWeightChars $x) }
+    $totalChars = $beforeTotalChars
+    if ($totalChars -le $budgetChars) {
+        if ($CompactionInfo) { $CompactionInfo.Value = @{ compacted = $false; clearedTools = 0; droppedMessages = 0; beforeTokens = [int][Math]::Ceiling($beforeTotalChars / 3.4); afterTokens = [int][Math]::Ceiling($totalChars / 3.4) } }
+        return @($cloned.ToArray())
+    }
 
     # Phase 1: Tool-result clearing (strips bulky old re-fetchable tool payloads before dropping whole turns!)
     $keepRecentCount = 6
     $clearEnd = $cloned.Count - $keepRecentCount
+    $clearedToolCount = 0
     if ($clearEnd -gt 1) {
         $clearedAny = $false
         for ($ci = 1; $ci -lt $clearEnd; $ci++) {
@@ -3429,12 +3459,16 @@ function global:Invoke-CompactAgentMessages {
                     if ($firstLine.Length -gt 140) { $firstLine = $firstLine.Substring(0, 140) + "..." }
                     $cm.content = "[Cleared earlier $tLabel output ($($cTxt.Length) chars$okNote) to save context: $firstLine]"
                     $clearedAny = $true
+                    $clearedToolCount++
                 }
             }
         }
         if ($clearedAny) {
             $totalChars = 0; foreach ($x in $cloned) { $totalChars += (Get-MessageWeightChars $x) }
-            if ($totalChars -le $budgetChars) { return @($cloned.ToArray()) }
+            if ($totalChars -le $budgetChars) {
+                if ($CompactionInfo) { $CompactionInfo.Value = @{ compacted = $true; clearedTools = $clearedToolCount; droppedMessages = 0; beforeTokens = [int][Math]::Ceiling($beforeTotalChars / 3.4); afterTokens = [int][Math]::Ceiling($totalChars / 3.4) } }
+                return @($cloned.ToArray())
+            }
         }
     }
 
@@ -3475,10 +3509,22 @@ function global:Invoke-CompactAgentMessages {
     if ($cut -le $headEnd) {
         # Fallback when a single giant turn exceeds budgetChars: trim oversized non-system tool/result bodies so system prompt never gets dropped!
         $perMsgCap = [int][Math]::Max(1800, [Math]::Floor($budgetChars / [Math]::Max(2, ($cloned.Count - $headEnd))))
+        $trimmedAny = $false
         for ($ti = $headEnd; $ti -lt $cloned.Count; $ti++) {
             $tc = [string]$cloned[$ti].content
             if ($tc.Length -gt $perMsgCap -and $cloned[$ti].role -in @("tool","user")) {
                 $cloned[$ti].content = $tc.Substring(0, $perMsgCap) + "`n...[trimmed for context limit]..."
+                $trimmedAny = $true
+            }
+        }
+        $afterTrimChars = 0; foreach ($ox in $cloned) { $afterTrimChars += (Get-MessageWeightChars $ox) }
+        if ($CompactionInfo) {
+            $CompactionInfo.Value = @{
+                compacted       = [bool]($trimmedAny -or $clearedToolCount -gt 0)
+                clearedTools    = $clearedToolCount
+                droppedMessages = 0
+                beforeTokens    = [int][Math]::Ceiling($beforeTotalChars / 3.4)
+                afterTokens     = [int][Math]::Ceiling($afterTrimChars / 3.4)
             }
         }
         return @($cloned.ToArray())
@@ -3542,6 +3588,16 @@ function global:Invoke-CompactAgentMessages {
         $out.Insert(0, @{ role = "system"; content = $summaryBlock })
     }
     for ($i = $cut; $i -lt $cloned.Count; $i++) { [void]$out.Add($cloned[$i]) }
+    $afterCharsFinal = 0; foreach ($ox in $out) { $afterCharsFinal += (Get-MessageWeightChars $ox) }
+    if ($CompactionInfo) {
+        $CompactionInfo.Value = @{
+            compacted       = $true
+            clearedTools    = $clearedToolCount
+            droppedMessages = $older.Count
+            beforeTokens    = [int][Math]::Ceiling($beforeTotalChars / 3.4)
+            afterTokens     = [int][Math]::Ceiling($afterCharsFinal / 3.4)
+        }
+    }
     return @($out.ToArray())
 }
 
@@ -3720,6 +3776,12 @@ function global:Invoke-ExecuteServerAgentLoop {
     $activeMeta = if ($availAll -and $availAll.models) { $availAll.models | Where-Object { $_.id -eq $modelName } | Select-Object -First 1 } else { $null }
     $modelCtxLimit = if ($activeMeta -and $activeMeta.ctx -gt 0) { [int]$activeMeta.ctx }
                      elseif ($sysProf.defaultCtx) { [int]$sysProf.defaultCtx } else { 12288 }
+    if ($modelName -match '^provider:local-llama-server:' -and (Get-Command Get-LlamaServerStatus -ErrorAction SilentlyContinue)) {
+        try {
+            $lsCtx = Get-LlamaServerStatus -State $State
+            if ($lsCtx -and $lsCtx.actualCtxSize -ge 2048) { $modelCtxLimit = [int]$lsCtx.actualCtxSize }
+        } catch {}
+    }
     if ($Run.RequestedNumCtx -gt 0) {
         $hardMax = if ($activeMeta -and $activeMeta.modelMaxCtx -gt 0) { [Math]::Min([int]$activeMeta.modelMaxCtx, 131072) } else { 65536 }
         $adminMaxCtx = [Math]::Max($modelCtxLimit, $hardMax)
@@ -3772,6 +3834,7 @@ function global:Invoke-ExecuteServerAgentLoop {
     $escalateThinkCooldown = 0
     $skipThinkThisStep = $false
     $allowInSession = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $lastCtxWarnPct = -100
 
     # Load optional enabled HTTP MCP servers once per run (never hangs if offline)
     $mcpBundle = Get-McpActiveToolMap -State $State
@@ -3830,7 +3893,36 @@ function global:Invoke-ExecuteServerAgentLoop {
             $fullSys = if ($userSys) { "$userSys`n`n$dynPrompt" } else { $dynPrompt }
             [void]$reqMsgs.Add(@{ role = "system"; content = $fullSys })
             foreach ($mm in $messages) { if ($mm.role -ne "system") { [void]$reqMsgs.Add($mm) } }
-            $preparedMsgs = @(Invoke-CompactAgentMessages -Messages (Repair-ConversationToolSequence -Messages $reqMsgs.ToArray()) -ContextLimit $modelCtxLimit -ReserveTokens ([int]($modelCtxLimit * 0.20)))
+            $repairedForStep = @(Repair-ConversationToolSequence -Messages $reqMsgs.ToArray())
+            $agentCompInfo = $null
+            $preCtxBd = $null
+            if (Get-Command Get-PromptContextBreakdown -ErrorAction SilentlyContinue) {
+                $preCtxBd = Get-PromptContextBreakdown -Messages $repairedForStep -ToolSchemas $(if ($stepToolsOk) { $stepToolSchemas } else { @() }) -ContextLimit $modelCtxLimit -ToolTokensOverride $(if ($stepToolsOk) { [int]$scoped.EstTokens } else { 0 })
+            }
+            $preparedMsgs = @(Invoke-CompactAgentMessages -Messages $repairedForStep -ContextLimit $modelCtxLimit -ReserveTokens ([int]($modelCtxLimit * 0.20)) -CompactionInfo ([ref]$agentCompInfo))
+            $stepWasCompacted = [bool]($agentCompInfo -and $agentCompInfo.compacted)
+            $stepPrePct = if ($preCtxBd) { [int]$preCtxBd.pct } else { 0 }
+            if ($stepWasCompacted -or ($stepPrePct -ge 80 -and ($stepPrePct - $lastCtxWarnPct) -ge 10)) {
+                $lastCtxWarnPct = $stepPrePct
+                $sevA = if ($stepWasCompacted -or $stepPrePct -ge 95) { "critical" } else { "warning" }
+                $bdA = if ($preCtxBd) {
+                    @{ system = [int]$preCtxBd.systemTokens; history = [int]$preCtxBd.historyTokens; rag = [int]$preCtxBd.ragTokens; tools = [int]$preCtxBd.toolTokens }
+                } else {
+                    @{ system = 0; history = 0; rag = 0; tools = $(if ($stepToolsOk) { [int]$scoped.EstTokens } else { 0 }) }
+                }
+                Add-AgentRunEvent -State $State -Run $Run -Type "context_warning" -Data @{
+                    severity        = $sevA
+                    compacted       = $stepWasCompacted
+                    clearedTools    = if ($agentCompInfo) { [int]$agentCompInfo.clearedTools } else { 0 }
+                    droppedMessages = if ($agentCompInfo) { [int]$agentCompInfo.droppedMessages } else { 0 }
+                    estTokens       = if ($preCtxBd) { [int]$preCtxBd.totalTokens } elseif ($agentCompInfo) { [int]$agentCompInfo.beforeTokens } else { 0 }
+                    afterTokens     = if ($agentCompInfo -and $agentCompInfo.afterTokens -gt 0) { [int]$agentCompInfo.afterTokens } else { 0 }
+                    contextLimit    = [int]$modelCtxLimit
+                    pct             = $stepPrePct
+                    breakdown       = $bdA
+                    step            = $step
+                }
+            }
 
             # Transient recency-anchored reminder (never persisted in $messages -> zero bloat!):
             # - Final-stretch countdown lets the model finish cleanly with its own answer before hard stop

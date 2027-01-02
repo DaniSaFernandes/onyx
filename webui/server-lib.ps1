@@ -918,11 +918,168 @@ function global:Test-IsLocalOllamaUrl {
     return ($h -in @("127.0.0.1", "localhost", "::1", "0.0.0.0"))
 }
 
+function global:Test-IsOllamaInstalledLocal {
+    $cmd = Get-Command ollama -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source -PathType Leaf)) { return $true }
+    foreach ($c in @(
+        (Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"),
+        (Join-Path $env:ProgramFiles "Ollama\ollama.exe"),
+        (Join-Path ${env:ProgramFiles(x86)} "Ollama\ollama.exe")
+    )) {
+        if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $true }
+    }
+    return $false
+}
+
+function global:Normalize-ExternalLlamaUrl {
+    param([string]$RawUrl)
+    if ([string]::IsNullOrWhiteSpace($RawUrl)) { return $null }
+    $u = $RawUrl.Trim()
+    if ($u -notmatch '^https?://') { $u = "http://$u" }
+    $u = $u.TrimEnd('/')
+    # Strip trailing /v1 so we store clean root URL and append /v1 consistently
+    $root = ($u -replace '/v1$', '').TrimEnd('/')
+    $parsed = $null
+    if (-not [System.Uri]::TryCreate($root, [System.UriKind]::Absolute, [ref]$parsed)) { return $null }
+    if ($parsed.Scheme -notin @("http", "https") -or -not $parsed.Host) { return $null }
+    return @{ rootUrl = $root; apiBaseUrl = "$root/v1" }
+}
+
+function global:Test-ExternalLlamaServer {
+    param([string]$Url, [string]$ApiKey = "", [int]$TimeoutMs = 3500)
+    $norm = Normalize-ExternalLlamaUrl -RawUrl $Url
+    if (-not $norm) { return @{ ok = $false; latencyMs = 0; models = @(); detectedCtx = 0; endpoint = ""; error = "Invalid URL. Use http://host:port or https://host." } }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $models = New-Object System.Collections.ArrayList
+    $detectedCtx = 0
+    $req = $null; $resp = $null; $sr = $null
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("$($norm.apiBaseUrl)/models")
+        $req.Method = "GET"
+        $req.Timeout = $TimeoutMs
+        $req.ReadWriteTimeout = $TimeoutMs
+        $req.Accept = "application/json"
+        if ($ApiKey) { $req.Headers.Add("Authorization", "Bearer $ApiKey") }
+        $resp = $req.GetResponse()
+        $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $data = ConvertFrom-JsonLarge -JsonText ($sr.ReadToEnd())
+        $arr = @()
+        if ($data -is [System.Collections.IDictionary] -and $data.ContainsKey("data")) { $arr = @($data["data"]) }
+        elseif ($data -is [System.Collections.IDictionary] -and $data.ContainsKey("models")) { $arr = @($data["models"]) }
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($m in $arr) {
+            $mid = ""
+            if ($m -is [System.Collections.IDictionary]) {
+                if ($m["id"]) { $mid = ([string]$m["id"]).Trim() }
+                elseif ($m["name"]) { $mid = ([string]$m["name"]).Trim() }
+            } elseif ($m -is [string]) { $mid = $m.Trim() }
+            if ($mid -and $seen.Add($mid)) { [void]$models.Add($mid) }
+            if ($models.Count -ge 100) { break }
+        }
+        $sw.Stop()
+    } catch {
+        $sw.Stop()
+        $ei = Get-WebExceptionDetails -Exception $_.Exception
+        return @{ ok = $false; latencyMs = [int]$sw.ElapsedMilliseconds; models = @(); detectedCtx = 0; endpoint = $norm.apiBaseUrl; error = $ei.Message }
+    } finally {
+        if ($sr) { try { $sr.Close() } catch {} }
+        if ($resp) { try { $resp.Close() } catch {} }
+    }
+    # Best-effort /props context detection for llama-server / llama-swap backends
+    try {
+        $pReq = [System.Net.HttpWebRequest]::Create("$($norm.rootUrl)/props")
+        $pReq.Method = "GET"; $pReq.Timeout = 1500; $pReq.ReadWriteTimeout = 1500
+        if ($ApiKey) { $pReq.Headers.Add("Authorization", "Bearer $ApiKey") }
+        $pResp = $pReq.GetResponse()
+        $pSr = New-Object System.IO.StreamReader($pResp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        $pObj = ConvertFrom-JsonLarge -JsonText ($pSr.ReadToEnd())
+        $pSr.Close(); $pResp.Close()
+        if ($pObj -is [System.Collections.IDictionary] -and $pObj["default_generation_settings"] -is [System.Collections.IDictionary] -and $pObj["default_generation_settings"]["n_ctx"]) {
+            $detectedCtx = [int]$pObj["default_generation_settings"]["n_ctx"]
+        }
+    } catch {}
+    return @{
+        ok          = $true
+        latencyMs   = [int]$sw.ElapsedMilliseconds
+        models      = [string[]]@($models.ToArray())
+        detectedCtx = $detectedCtx
+        endpoint    = $norm.apiBaseUrl
+        rootUrl     = $norm.rootUrl
+        error       = ""
+    }
+}
+
+function global:Get-ExternalLlamaModelsCached {
+    param($State, [string]$BaseUrl = "", [bool]$ForceRefresh = $false)
+    $sc = Get-ServerSettings -State $State
+    $ext = $sc.externalLlama
+    $targetUrl = if ($BaseUrl) { $BaseUrl } elseif ($ext -and $ext.url) { [string]$ext.url } else { "" }
+    if (-not $targetUrl) { return @{ ok = $false; models = @(); detectedCtx = 0 } }
+    $apiKey = if ($ext -and $ext.apiKey) { [string]$ext.apiKey } else { "" }
+    $cache = $State.ExternalLlamaCache
+    if ($cache -and (-not $ForceRefresh)) {
+        $cUrl = [string]$cache["url"]
+        $cTs = $cache["ts"]
+        if ($cUrl -eq $targetUrl -and $cTs -is [DateTime] -and (([DateTime]::UtcNow - $cTs).TotalSeconds -lt 15)) {
+            return @{ ok = [bool]$cache["ok"]; models = @($cache["models"]); detectedCtx = [int]$cache["detectedCtx"]; latencyMs = [int]$cache["latencyMs"] }
+        }
+    }
+    $res = Test-ExternalLlamaServer -Url $targetUrl -ApiKey $apiKey -TimeoutMs 2000
+    if ($cache) {
+        $cache["url"] = $targetUrl
+        $cache["ts"] = [DateTime]::UtcNow
+        $cache["ok"] = [bool]$res.ok
+        $cache["models"] = [string[]]@($res.models)
+        $cache["detectedCtx"] = [int]$res.detectedCtx
+        $cache["latencyMs"] = [int]$res.latencyMs
+    }
+    return $res
+}
+
+function global:Sync-ExternalLlamaProvider {
+    param($State)
+    if (-not (Get-Command Get-ProvidersConfig -ErrorAction SilentlyContinue)) { return }
+    try {
+        $sc = Get-ServerSettings -State $State
+        $ext = $sc.externalLlama
+        $list = @(Get-ProvidersConfig -State $State -MaskSecrets $false)
+        $out = New-Object System.Collections.ArrayList
+        foreach ($p in $list) {
+            if ([string]$p.id -ne "external-llama-server") { [void]$out.Add($p) }
+        }
+        $norm = if ($ext -and $ext.url) { Normalize-ExternalLlamaUrl -RawUrl ([string]$ext.url) } else { $null }
+        if ($norm) {
+            $extName = if ($ext.name) { ([string]$ext.name).Trim() } else { "External llama-server" }
+            $cached = Get-ExternalLlamaModelsCached -State $State -BaseUrl $norm.rootUrl -ForceRefresh $true
+            $extModels = if ($cached -and $cached.models -and @($cached.models).Count -gt 0) { [object[]]@($cached.models) } else { [object[]]@() }
+            [void]$out.Add(@{
+                id = "external-llama-server"
+                name = $extName
+                kind = "openai"
+                baseUrl = $norm.apiBaseUrl
+                enabled = $true
+                timeoutSec = 180
+                apiKey = if ($ext.apiKey) { [string]$ext.apiKey } else { "" }
+                headers = @{}
+                models = $extModels
+            })
+        }
+        [void](Save-ProvidersConfig -State $State -Providers ([object[]]@($out.ToArray())))
+    } catch {}
+}
+
 function global:Get-ServerSettings {
     param($State)
     $defGroups = @{ files = $true; shell = $true; planning = $true; memory = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
-    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups; runtimeOpts = (Get-DefaultRuntimeOpts); modelContexts = @{}; ollamaUrl = ""; memoryEnabled = $true }
-    if (-not $State -or -not $State.SettingsFile -or -not (Test-Path -LiteralPath $State.SettingsFile)) { return $def }
+    $defExt = @{ url = ""; apiKey = ""; name = "External llama-server"; ctxSize = 0 }
+    $defPrimary = "ollama"
+    $def = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $defGroups; runtimeOpts = (Get-DefaultRuntimeOpts); modelContexts = @{}; ollamaUrl = ""; memoryEnabled = $true; primaryBackend = $defPrimary; externalLlama = $defExt }
+    if (-not $State -or -not $State.SettingsFile -or -not (Test-Path -LiteralPath $State.SettingsFile)) {
+        if (-not (Test-IsOllamaInstalledLocal)) {
+            $def.primaryBackend = "llama-server"
+        }
+        return $def
+    }
     $lk = if ($State.SettingsLock) { $State.SettingsLock } else { $State.SysLock }
     [System.Threading.Monitor]::Enter($lk)
     try {
@@ -935,6 +1092,21 @@ function global:Get-ServerSettings {
         if ($p -and $p.ollamaUrl) {
             $normO = Normalize-OllamaBaseUrl -RawUrl ([string]$p.ollamaUrl)
             if ($normO) { $def.ollamaUrl = $normO }
+        }
+        if ($p -and $p.primaryBackend -in @("ollama", "llama-server", "external-llama")) {
+            $def.primaryBackend = [string]$p.primaryBackend
+        } elseif ((-not $def.ollamaUrl) -and (-not (Test-IsOllamaInstalledLocal))) {
+            $def.primaryBackend = "llama-server"
+        }
+        if ($p -and $p.externalLlama) {
+            $el = $p.externalLlama
+            if ($el.url) {
+                $ne = Normalize-ExternalLlamaUrl -RawUrl ([string]$el.url)
+                if ($ne) { $def.externalLlama.url = $ne.rootUrl }
+            }
+            if ($el.apiKey) { $def.externalLlama.apiKey = ([string]$el.apiKey).Trim() }
+            if ($el.name) { $def.externalLlama.name = ([string]$el.name).Trim() }
+            if ($el.ctxSize) { $cx = 0; if ([int]::TryParse([string]$el.ctxSize, [ref]$cx) -and $cx -ge 2048) { $def.externalLlama.ctxSize = [Math]::Min(131072, $cx) } }
         }
         if ($p -and $p.enabledToolGroups) {
             foreach ($gk in @($defGroups.Keys)) {
@@ -971,7 +1143,9 @@ function global:Save-ServerSettings {
         $curGroups = @{ files = $true; shell = $true; planning = $true; memory = $true; web = $true; desktop = $true; background = $true; git = $true; rag = $true }
         $curRt = Get-DefaultRuntimeOpts
         $curMc = @{}
-        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups; runtimeOpts = $curRt; modelContexts = $curMc; ollamaUrl = ""; memoryEnabled = $true }
+        $curExt = @{ url = ""; apiKey = ""; name = "External llama-server"; ctxSize = 0 }
+        $cur = @{ vramMode = "total"; toolProfile = "auto"; enabledToolGroups = $curGroups; runtimeOpts = $curRt; modelContexts = $curMc; ollamaUrl = ""; memoryEnabled = $true; primaryBackend = "ollama"; externalLlama = $curExt }
+        $hasOldPrimary = $false
         if (Test-Path -LiteralPath $State.SettingsFile) {
             try {
                 $rawOld = ([System.IO.File]::ReadAllText($State.SettingsFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
@@ -980,9 +1154,17 @@ function global:Save-ServerSettings {
                     if ($pOld.vramMode -in @("total", "free")) { $cur.vramMode = [string]$pOld.vramMode }
                     if ($pOld.toolProfile -in @("auto", "all", "custom")) { $cur.toolProfile = [string]$pOld.toolProfile }
                     if ($null -ne $pOld.memoryEnabled) { $cur.memoryEnabled = [bool]$pOld.memoryEnabled }
+                    if ($pOld.primaryBackend -in @("ollama", "llama-server", "external-llama")) { $cur.primaryBackend = [string]$pOld.primaryBackend; $hasOldPrimary = $true }
                     if ($pOld.ollamaUrl) {
                         $normOld = Normalize-OllamaBaseUrl -RawUrl ([string]$pOld.ollamaUrl)
                         if ($normOld) { $cur.ollamaUrl = $normOld }
+                    }
+                    if ($pOld.externalLlama) {
+                        $eo = $pOld.externalLlama
+                        if ($eo.url) { $neo = Normalize-ExternalLlamaUrl -RawUrl ([string]$eo.url); if ($neo) { $curExt.url = $neo.rootUrl } }
+                        if ($eo.apiKey) { $curExt.apiKey = ([string]$eo.apiKey).Trim() }
+                        if ($eo.name) { $curExt.name = ([string]$eo.name).Trim() }
+                        if ($eo.ctxSize) { $cxo = 0; if ([int]::TryParse([string]$eo.ctxSize, [ref]$cxo) -and $cxo -ge 2048) { $curExt.ctxSize = [Math]::Min(131072, $cxo) } }
                     }
                     if ($pOld.enabledToolGroups) {
                         foreach ($gk in @($curGroups.Keys)) {
@@ -1006,6 +1188,47 @@ function global:Save-ServerSettings {
             if ($Cfg.ContainsKey("vramMode") -and $Cfg.vramMode -in @("total", "free")) { $cur.vramMode = [string]$Cfg.vramMode }
             if ($Cfg.ContainsKey("toolProfile") -and $Cfg.toolProfile -in @("auto", "all", "custom")) { $cur.toolProfile = [string]$Cfg.toolProfile }
             if ($Cfg.ContainsKey("memoryEnabled")) { $cur.memoryEnabled = [bool]$Cfg.memoryEnabled }
+            if ($Cfg.ContainsKey("primaryBackend") -and $Cfg.primaryBackend -in @("ollama", "llama-server", "external-llama")) { $cur.primaryBackend = [string]$Cfg.primaryBackend }
+            elseif ((-not $hasOldPrimary) -and (-not $cur.ollamaUrl) -and (-not (Test-IsOllamaInstalledLocal))) { $cur.primaryBackend = "llama-server" }
+            if ($Cfg.ContainsKey("externalLlama") -and $Cfg.externalLlama) {
+                $inExt = $Cfg.externalLlama
+                $getE = {
+                    param([string]$K)
+                    if ($inExt -is [System.Collections.IDictionary]) {
+                        if ($inExt.ContainsKey($K)) { return @{ Has = $true; Val = $inExt[$K] } }
+                    } elseif ($inExt.PSObject -and $inExt.PSObject.Properties[$K]) {
+                        return @{ Has = $true; Val = $inExt.PSObject.Properties[$K].Value }
+                    }
+                    return @{ Has = $false; Val = $null }
+                }
+                $ue = & $getE "url"
+                if ($ue.Has) {
+                    $rawEU = ([string]$ue.Val).Trim()
+                    if (-not $rawEU) { $curExt.url = "" }
+                    else { $neN = Normalize-ExternalLlamaUrl -RawUrl $rawEU; if ($neN) { $curExt.url = $neN.rootUrl } }
+                }
+                $ue = & $getE "name"
+                if ($ue.Has) {
+                    $nn = ([string]$ue.Val).Trim()
+                    $curExt.name = if ($nn) { if ($nn.Length -gt 60) { $nn.Substring(0, 60) } else { $nn } } else { "External llama-server" }
+                }
+                $ue = & $getE "clearApiKey"
+                $clearKey = ($ue.Has -and [bool]$ue.Val)
+                if ($clearKey) {
+                    $curExt.apiKey = ""
+                } else {
+                    $ue = & $getE "apiKey"
+                    if ($ue.Has) {
+                        $nk = ([string]$ue.Val).Trim()
+                        if ($nk -and $nk -ne "••••••") { $curExt.apiKey = $nk }
+                    }
+                }
+                $ue = & $getE "ctxSize"
+                if ($ue.Has) {
+                    $cxn = 0; [void][int]::TryParse([string]$ue.Val, [ref]$cxn)
+                    $curExt.ctxSize = if ($cxn -ge 2048) { [Math]::Min(131072, $cxn) } else { 0 }
+                }
+            }
             if ($Cfg.ContainsKey("ollamaUrl")) {
                 $rawNewUrl = ([string]$Cfg.ollamaUrl).Trim()
                 if (-not $rawNewUrl) { $cur.ollamaUrl = "" }
@@ -1040,9 +1263,13 @@ function global:Save-ServerSettings {
         $cur.enabledToolGroups = $curGroups
         $cur.runtimeOpts = $curRt
         $cur.modelContexts = $curMc
+        $cur.externalLlama = $curExt
         $tmp = "$($State.SettingsFile).tmp.$([System.Threading.Thread]::CurrentThread.ManagedThreadId)"
         [System.IO.File]::WriteAllText($tmp, ($cur | ConvertTo-Json -Depth 5 -Compress), $utf8NoBom)
         Move-Item -Path $tmp -Destination $State.SettingsFile -Force
+        if ($curExt.apiKey -and (Get-Command Protect-PrivateFileAcl -ErrorAction SilentlyContinue)) {
+            Protect-PrivateFileAcl $State.SettingsFile
+        }
         return $cur
     } finally {
         [System.Threading.Monitor]::Exit($lk)
@@ -1811,9 +2038,12 @@ function global:Get-GpuTelemetry {
         $loadedModels = @()
         $ollamaOnline = $false
         $ollamaVramBytes = 0.0
+        $srvCfgTel = Get-ServerSettings -State $State
+        $primB = if ($srvCfgTel.primaryBackend) { [string]$srvCfgTel.primaryBackend } else { "ollama" }
+        $olTimeoutSec = if ($primB -eq "ollama") { 2 } else { 1 }
         try {
             $olBasePs = Get-OllamaBaseUrl -State $State
-            $psResp = Invoke-RestMethod -Uri "$olBasePs/api/ps" -Method GET -TimeoutSec 2
+            $psResp = Invoke-RestMethod -Uri "$olBasePs/api/ps" -Method GET -TimeoutSec $olTimeoutSec
             $ollamaOnline = $true
             if ($psResp -and $psResp.models) {
                 foreach ($m in $psResp.models) {
@@ -1823,10 +2053,59 @@ function global:Get-GpuTelemetry {
                         name = [string]$m.name
                         sizeGb = [math]::Round(($sv / 1GB), 1)
                         context = [int]$m.context_length
+                        backend = "ollama"
                     }
                 }
             }
         } catch {}
+
+        $llamaRunning = $false
+        $llamaInstalled = $false
+        $llamaActiveModel = ""
+        $llamaCtx = 0
+        $llamaJobAttached = $false
+        if (Get-Command Get-LlamaServerExeInfo -ErrorAction SilentlyContinue) {
+            try { $llamaInstalled = ((Get-LlamaServerExeInfo -State $State).path.Length -gt 0) } catch {}
+        }
+        if ($State.LlamaProc) {
+            try {
+                if (-not $State.LlamaProc.HasExited) {
+                    $llamaRunning = $true
+                    $llamaActiveModel = [string]$State.LlamaActiveModel
+                    $llamaJobAttached = [bool]$State.LlamaJobAttached
+                    $cfgL = Get-LlamaServerConfig -State $State
+                    $llamaCtx = [int]$cfgL.ctxSize
+                    $loadedModels += @{
+                        name = "provider:local-llama-server:$llamaActiveModel"
+                        displayName = $llamaActiveModel
+                        sizeGb = 0
+                        context = $llamaCtx
+                        backend = "llama-server"
+                    }
+                }
+            } catch {}
+        }
+
+        $extOnline = $false
+        $extLabel = if ($srvCfgTel.externalLlama -and $srvCfgTel.externalLlama.name) { [string]$srvCfgTel.externalLlama.name } else { "External llama-server" }
+        if ($primB -eq "external-llama" -and $srvCfgTel.externalLlama -and $srvCfgTel.externalLlama.url) {
+            try {
+                $extCheck = Get-ExternalLlamaModelsCached -State $State -BaseUrl ([string]$srvCfgTel.externalLlama.url)
+                $extOnline = [bool]$extCheck.ok
+            } catch {}
+        }
+
+        $activeBackendLabel = switch ($primB) {
+            "llama-server"   { "llama-server" }
+            "external-llama" { $extLabel }
+            default          { "Ollama" }
+        }
+        $backendOnline = switch ($primB) {
+            "llama-server"   { $llamaRunning }
+            "external-llama" { $extOnline }
+            default          { $ollamaOnline }
+        }
+        $anyLocalOnline = ($ollamaOnline -or $llamaRunning -or $extOnline)
 
         # Non-NVIDIA GPUs / CPU mode: report active model memory from Ollama /api/ps
         if (-not $sys.isNvidia) {
@@ -1837,6 +2116,15 @@ function global:Get-GpuTelemetry {
         }
 
         $res.ollamaOnline = $ollamaOnline
+        $res.llamaInstalled = $llamaInstalled
+        $res.llamaRunning = $llamaRunning
+        $res.llamaActiveModel = $llamaActiveModel
+        $res.llamaJobAttached = $llamaJobAttached
+        $res.externalLlamaOnline = $extOnline
+        $res.primaryBackend = $primB
+        $res.activeBackendLabel = $activeBackendLabel
+        $res.backendOnline = $backendOnline
+        $res.anyLocalOnline = $anyLocalOnline
         $res.loadedModels = @($loadedModels)
         $State.GpuCache = $res
         $State.LastGpuCheck = $now
@@ -1967,11 +2255,15 @@ function global:Get-AvailableModels {
     $models = New-Object System.Collections.ArrayList
     $idx = 0
     $srvCfgFitL = Get-ServerSettings -State $State
+    $primBM = if ($srvCfgFitL.primaryBackend) { [string]$srvCfgFitL.primaryBackend } else { "ollama" }
     $kvTypeL = if ($srvCfgFitL.runtimeOpts -and $srvCfgFitL.runtimeOpts.ollamaKvCacheType) { [string]$srvCfgFitL.runtimeOpts.ollamaKvCacheType } else { "q8_0" }
-    try {
-        $olBaseM = Get-OllamaBaseUrl -State $State
-        $tagsResp = Invoke-RestMethod -Uri "$olBaseM/api/tags" -Method GET -TimeoutSec 3
-        $ollamaOnline = $true
+    $olTagsTimeout = if ($primBM -eq "ollama") { 3 } else { 1 }
+    $shouldQueryOllama = ($primBM -eq "ollama") -or ([bool]$srvCfgFitL.ollamaUrl) -or (Test-IsOllamaInstalledLocal)
+    if ($shouldQueryOllama) {
+        try {
+            $olBaseM = Get-OllamaBaseUrl -State $State
+            $tagsResp = Invoke-RestMethod -Uri "$olBaseM/api/tags" -Method GET -TimeoutSec $olTagsTimeout
+            $ollamaOnline = $true
         if ($tagsResp -and $tagsResp.models) {
             foreach ($tm in $tagsResp.models) {
                 $id = [string]$tm.name
@@ -2090,22 +2382,60 @@ function global:Get-AvailableModels {
                 $idx++
             }
         }
-    } catch {
-        $ollamaOnline = $false
+        } catch {
+            $ollamaOnline = $false
+        }
     }
+    $llamaRunningM = $false
+    $llamaInstalledM = $false
+    $llamaActiveModelM = ""
+    $localGgufModels = @()
+    if (Get-Command Get-LlamaServerExeInfo -ErrorAction SilentlyContinue) {
+        try { $llamaInstalledM = ((Get-LlamaServerExeInfo -State $State).path.Length -gt 0) } catch {}
+    }
+    if (Get-Command Get-LocalGgufModels -ErrorAction SilentlyContinue) {
+        try {
+            $activePathM = if ($State.LlamaActiveModelPath) { [string]$State.LlamaActiveModelPath } else { "" }
+            if ($State.LlamaProc) {
+                try { if (-not $State.LlamaProc.HasExited) { $llamaRunningM = $true; $llamaActiveModelM = [string]$State.LlamaActiveModel } } catch {}
+            }
+            $localGgufModels = @((Get-LocalGgufModels -State $State) | ForEach-Object {
+                @{
+                    name       = [string]$_.name
+                    path       = [string]$_.path
+                    sizeGb     = [double]$_.sizeGb
+                    quant      = [string]$_.quant
+                    hasVision  = [bool]$_.hasVision
+                    mmprojPath = [string]$_.mmprojPath
+                    isExternal = [bool]$_.isExternal
+                    sourceDir  = [string]$_.sourceDir
+                    extraArgs  = [string]$_.extraArgs
+                    isLoaded   = ($llamaRunningM -and $activePathM -and ($activePathM.ToLowerInvariant() -eq ([string]$_.path).ToLowerInvariant()))
+                }
+            })
+        } catch {}
+    }
+    $extOnlineM = $false
     if ($AllowCloudModels -and (Get-Command Get-EnabledCloudModels -ErrorAction SilentlyContinue)) {
         try {
             foreach ($cm in @(Get-EnabledCloudModels -State $State)) {
+                $ord = if ($cm.tierOrder) { [int]$cm.tierOrder } else { 200 }
+                if ($cm.isExternalLlama) { $extOnlineM = $true }
+                if ($primBM -eq "llama-server" -and $cm.isLocalLlama) { $ord = 0 }
+                elseif ($primBM -eq "external-llama" -and $cm.isExternalLlama) { $ord = 0 }
                 [void]$models.Add(@{
                     id = [string]$cm.id
                     providerModelId = [string]$cm.providerModelId
                     providerId = [string]$cm.providerId
                     providerName = [string]$cm.providerName
                     providerKind = [string]$cm.providerKind
-                    isCloud = $true
+                    isCloud = [bool]$cm.isCloud
+                    isLocalLlama = [bool]$cm.isLocalLlama
+                    isExternalLlama = [bool]$cm.isExternalLlama
+                    backend = if ($cm.backend) { [string]$cm.backend } else { "cloud" }
                     shortName = [string]$cm.shortName
                     reason = [string]$cm.reason
-                    title = "$($cm.shortName) ($($cm.providerName))"
+                    title = if ($cm.isLocalLlama) { "$($cm.shortName) (llama-server)" } else { "$($cm.shortName) ($($cm.providerName))" }
                     badge = [string]$cm.badge
                     meta = [string]$cm.meta
                     color = [string]$cm.color
@@ -2119,14 +2449,35 @@ function global:Get-AvailableModels {
                     lastLoadOutcome = $null
                     sizeGb = 0
                     blockCount = 0
-                    order = 200
+                    order = $ord
                     recommended = $false
                 })
             }
         } catch {}
     }
+    $backendOnlineM = switch ($primBM) {
+        "llama-server"   { $llamaRunningM }
+        "external-llama" { $extOnlineM }
+        default          { $ollamaOnline }
+    }
+    $activeBackendLabelM = switch ($primBM) {
+        "llama-server"   { "llama-server" }
+        "external-llama" { if ($srvCfgFitL.externalLlama -and $srvCfgFitL.externalLlama.name) { [string]$srvCfgFitL.externalLlama.name } else { "External llama-server" } }
+        default          { "Ollama" }
+    }
     $sorted = @($models.ToArray() | Sort-Object -Property @{Expression={[int]$_.order}}, @{Expression={[string]$_.shortName}})
-    return @{ ollamaOnline = $ollamaOnline; models = $sorted }
+    return @{
+        ollamaOnline        = $ollamaOnline
+        llamaInstalled      = $llamaInstalledM
+        llamaRunning        = $llamaRunningM
+        llamaActiveModel    = $llamaActiveModelM
+        externalLlamaOnline = $extOnlineM
+        primaryBackend      = $primBM
+        backendOnline       = $backendOnlineM
+        activeBackendLabel  = $activeBackendLabelM
+        localGgufModels     = [object[]]@($localGgufModels)
+        models              = $sorted
+    }
 }
 
 function global:Invoke-PullOllamaModelStream {
@@ -2198,9 +2549,19 @@ function global:Invoke-PullOllamaModelStream {
 function global:Invoke-UnloadAllOllamaModels {
     param($State)
     $unloaded = @()
+    # Stop Onyx-managed native llama-server first if running
+    if (Get-Command Stop-LlamaServerProcess -ErrorAction SilentlyContinue) {
+        try {
+            $wasModel = [string]$State.LlamaActiveModel
+            $lsStop = Stop-LlamaServerProcess -State $State
+            if ($lsStop -and $lsStop.stopped) {
+                $unloaded += if ($wasModel) { "llama-server: $wasModel" } else { "llama-server" }
+            }
+        } catch {}
+    }
     try {
         $olBaseUnl = Get-OllamaBaseUrl -State $State
-        $psResp = Invoke-RestMethod -Uri "$olBaseUnl/api/ps" -Method GET -TimeoutSec 3
+        $psResp = Invoke-RestMethod -Uri "$olBaseUnl/api/ps" -Method GET -TimeoutSec 2
         if ($psResp -and $psResp.models) {
             foreach ($m in $psResp.models) {
                 $mName = [string]$m.name
@@ -2934,10 +3295,70 @@ function global:Repair-ConversationToolSequence {
     return @($out.ToArray())
 }
 
+function global:Get-PromptContextBreakdown {
+    param(
+        [array]$Messages = @(),
+        [array]$ToolSchemas = @(),
+        [int]$ContextLimit = 12288,
+        [int]$ToolTokensOverride = -1
+    )
+    $sysChars = 0
+    $ragChars = 0
+    $histChars = 0
+    $imgTok = 0
+    foreach ($m in @($Messages)) {
+        if (-not $m) { continue }
+        $role = if ($m -is [System.Collections.IDictionary]) { [string]$m["role"] } else { [string]$m.role }
+        $content = if ($m -is [System.Collections.IDictionary]) { [string]$m["content"] } else { [string]$m.content }
+        $tCalls = if ($m -is [System.Collections.IDictionary]) { $m["tool_calls"] } else { $m.tool_calls }
+        $imgs = if ($m -is [System.Collections.IDictionary]) { $m["images"] } else { $m.images }
+        $cLen = $content.Length
+        if ($role -eq "system") {
+            $sysChars += $cLen
+        } else {
+            if ($content -match '(?s)(\[(?:WORKSPACE SOURCES[^\r\n]*|WEB\s+[^\]]*)\].*?)(?:\r?\n\r?\n---\r?\n|$)') {
+                $rLen = $Matches[1].Length
+                $ragChars += $rLen
+                $histChars += [Math]::Max(0, $cLen - $rLen)
+            } else {
+                $histChars += $cLen
+            }
+            if ($tCalls -and @($tCalls).Count -gt 0) {
+                try { $histChars += (ConvertTo-JsonLarge -InputObject $tCalls).Length } catch { $histChars += 256 }
+            }
+        }
+        if ($imgs -and @($imgs).Count -gt 0) { $imgTok += (@($imgs).Count * 250) }
+    }
+    $toolTokens = 0
+    if ($ToolTokensOverride -ge 0) {
+        $toolTokens = $ToolTokensOverride
+    } elseif ($ToolSchemas -and @($ToolSchemas).Count -gt 0) {
+        try { $toolTokens = [int][Math]::Ceiling((ConvertTo-JsonLarge -InputObject $ToolSchemas).Length / 3.4) } catch { $toolTokens = @($ToolSchemas).Count * 200 }
+    }
+    $sysTok = [int][Math]::Ceiling($sysChars / 3.4)
+    $ragTok = [int][Math]::Ceiling($ragChars / 3.4)
+    $histTok = [int][Math]::Ceiling($histChars / 3.4) + $imgTok
+    $totalTok = $sysTok + $ragTok + $histTok + $toolTokens
+    $lim = [Math]::Max(1, [int]$ContextLimit)
+    $pct = [int][Math]::Round(($totalTok * 100.0) / $lim)
+    return @{
+        systemTokens  = $sysTok
+        ragTokens     = $ragTok
+        historyTokens = $histTok
+        toolTokens    = $toolTokens
+        totalTokens   = $totalTok
+        contextLimit  = $lim
+        pct           = $pct
+    }
+}
+
 function global:Invoke-CompactMessagesForContext {
-    param([array]$Messages, [int]$ContextLimit = 12288, [int]$ReserveTokens = 1600)
+    param([array]$Messages, [int]$ContextLimit = 12288, [int]$ReserveTokens = 1600, [ref]$CompactionInfo = $null)
     $list = @($Messages)
-    if ($list.Count -le 8) { return $list }
+    if ($list.Count -le 8) {
+        if ($CompactionInfo) { $CompactionInfo.Value = @{ compacted = $false; droppedMessages = 0; beforeTokens = 0; afterTokens = 0 } }
+        return $list
+    }
     $budgetChars = [int][Math]::Max(4000, (($ContextLimit - $ReserveTokens) * 3.1))
 
     # Strip old image payloads beyond the last 2 turns (preserving tool_call_id!)
@@ -2965,7 +3386,14 @@ function global:Invoke-CompactMessagesForContext {
         return $sum
     }
 
-    if ((Get-TotalMsgChars $cloned) -le $budgetChars) { return @($cloned.ToArray()) }
+    $beforeChars = Get-TotalMsgChars $cloned
+    if ($beforeChars -le $budgetChars) {
+        if ($CompactionInfo) {
+            $bt = [int][Math]::Ceiling($beforeChars / 3.4)
+            $CompactionInfo.Value = @{ compacted = $false; droppedMessages = 0; beforeTokens = $bt; afterTokens = $bt }
+        }
+        return @($cloned.ToArray())
+    }
 
     # Keep system messages at head + last ~6 messages aligned strictly on a non-tool boundary
     $head = New-Object System.Collections.ArrayList
@@ -2977,7 +3405,13 @@ function global:Invoke-CompactMessagesForContext {
     $tailCount = [Math]::Min(6, $cloned.Count - $bodyStart)
     $tailStart = $cloned.Count - $tailCount
     while ($tailStart -gt $bodyStart -and $cloned[$tailStart].role -eq "tool") { $tailStart-- }
-    if ($tailStart -le $bodyStart) { return @($cloned.ToArray()) }
+    if ($tailStart -le $bodyStart) {
+        if ($CompactionInfo) {
+            $bt = [int][Math]::Ceiling($beforeChars / 3.4)
+            $CompactionInfo.Value = @{ compacted = $false; droppedMessages = 0; beforeTokens = $bt; afterTokens = $bt }
+        }
+        return @($cloned.ToArray())
+    }
 
     # Build a compact summary note merged into index-0 system prompt (never mid-conversation role='system')
     $summaryLines = New-Object System.Collections.ArrayList
@@ -3008,7 +3442,18 @@ function global:Invoke-CompactMessagesForContext {
         if ($sumText) { [void]$result.Add(@{ role = "system"; content = $sumText }) }
     }
     for ($i = $tailStart; $i -lt $cloned.Count; $i++) { [void]$result.Add($cloned[$i]) }
-    return @(Repair-ConversationToolSequence -Messages @($result.ToArray()))
+    $finalSeq = @(Repair-ConversationToolSequence -Messages @($result.ToArray()))
+    if ($CompactionInfo) {
+        $afterChars = Get-TotalMsgChars $finalSeq
+        $droppedCount = [Math]::Max(0, $tailStart - $bodyStart)
+        $CompactionInfo.Value = @{
+            compacted       = ($droppedCount -gt 0 -or $afterChars -lt $beforeChars)
+            droppedMessages = $droppedCount
+            beforeTokens    = [int][Math]::Ceiling($beforeChars / 3.4)
+            afterTokens     = [int][Math]::Ceiling($afterChars / 3.4)
+        }
+    }
+    return $finalSeq
 }
 
 function global:Invoke-OllamaChatStreamWithLoopBreaker {
@@ -3119,8 +3564,38 @@ function global:Invoke-OllamaChatStreamWithLoopBreaker {
 
     # Repair dangling/orphan tool call sequences before upstream inference (prevents HTTP 500s)
     $repairedSeq = @(Repair-ConversationToolSequence -Messages @($reqObj.messages))
-    # Compact older context above ~80% budget without modifying saved chat history
-    $compactedSeq = @(Invoke-CompactMessagesForContext -Messages $repairedSeq -ContextLimit $modelCtxLimit -ReserveTokens $(if ($isAgentActive) { 2200 } else { 1200 }))
+    $activeToolsForBd = if ($isAgentActive -and $supportsNativeTools) {
+        if ($global:AgentToolsSchemaV2) { $global:AgentToolsSchemaV2 } else { $global:AgentToolsSchema }
+    } else { @() }
+    $preBd = Get-PromptContextBreakdown -Messages $repairedSeq -ToolSchemas $activeToolsForBd -ContextLimit $modelCtxLimit
+    # Compact older context above ~80% budget without modifying saved chat history — and warn visibly in chat!
+    $compInfo = $null
+    $compactedSeq = @(Invoke-CompactMessagesForContext -Messages $repairedSeq -ContextLimit $modelCtxLimit -ReserveTokens $(if ($isAgentActive) { 2200 } else { 1200 }) -CompactionInfo ([ref]$compInfo))
+    $wasCompacted = [bool]($compInfo -and $compInfo.compacted)
+    if ($wasCompacted -or $preBd.pct -ge 80) {
+        try {
+            $cwObj = @{
+                context_warning = @{
+                    severity        = if ($wasCompacted -or $preBd.pct -ge 95) { "critical" } else { "warning" }
+                    compacted       = $wasCompacted
+                    droppedMessages = if ($compInfo) { [int]$compInfo.droppedMessages } else { 0 }
+                    estTokens       = [int]$preBd.totalTokens
+                    afterTokens     = if ($compInfo -and $compInfo.afterTokens -gt 0) { [int]$compInfo.afterTokens } else { [int]$preBd.totalTokens }
+                    contextLimit    = [int]$modelCtxLimit
+                    pct             = [int]$preBd.pct
+                    breakdown       = @{
+                        system  = [int]$preBd.systemTokens
+                        history = [int]$preBd.historyTokens
+                        rag     = [int]$preBd.ragTokens
+                        tools   = [int]$preBd.toolTokens
+                    }
+                }
+                done = $false
+            }
+            $cwBytes = [System.Text.Encoding]::UTF8.GetBytes(($cwObj | ConvertTo-Json -Depth 5 -Compress) + "`n")
+            $ClientStream.Write($cwBytes, 0, $cwBytes.Length); $ClientStream.Flush()
+        } catch {}
+    }
     Set-JsonProp -Obj $reqObj -Key "messages" -Value $compactedSeq
 
     if ($isAgentActive) {
@@ -3602,7 +4077,7 @@ function global:Search-OllamaRegistry {
     $url = "https://ollama.com/search?q=$qEnc$sortParam"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -3677,7 +4152,7 @@ function global:Search-HuggingFaceGguf {
     $url = "https://huggingface.co/api/models?filter=gguf&search=$qEnc&sort=$sortParam&direction=-1&limit=$Limit"
     $req = [System.Net.HttpWebRequest]::Create($url)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -3966,7 +4441,7 @@ function global:Get-RemoteModelTags {
         $escId = [regex]::Escape($id)
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
         $resp = $null; $sr = $null
         try {
             $resp = $req.GetResponse()
@@ -4014,7 +4489,7 @@ function global:Get-RemoteModelTags {
         $url = "https://huggingface.co/api/models/$id`?blobs=true"
         $req = [System.Net.HttpWebRequest]::Create($url)
         $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
         $resp = $null; $sr = $null
         try {
             $resp = $req.GetResponse()
@@ -4176,7 +4651,7 @@ function global:Save-UpdateConfig {
 
 function global:Get-OnyxUpdateStatus {
     param($State, [bool]$ForceCheck = $false, [bool]$AllowNetwork = $true)
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.4" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.8.0" }
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
     $cfg = Get-UpdateConfig -State $State
 
@@ -4304,7 +4779,7 @@ function global:Get-OnyxUpdateStatus {
 function global:Invoke-StartOnyxUpdate {
     param($State, [string]$RemoteIp = "local")
     $repo = if ($State.UpdateRepo) { [string]$State.UpdateRepo } else { "DaniSaFernandes/onyx" }
-    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.7.4" }
+    $curVer = if ($State.AppVersion) { [string]$State.AppVersion } else { "1.8.0" }
 
     # Ensure fresh release metadata
     $status = Get-OnyxUpdateStatus -State $State -ForceCheck $true -AllowNetwork $true
@@ -5363,7 +5838,20 @@ function global:Invoke-HandleClientConnection {
         }
         elseif ($path -eq "/api/models") {
             $info = Get-AvailableModels -State $State -AllowUncensored $effAllowUncensored -AllowCloudModels $effAllowCloud
-            $mj = (@{ ok = $true; ollamaOnline = [bool]$info.ollamaOnline; models = @($info.models) } | ConvertTo-Json -Depth 6 -Compress)
+            $mPayload = @{
+                ok                  = $true
+                ollamaOnline        = [bool]$info.ollamaOnline
+                llamaInstalled      = [bool]$info.llamaInstalled
+                llamaRunning        = [bool]$info.llamaRunning
+                llamaActiveModel    = [string]$info.llamaActiveModel
+                externalLlamaOnline = [bool]$info.externalLlamaOnline
+                primaryBackend      = [string]$info.primaryBackend
+                backendOnline       = [bool]$info.backendOnline
+                activeBackendLabel  = [string]$info.activeBackendLabel
+                localGgufModels     = if ($isAdmin -and $info.localGgufModels) { @($info.localGgufModels) } else { @() }
+                models              = @($info.models)
+            }
+            $mj = ($mPayload | ConvertTo-Json -Depth 6 -Compress)
             Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes($mj)) -IsHttps $isHttpsOrigin
         }
         elseif ($path -eq "/api/models/pull") {
@@ -6114,6 +6602,89 @@ function global:Invoke-HandleClientConnection {
                 Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
             }
         }
+        elseif ($path -eq "/api/settings/backend") {
+            if ($method -eq "GET") {
+                $scB = Get-ServerSettings -State $State
+                $curOlUrl = Get-OllamaBaseUrl -State $State
+                $ext = $scB.externalLlama
+                $extMask = if ($ext -and $ext.apiKey) { "••••••" } else { "" }
+                $llamaExeInfo = if (Get-Command Get-LlamaServerExeInfo -ErrorAction SilentlyContinue) { Get-LlamaServerExeInfo -State $State } else { @{ path = ""; source = "none" } }
+                $llamaRunningB = $false
+                if ($State.LlamaProc) { try { $llamaRunningB = (-not $State.LlamaProc.HasExited) } catch {} }
+                $outB = @{
+                    ok              = $true
+                    primaryBackend  = [string]$scB.primaryBackend
+                    ollamaUrl       = $curOlUrl
+                    ollamaIsRemote  = (-not (Test-IsLocalOllamaUrl -BaseUrl $curOlUrl))
+                    ollamaInstalled = (Test-IsOllamaInstalledLocal)
+                    llamaInstalled  = ($llamaExeInfo.path.Length -gt 0)
+                    llamaRunning    = $llamaRunningB
+                    llamaExeSource  = [string]$llamaExeInfo.source
+                    externalLlama   = @{
+                        url       = if ($ext -and $ext.url) { [string]$ext.url } else { "" }
+                        name      = if ($ext -and $ext.name) { [string]$ext.name } else { "External llama-server" }
+                        ctxSize   = if ($ext -and $ext.ctxSize) { [int]$ext.ctxSize } else { 0 }
+                        hasApiKey = [bool]($ext -and $ext.apiKey)
+                        apiKey    = $extMask
+                    }
+                }
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $outB))) -IsHttps $isHttpsOrigin
+            } elseif ($method -eq "POST") {
+                if (-not $isAdmin) {
+                    Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+                } else {
+                    $bIn = $null; try { $bIn = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                    $patch = @{}
+                    if ($bIn -is [System.Collections.IDictionary]) {
+                        if ($bIn.ContainsKey("primaryBackend") -and $bIn["primaryBackend"] -in @("ollama", "llama-server", "external-llama")) {
+                            $patch.primaryBackend = [string]$bIn["primaryBackend"]
+                        }
+                        if ($bIn.ContainsKey("externalLlama") -and ($bIn["externalLlama"] -is [System.Collections.IDictionary])) {
+                            $patch.externalLlama = $bIn["externalLlama"]
+                        }
+                    }
+                    $savedB = Save-ServerSettings -State $State -Cfg $patch
+                    Sync-ExternalLlamaProvider -State $State
+                    if ($State.GpuLock) { [System.Threading.Monitor]::Enter($State.GpuLock); try { $State.GpuCache = $null; $State.LastGpuCheck = [DateTime]::MinValue } finally { [System.Threading.Monitor]::Exit($State.GpuLock) } }
+                    Write-AgentAuditLog -State $State -RemoteIp $rateLimitIp -Action "BACKEND_CONFIG" -Target "primary=$($savedB.primaryBackend) extUrl=$($savedB.externalLlama.url)" -Ok $true
+                    $extSaved = $savedB.externalLlama
+                    $resB = @{
+                        ok             = $true
+                        primaryBackend = [string]$savedB.primaryBackend
+                        externalLlama  = @{
+                            url       = [string]$extSaved.url
+                            name      = [string]$extSaved.name
+                            ctxSize   = [int]$extSaved.ctxSize
+                            hasApiKey = [bool]$extSaved.apiKey
+                            apiKey    = if ($extSaved.apiKey) { "••••••" } else { "" }
+                        }
+                    }
+                    Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $resB))) -IsHttps $isHttpsOrigin
+                }
+            } else {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/backend/test-external") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $tInE = $null; try { $tInE = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $scE = Get-ServerSettings -State $State
+                $uTest = if ($tInE -and $tInE["url"]) { ([string]$tInE["url"]).Trim() } elseif ($scE.externalLlama -and $scE.externalLlama.url) { [string]$scE.externalLlama.url } else { "" }
+                $kTest = ""
+                if ($tInE -and $tInE.ContainsKey("apiKey") -and ([string]$tInE["apiKey"]).Trim() -and ([string]$tInE["apiKey"]).Trim() -ne "••••••") {
+                    $kTest = ([string]$tInE["apiKey"]).Trim()
+                } elseif ($scE.externalLlama -and $scE.externalLlama.apiKey) {
+                    $kTest = [string]$scE.externalLlama.apiKey
+                }
+                $trE = Test-ExternalLlamaServer -Url $uTest -ApiKey $kTest -TimeoutMs 4000
+                $codeE = if ($trE.ok) { 200 } else { 502 }
+                Send-HttpResponse -Stream $stream -StatusCode $codeE -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $trE))) -IsHttps $isHttpsOrigin
+            }
+        }
         elseif ($path -eq "/api/settings/ollama") {
             if ($method -eq "GET") {
                 $curUrl = Get-OllamaBaseUrl -State $State
@@ -6357,7 +6928,47 @@ function global:Invoke-HandleClientConnection {
             } else {
                 $cp = $null; try { $cp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
                 $savedL = Save-LlamaServerConfig -State $State -Updates $cp
-                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject @{ ok = $true; config = $savedL }))) -IsHttps $isHttpsOrigin
+                $statusL = Get-LlamaServerStatus -State $State
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $statusL))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/llama/probe-exe") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $pp = $null; try { $pp = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $exeP = if ($pp -and $pp["exePath"]) { [string]$pp["exePath"] } else { Find-LlamaServerExe -State $State }
+                $pr = Test-LlamaServerExe -ExePath $exeP
+                $codeP = if ($pr.ok) { 200 } else { 400 }
+                Send-HttpResponse -Stream $stream -StatusCode $codeP -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $pr))) -IsHttps $isHttpsOrigin
+            }
+        }
+        elseif ($path -eq "/api/llama/command-preview") {
+            if ($method -ne "POST") {
+                Send-HttpResponse -Stream $stream -StatusCode 405 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Method not allowed."}')) -IsHttps $isHttpsOrigin
+            } elseif (-not $isAdmin) {
+                Send-HttpResponse -Stream $stream -StatusCode 403 -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes('{"ok":false,"error":"Admin access required."}')) -IsHttps $isHttpsOrigin
+            } else {
+                $pv = $null; try { $pv = ConvertFrom-JsonLarge -JsonText $bodyStr } catch {}
+                $cfgPv = Get-LlamaServerConfig -State $State
+                $pModel = if ($pv -and $pv["modelPath"]) { [string]$pv["modelPath"] } else { [string]$cfgPv.lastModelPath }
+                $pMm = if ($pv -and $pv["mmprojPath"]) { [string]$pv["mmprojPath"] } else { "" }
+                $pPort = if ($pv -and $pv["port"]) { [int]$pv["port"] } else { 0 }
+                $pCtx = if ($pv -and $pv["ctxSize"]) { [int]$pv["ctxSize"] } else { 0 }
+                $pNgl = if ($pv -and $null -ne $pv["gpuLayers"]) { [int]$pv["gpuLayers"] } else { -99 }
+                $pThr = if ($pv -and $null -ne $pv["threads"]) { [int]$pv["threads"] } else { -1 }
+                $pFa = if ($pv -and $null -ne $pv["flashAttn"]) { if ([bool]$pv["flashAttn"]) { 1 } else { 0 } } else { -1 }
+                $pKv = if ($pv -and $pv["kvCacheType"]) { [string]$pv["kvCacheType"] } else { "" }
+                $pExe = if ($pv -and $pv["customExePath"]) { [string]$pv["customExePath"] } else { "" }
+                if ($pv -and $pv.ContainsKey("extraArgs")) {
+                    $cmdPv = Build-LlamaServerCommandArgs -State $State -Config $cfgPv -ModelPath $pModel -MmprojPath $pMm -Port $pPort -CtxSize $pCtx -GpuLayers $pNgl -Threads $pThr -FlashAttn $pFa -KvCacheType $pKv -ExtraArgs ([string]$pv["extraArgs"]) -ExePathOverride $pExe
+                } else {
+                    $cmdPv = Build-LlamaServerCommandArgs -State $State -Config $cfgPv -ModelPath $pModel -MmprojPath $pMm -Port $pPort -CtxSize $pCtx -GpuLayers $pNgl -Threads $pThr -FlashAttn $pFa -KvCacheType $pKv -ExePathOverride $pExe -UseSavedExtraArgs
+                }
+                $cmdPv.ok = $true
+                Send-HttpResponse -Stream $stream -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $cmdPv))) -IsHttps $isHttpsOrigin
             }
         }
         elseif ($path -eq "/api/llama/models") {
@@ -6401,9 +7012,16 @@ function global:Invoke-HandleClientConnection {
                 $mm = if ($sp -and $sp["mmprojPath"]) { [string]$sp["mmprojPath"] } else { "" }
                 $cx = if ($sp -and $sp["ctxSize"]) { [int]$sp["ctxSize"] } else { 0 }
                 $ng = if ($sp -and $null -ne $sp["gpuLayers"]) { [int]$sp["gpuLayers"] } else { -99 }
+                $th = if ($sp -and $null -ne $sp["threads"]) { [int]$sp["threads"] } else { -1 }
                 $kv = if ($sp -and $sp["kvCacheType"]) { [string]$sp["kvCacheType"] } else { "" }
                 $fa = if ($sp -and $null -ne $sp["flashAttn"]) { if ([bool]$sp["flashAttn"]) { 1 } else { 0 } } else { -1 }
-                $sr = Start-LlamaServerProcess -State $State -ModelPath $mp -MmprojPath $mm -CtxSize $cx -GpuLayers $ng -KvCacheType $kv -FlashAttn $fa
+                $pt = if ($sp -and $sp["port"]) { [int]$sp["port"] } else { 0 }
+                $ce = if ($sp -and $sp["customExePath"]) { [string]$sp["customExePath"] } else { "" }
+                if ($sp -and $sp.ContainsKey("extraArgs")) {
+                    $sr = Start-LlamaServerProcess -State $State -ModelPath $mp -MmprojPath $mm -CtxSize $cx -GpuLayers $ng -Threads $th -KvCacheType $kv -FlashAttn $fa -Port $pt -ExtraArgs ([string]$sp["extraArgs"]) -CustomExePath $ce
+                } else {
+                    $sr = Start-LlamaServerProcess -State $State -ModelPath $mp -MmprojPath $mm -CtxSize $cx -GpuLayers $ng -Threads $th -KvCacheType $kv -FlashAttn $fa -Port $pt -CustomExePath $ce
+                }
                 $code = if ($sr.ok) { 200 } else { 400 }
                 Send-HttpResponse -Stream $stream -StatusCode $code -ContentType "application/json; charset=utf-8" -BodyBytes ([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-JsonLarge -InputObject $sr))) -IsHttps $isHttpsOrigin
             }

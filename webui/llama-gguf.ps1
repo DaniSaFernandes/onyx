@@ -1,5 +1,120 @@
-﻿# Onyx — GGUF Header KV-Cache Parser, Smart Quant/Vision Pairing & Optional Native llama-server Manager
+﻿# Onyx — GGUF Header KV-Cache Parser, Smart Quant/Vision Pairing & Native llama-server Manager
 # Pure Windows PowerShell 5.1 + .NET Framework 4.8 (zero Docker, zero Python, zero external deps)
+
+if (-not ([System.Management.Automation.PSTypeName]'OnyxWinJobObject').Type) {
+    Add-Type -TypeDefinition @"
+using System;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public sealed class OnyxWinJobObject : IDisposable {
+    private IntPtr _handle = IntPtr.Zero;
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const uint JOB_OBJECT_LIMIT_JOB_MEMORY = 0x0200;
+    const int JobObjectExtendedLimitInformation = 9;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint length);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool CloseHandle(IntPtr hObject);
+    public bool IsValid { get { return _handle != IntPtr.Zero; } }
+    public bool KillOnCloseConfigured { get; private set; }
+    public bool MemoryLimitApplied { get; private set; }
+    public int LastWin32Error { get; private set; }
+    public OnyxWinJobObject(ulong jobMemoryLimitBytes) {
+        _handle = CreateJobObject(IntPtr.Zero, null);
+        if (_handle == IntPtr.Zero) {
+            LastWin32Error = Marshal.GetLastWin32Error();
+            return;
+        }
+        var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (jobMemoryLimitBytes > 0) {
+            info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            info.JobMemoryLimit = new UIntPtr(jobMemoryLimitBytes);
+            MemoryLimitApplied = true;
+        }
+        uint len = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+        if (!SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len)) {
+            LastWin32Error = Marshal.GetLastWin32Error();
+            if (MemoryLimitApplied) {
+                info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                MemoryLimitApplied = false;
+                if (SetInformationJobObject(_handle, JobObjectExtendedLimitInformation, ref info, len)) {
+                    KillOnCloseConfigured = true;
+                    LastWin32Error = 0;
+                } else {
+                    LastWin32Error = Marshal.GetLastWin32Error();
+                }
+            }
+        } else {
+            KillOnCloseConfigured = true;
+            LastWin32Error = 0;
+        }
+    }
+    public bool AssignProcess(Process proc) {
+        if (_handle == IntPtr.Zero || proc == null) { LastWin32Error = 6; return false; }
+        try {
+            if (proc.HasExited) { LastWin32Error = 87; return false; }
+            bool ok = AssignProcessToJobObject(_handle, proc.Handle);
+            LastWin32Error = ok ? 0 : Marshal.GetLastWin32Error();
+            return ok;
+        } catch (Exception) {
+            LastWin32Error = Marshal.GetLastWin32Error();
+            return false;
+        }
+    }
+    public void Terminate(uint exitCode) {
+        if (_handle != IntPtr.Zero) { try { TerminateJobObject(_handle, exitCode); } catch {} }
+    }
+    public void TerminateAndDispose() {
+        Terminate(1);
+        Dispose();
+    }
+    public void Dispose() {
+        if (_handle != IntPtr.Zero) {
+            try { CloseHandle(_handle); } catch {}
+            _handle = IntPtr.Zero;
+        }
+    }
+}
+"@ -ErrorAction SilentlyContinue
+}
 
 $global:GgufHeaderBytes = 262144
 $global:LlamaReleasesApiUrl = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
@@ -236,7 +351,7 @@ function global:Get-GgufKvLayoutFromRemoteUrl {
         $req.AllowAutoRedirect = $true
         $req.Timeout = $TimeoutMs
         $req.ReadWriteTimeout = $TimeoutMs
-        $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+        $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
         $req.AddRange(0, $global:GgufHeaderBytes - 1)
         $resp = $req.GetResponse()
         $rs = $resp.GetResponseStream()
@@ -469,24 +584,166 @@ function global:Select-HfGgufBundle {
 }
 
 # ==============================================================================
-# Optional Native llama-server.exe Backend Manager
+# Native llama-server.exe Backend Manager (with Power-User Transparency & Job Object)
 # ==============================================================================
+
+function global:Get-LlamaServerPidFilePath {
+    param($State)
+    if ($State -and $State.DataDir) { return (Join-Path $State.DataDir "llama_server.pid") }
+    return ""
+}
+
+function global:Clear-StaleLlamaServerPid {
+    param($State)
+    $pidFile = Get-LlamaServerPidFilePath -State $State
+    if (-not $pidFile -or -not (Test-Path -LiteralPath $pidFile -PathType Leaf)) { return $false }
+    $cleaned = $false
+    try {
+        $raw = ([System.IO.File]::ReadAllText($pidFile, [System.Text.Encoding]::UTF8) -replace "^\uFEFF", "").Trim()
+        if ($raw) {
+            $info = $raw | ConvertFrom-Json
+            $stalePid = 0
+            if ($info -and $info.pid) { [void][int]::TryParse([string]$info.pid, [ref]$stalePid) }
+            if ($stalePid -gt 0) {
+                $p = Get-Process -Id $stalePid -ErrorAction SilentlyContinue
+                if ($p) {
+                    $pName = ([string]$p.ProcessName).ToLowerInvariant()
+                    $pPath = ""
+                    try { $pPath = ([string]$p.Path).ToLowerInvariant() } catch {}
+                    $recordedExe = if ($info.exe) { ([string]$info.exe).ToLowerInvariant() } else { "" }
+                    $isLlama = ($pName -match 'llama-server|ik_llama') -or ($recordedExe -and $pPath -and ($pPath -eq $recordedExe))
+                    if ($isLlama) {
+                        Stop-Process -Id $stalePid -Force -ErrorAction SilentlyContinue
+                        $cleaned = $true
+                    }
+                }
+            }
+        }
+    } catch {}
+    try { Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue } catch {}
+    return $cleaned
+}
+
+function global:Split-CliArgsString {
+    param([string]$RawArgs = "")
+    if ([string]::IsNullOrWhiteSpace($RawArgs)) { return @() }
+    # Strip CR, LF, and NUL bytes so arguments stay strictly single-line
+    $s = ($RawArgs -replace '[\r\n\0]', ' ').Trim()
+    if (-not $s) { return @() }
+    $tokens = New-Object System.Collections.ArrayList
+    $sb = New-Object System.Text.StringBuilder
+    $inDouble = $false
+    $inSingle = $false
+    $hasToken = $false
+    $len = $s.Length
+    for ($i = 0; $i -lt $len; $i++) {
+        $ch = $s[$i]
+        if ($inDouble) {
+            if ($ch -eq '\') {
+                $bsCount = 0
+                while ($i -lt $len -and $s[$i] -eq '\') { $bsCount++; $i++ }
+                if ($i -lt $len -and $s[$i] -eq '"') {
+                    $half = [int][Math]::Floor($bsCount / 2)
+                    if ($half -gt 0) { [void]$sb.Append(('\' * $half)) }
+                    if (($bsCount % 2) -eq 1) {
+                        [void]$sb.Append('"')
+                    } else {
+                        $inDouble = $false
+                    }
+                } else {
+                    [void]$sb.Append(('\' * $bsCount))
+                    $i--
+                }
+            } elseif ($ch -eq '"') {
+                $inDouble = $false
+            } else {
+                [void]$sb.Append($ch)
+            }
+            $hasToken = $true
+        } elseif ($inSingle) {
+            if ($ch -eq "'") {
+                $inSingle = $false
+            } else {
+                [void]$sb.Append($ch)
+            }
+            $hasToken = $true
+        } else {
+            if ([char]::IsWhiteSpace($ch)) {
+                if ($hasToken) {
+                    [void]$tokens.Add($sb.ToString())
+                    [void]$sb.Clear()
+                    $hasToken = $false
+                }
+            } elseif ($ch -eq '"') {
+                $inDouble = $true
+                $hasToken = $true
+            } elseif ($ch -eq "'") {
+                $inSingle = $true
+                $hasToken = $true
+            } else {
+                [void]$sb.Append($ch)
+                $hasToken = $true
+            }
+        }
+    }
+    if ($hasToken) {
+        [void]$tokens.Add($sb.ToString())
+    }
+    return [string[]]@($tokens.ToArray())
+}
+
+function global:Format-CliArgToken {
+    param([string]$Token)
+    if ($null -eq $Token) { return '""' }
+    if ($Token.Length -eq 0) { return '""' }
+    if ($Token -notmatch '[\s"]') { return $Token }
+    # Windows CommandLineToArgvW safe quoting
+    $escaped = [regex]::Replace($Token, '(\\*)"', '$1$1\"')
+    $escaped = [regex]::Replace($escaped, '(\\+)$', '$1$1')
+    return "`"$escaped`""
+}
+
+function global:Get-LlamaNormalizedModelKey {
+    param([string]$ModelPath)
+    if ([string]::IsNullOrWhiteSpace($ModelPath)) { return "" }
+    try { return [System.IO.Path]::GetFullPath($ModelPath.Trim()).ToLowerInvariant() } catch { return $ModelPath.Trim().ToLowerInvariant() }
+}
+
+function global:Get-LlamaModelExtraArgs {
+    param($Config, [string]$ModelPath)
+    if (-not $Config -or -not $Config.modelExtraArgs -or [string]::IsNullOrWhiteSpace($ModelPath)) { return "" }
+    $map = $Config.modelExtraArgs
+    $norm = Get-LlamaNormalizedModelKey -ModelPath $ModelPath
+    if ($norm -and ($map -is [System.Collections.IDictionary]) -and $map.ContainsKey($norm)) {
+        return ([string]$map[$norm]).Trim()
+    }
+    $leaf = ""
+    try { $leaf = [System.IO.Path]::GetFileName($ModelPath).ToLowerInvariant() } catch {}
+    if ($leaf -and ($map -is [System.Collections.IDictionary]) -and $map.ContainsKey($leaf)) {
+        return ([string]$map[$leaf]).Trim()
+    }
+    return ""
+}
 
 function global:Get-LlamaServerConfig {
     param($State)
     $defBinDir = if ($State -and $State.DataDir) { [string](Join-Path $State.DataDir "llama_bin") } else { "" }
     $defModDir = if ($State -and $State.DataDir) { [string](Join-Path $State.DataDir "gguf_models") } else { "" }
     $cfg = @{
-        customExePath = ""
-        modelsDir     = $defModDir
-        port          = 8085
-        gpuLayers     = -1
-        ctxSize       = 8192
-        flashAttn     = $true
-        kvCacheType   = "q8_0"
-        autoRegister  = $true
-        lastModelPath = ""
-        binDir        = $defBinDir
+        customExePath  = ""
+        modelsDir      = $defModDir
+        extraModelDirs = @()
+        modelExtraArgs = @{}
+        port           = 8085
+        gpuLayers      = -1
+        threads        = 0
+        ctxSize        = 8192
+        flashAttn      = $true
+        kvCacheType    = "q8_0"
+        autoRegister   = $true
+        autoStart      = $false
+        lastModelPath  = ""
+        binDir         = $defBinDir
     }
     $fp = if ($State -and $State.LlamaConfigFile) { $State.LlamaConfigFile } else { "" }
     if (-not $fp -or -not (Test-Path -LiteralPath $fp -PathType Leaf)) { return $cfg }
@@ -496,12 +753,38 @@ function global:Get-LlamaServerConfig {
         $p = $raw | ConvertFrom-Json
         if ($p.customExePath) { $cfg.customExePath = ([string]$p.customExePath).Trim() }
         if ($p.modelsDir) { $cfg.modelsDir = ([string]$p.modelsDir).Trim() }
+        if ($p.extraModelDirs) {
+            $edList = New-Object System.Collections.ArrayList
+            $seenEd = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($ed in @($p.extraModelDirs)) {
+                $eds = ([string]$ed).Trim()
+                if ($eds -and $seenEd.Add($eds)) { [void]$edList.Add($eds) }
+            }
+            $cfg.extraModelDirs = [string[]]@($edList.ToArray())
+        }
+        if ($p.modelExtraArgs) {
+            $mea = @{}
+            if ($p.modelExtraArgs -is [System.Collections.IDictionary]) {
+                foreach ($mk in $p.modelExtraArgs.Keys) {
+                    $mv = ([string]$p.modelExtraArgs[$mk] -replace '[\r\n\0]', ' ').Trim()
+                    if ($mk -and $mv) { $mea[(Get-LlamaNormalizedModelKey -ModelPath ([string]$mk))] = $mv }
+                }
+            } elseif ($p.modelExtraArgs.PSObject) {
+                foreach ($mp in $p.modelExtraArgs.PSObject.Properties) {
+                    $mv = ([string]$mp.Value -replace '[\r\n\0]', ' ').Trim()
+                    if ($mp.Name -and $mv) { $mea[(Get-LlamaNormalizedModelKey -ModelPath ([string]$mp.Name))] = $mv }
+                }
+            }
+            $cfg.modelExtraArgs = $mea
+        }
         if ($p.port -and [int]$p.port -ge 1024 -and [int]$p.port -le 65530) { $cfg.port = [int]$p.port }
         if ($null -ne $p.gpuLayers) { $cfg.gpuLayers = [Math]::Max(-1, [Math]::Min(200, [int]$p.gpuLayers)) }
+        if ($null -ne $p.threads) { $cfg.threads = [Math]::Max(0, [Math]::Min(256, [int]$p.threads)) }
         if ($p.ctxSize -and [int]$p.ctxSize -ge 2048) { $cfg.ctxSize = [Math]::Min(131072, [int]$p.ctxSize) }
         if ($null -ne $p.flashAttn) { $cfg.flashAttn = [bool]$p.flashAttn }
         if ($p.kvCacheType -in @("f16", "q8_0", "q4_0")) { $cfg.kvCacheType = [string]$p.kvCacheType }
         if ($null -ne $p.autoRegister) { $cfg.autoRegister = [bool]$p.autoRegister }
+        if ($null -ne $p.autoStart) { $cfg.autoStart = [bool]$p.autoStart }
         if ($p.lastModelPath) { $cfg.lastModelPath = [string]$p.lastModelPath }
     } catch {}
     return $cfg
@@ -510,16 +793,62 @@ function global:Get-LlamaServerConfig {
 function global:Save-LlamaServerConfig {
     param($State, $Updates)
     $cur = Get-LlamaServerConfig -State $State
-    if ($Updates -is [System.Collections.IDictionary]) {
-        if ($Updates.ContainsKey("customExePath")) { $cur.customExePath = ([string]$Updates["customExePath"]).Trim() }
-        if ($Updates.ContainsKey("modelsDir") -and ([string]$Updates["modelsDir"]).Trim()) { $cur.modelsDir = ([string]$Updates["modelsDir"]).Trim() }
-        if ($Updates.ContainsKey("port")) { $pv = 0; if ([int]::TryParse([string]$Updates["port"], [ref]$pv) -and $pv -ge 1024 -and $pv -le 65530) { $cur.port = $pv } }
-        if ($Updates.ContainsKey("gpuLayers")) { $gv = -1; if ([int]::TryParse([string]$Updates["gpuLayers"], [ref]$gv)) { $cur.gpuLayers = [Math]::Max(-1, [Math]::Min(200, $gv)) } }
-        if ($Updates.ContainsKey("ctxSize")) { $cv = 8192; if ([int]::TryParse([string]$Updates["ctxSize"], [ref]$cv)) { $cur.ctxSize = [Math]::Max(2048, [Math]::Min(131072, $cv)) } }
-        if ($Updates.ContainsKey("flashAttn")) { $cur.flashAttn = [bool]$Updates["flashAttn"] }
-        if ($Updates.ContainsKey("kvCacheType") -and $Updates["kvCacheType"] -in @("f16", "q8_0", "q4_0")) { $cur.kvCacheType = [string]$Updates["kvCacheType"] }
-        if ($Updates.ContainsKey("autoRegister")) { $cur.autoRegister = [bool]$Updates["autoRegister"] }
-        if ($Updates.ContainsKey("lastModelPath")) { $cur.lastModelPath = [string]$Updates["lastModelPath"] }
+    $getU = {
+        param([string]$K)
+        if ($Updates -is [System.Collections.IDictionary]) {
+            if ($Updates.ContainsKey($K)) { return @{ Has = $true; Val = $Updates[$K] } }
+        } elseif ($Updates -and $Updates.PSObject -and $Updates.PSObject.Properties[$K]) {
+            return @{ Has = $true; Val = $Updates.PSObject.Properties[$K].Value }
+        }
+        return @{ Has = $false; Val = $null }
+    }
+    if ($Updates) {
+        $u = & $getU "customExePath"; if ($u.Has) { $cur.customExePath = ([string]$u.Val).Trim().Trim('"') }
+        $u = & $getU "modelsDir"; if ($u.Has -and ([string]$u.Val).Trim()) { $cur.modelsDir = ([string]$u.Val).Trim() }
+        $u = & $getU "extraModelDirs"
+        if ($u.Has) {
+            $edClean = New-Object System.Collections.ArrayList
+            $seenEd = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+            foreach ($ed in @($u.Val)) {
+                $eds = ([string]$ed).Trim().Trim('"')
+                if ($eds -and $seenEd.Add($eds)) { [void]$edClean.Add($eds) }
+            }
+            $cur.extraModelDirs = [string[]]@($edClean.ToArray())
+        }
+        $u = & $getU "modelExtraArgs"
+        if ($u.Has) {
+            $mea = @{}
+            if ($u.Val -is [System.Collections.IDictionary]) {
+                foreach ($mk in $u.Val.Keys) {
+                    $mv = ([string]$u.Val[$mk] -replace '[\r\n\0]', ' ').Trim()
+                    if ($mk -and $mv) { $mea[(Get-LlamaNormalizedModelKey -ModelPath ([string]$mk))] = $mv }
+                }
+            } elseif ($u.Val -and $u.Val.PSObject) {
+                foreach ($mp in $u.Val.PSObject.Properties) {
+                    $mv = ([string]$mp.Value -replace '[\r\n\0]', ' ').Trim()
+                    if ($mp.Name -and $mv) { $mea[(Get-LlamaNormalizedModelKey -ModelPath ([string]$mp.Name))] = $mv }
+                }
+            }
+            $cur.modelExtraArgs = $mea
+        }
+        # Convenience patch: set/clear extraArgs for a single model path without clobbering others
+        $uPath = & $getU "modelPath"; $uExtra = & $getU "extraArgs"
+        if ($uPath.Has -and $uExtra.Has -and ([string]$uPath.Val).Trim()) {
+            $nk = Get-LlamaNormalizedModelKey -ModelPath ([string]$uPath.Val)
+            $ev = ([string]$uExtra.Val -replace '[\r\n\0]', ' ').Trim()
+            if (-not ($cur.modelExtraArgs -is [System.Collections.IDictionary])) { $cur.modelExtraArgs = @{} }
+            if ($ev) { $cur.modelExtraArgs[$nk] = $ev }
+            elseif ($cur.modelExtraArgs.ContainsKey($nk)) { $cur.modelExtraArgs.Remove($nk) }
+        }
+        $u = & $getU "port"; if ($u.Has) { $pv = 0; if ([int]::TryParse([string]$u.Val, [ref]$pv) -and $pv -ge 1024 -and $pv -le 65530) { $cur.port = $pv } }
+        $u = & $getU "gpuLayers"; if ($u.Has) { $gv = -1; if ([int]::TryParse([string]$u.Val, [ref]$gv)) { $cur.gpuLayers = [Math]::Max(-1, [Math]::Min(200, $gv)) } }
+        $u = & $getU "threads"; if ($u.Has) { $tv = 0; if ([int]::TryParse([string]$u.Val, [ref]$tv)) { $cur.threads = [Math]::Max(0, [Math]::Min(256, $tv)) } }
+        $u = & $getU "ctxSize"; if ($u.Has) { $cv = 8192; if ([int]::TryParse([string]$u.Val, [ref]$cv)) { $cur.ctxSize = [Math]::Max(2048, [Math]::Min(131072, $cv)) } }
+        $u = & $getU "flashAttn"; if ($u.Has) { $cur.flashAttn = [bool]$u.Val }
+        $u = & $getU "kvCacheType"; if ($u.Has -and $u.Val -in @("f16", "q8_0", "q4_0")) { $cur.kvCacheType = [string]$u.Val }
+        $u = & $getU "autoRegister"; if ($u.Has) { $cur.autoRegister = [bool]$u.Val }
+        $u = & $getU "autoStart"; if ($u.Has) { $cur.autoStart = [bool]$u.Val }
+        $u = & $getU "lastModelPath"; if ($u.Has) { $cur.lastModelPath = [string]$u.Val }
     }
     $fp = $State.LlamaConfigFile
     $lk = if ($State.LlamaLock) { $State.LlamaLock } else { $State.SettingsLock }
@@ -529,15 +858,19 @@ function global:Save-LlamaServerConfig {
         if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         $tmp = "$fp.tmp"
         $saveObj = @{
-            customExePath = $cur.customExePath
-            modelsDir     = $cur.modelsDir
-            port          = $cur.port
-            gpuLayers     = $cur.gpuLayers
-            ctxSize       = $cur.ctxSize
-            flashAttn     = $cur.flashAttn
-            kvCacheType   = $cur.kvCacheType
-            autoRegister  = $cur.autoRegister
-            lastModelPath = $cur.lastModelPath
+            customExePath  = $cur.customExePath
+            modelsDir      = $cur.modelsDir
+            extraModelDirs = [string[]]@($cur.extraModelDirs)
+            modelExtraArgs = $cur.modelExtraArgs
+            port           = $cur.port
+            gpuLayers      = $cur.gpuLayers
+            threads        = $cur.threads
+            ctxSize        = $cur.ctxSize
+            flashAttn      = $cur.flashAttn
+            kvCacheType    = $cur.kvCacheType
+            autoRegister   = $cur.autoRegister
+            autoStart      = $cur.autoStart
+            lastModelPath  = $cur.lastModelPath
         }
         [System.IO.File]::WriteAllText($tmp, (ConvertTo-JsonLarge -InputObject $saveObj), (New-Object System.Text.UTF8Encoding($false)))
         Move-Item -LiteralPath $tmp -Destination $fp -Force
@@ -547,19 +880,185 @@ function global:Save-LlamaServerConfig {
     return $cur
 }
 
-function global:Find-LlamaServerExe {
-    param($State)
+function global:Get-LlamaServerExeInfo {
+    param($State, [string]$CustomExeOverride = "")
     $cfg = Get-LlamaServerConfig -State $State
-    if ($cfg.customExePath -and (Test-Path -LiteralPath $cfg.customExePath -PathType Leaf)) {
-        return [string]$cfg.customExePath
+    $customCand = if (-not [string]::IsNullOrWhiteSpace($CustomExeOverride)) { $CustomExeOverride.Trim().Trim('"') } else { $cfg.customExePath }
+    if ($customCand -and ($customCand -match '(?i)\.exe$') -and (Test-Path -LiteralPath $customCand -PathType Leaf)) {
+        return @{ path = [string]$customCand; source = "custom" }
     }
     if ($cfg.binDir -and (Test-Path -LiteralPath $cfg.binDir -PathType Container)) {
         $hit = Get-ChildItem -LiteralPath $cfg.binDir -Filter "llama-server.exe" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($hit) { return [string]$hit.FullName }
+        if ($hit) { return @{ path = [string]$hit.FullName; source = "managed" } }
     }
     $cmd = Get-Command llama-server -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) { return [string]$cmd.Source }
-    return ""
+    if ($cmd -and $cmd.Source -and (Test-Path -LiteralPath $cmd.Source)) {
+        return @{ path = [string]$cmd.Source; source = "path" }
+    }
+    return @{ path = ""; source = "none" }
+}
+
+function global:Find-LlamaServerExe {
+    param($State)
+    return [string](Get-LlamaServerExeInfo -State $State).path
+}
+
+function global:Test-LlamaServerExe {
+    param([string]$ExePath)
+    $clean = ([string]$ExePath).Trim().Trim('"')
+    if (-not $clean) { return @{ ok = $false; exePath = ""; version = ""; exitCode = -1; error = "Executable path is empty." } }
+    if (-not ($clean -match '(?i)\.exe$')) { return @{ ok = $false; exePath = $clean; version = ""; exitCode = -1; error = "Path must point to a .exe file." } }
+    if (-not (Test-Path -LiteralPath $clean -PathType Leaf)) { return @{ ok = $false; exePath = $clean; version = ""; exitCode = -1; error = "File not found: $clean" } }
+    $proc = $null
+    try {
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $clean
+        $psi.Arguments = "--version"
+        $psi.WorkingDirectory = Split-Path -Parent $clean
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(5000)) {
+            try { $proc.Kill() } catch {}
+            return @{ ok = $false; exePath = $clean; version = ""; exitCode = -1; error = "Timed out running --version (5s)." }
+        }
+        $stdOut = try { $outTask.Result.Trim() } catch { "" }
+        $stdErr = try { $errTask.Result.Trim() } catch { "" }
+        $combined = if ($stdOut) { $stdOut } else { $stdErr }
+        $firstLine = if ($combined) { (($combined -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 2) -join " | " } else { "" }
+        return @{
+            ok       = ($proc.ExitCode -eq 0 -or $firstLine.Length -gt 0)
+            exePath  = $clean
+            version  = $firstLine
+            exitCode = [int]$proc.ExitCode
+            error    = if ($proc.ExitCode -ne 0 -and -not $firstLine) { "Exited with code $($proc.ExitCode)." } else { "" }
+        }
+    } catch {
+        return @{ ok = $false; exePath = $clean; version = ""; exitCode = -1; error = [string]$_.Exception.Message }
+    } finally {
+        if ($proc) { try { $proc.Dispose() } catch {} }
+    }
+}
+
+function global:Build-LlamaServerCommandArgs {
+    param(
+        $State = $null,
+        $Config = $null,
+        [string]$ModelPath = "",
+        [string]$MmprojPath = "",
+        [int]$Port = 0,
+        [int]$CtxSize = 0,
+        [int]$GpuLayers = -99,
+        [int]$Threads = -1,
+        [int]$FlashAttn = -1,
+        [string]$KvCacheType = "",
+        [string]$ExtraArgs = "",
+        [string]$ExePathOverride = "",
+        [switch]$UseSavedExtraArgs
+    )
+    $cfg = if ($Config) { $Config } elseif ($State) { Get-LlamaServerConfig -State $State } else { @{
+        customExePath = ""; modelsDir = ""; port = 8085; gpuLayers = -1; threads = 0; ctxSize = 8192; flashAttn = $true; kvCacheType = "q8_0"; modelExtraArgs = @{}
+    }}
+    $exeInfo = if ($ExePathOverride -and ($ExePathOverride -match '(?i)\.exe$')) {
+        @{ path = $ExePathOverride.Trim().Trim('"'); source = "custom" }
+    } elseif ($State) {
+        Get-LlamaServerExeInfo -State $State
+    } elseif ($cfg.customExePath) {
+        @{ path = [string]$cfg.customExePath; source = "custom" }
+    } else {
+        @{ path = "llama-server.exe"; source = "none" }
+    }
+    $exePath = if ($exeInfo.path) { [string]$exeInfo.path } else { "llama-server.exe" }
+
+    $useCtx = if ($CtxSize -ge 2048) { [Math]::Min(131072, $CtxSize) } else { [int]$cfg.ctxSize }
+    $useNgl = if ($GpuLayers -ge -1) { [Math]::Min(200, $GpuLayers) } else { [int]$cfg.gpuLayers }
+    $useThr = if ($Threads -ge 0) { [Math]::Min(256, $Threads) } else { [int]$cfg.threads }
+    $useKv = if ($KvCacheType -in @("f16", "q8_0", "q4_0")) { $KvCacheType } else { [string]$cfg.kvCacheType }
+    $useFa = if ($FlashAttn -eq 0) { $false } elseif ($FlashAttn -eq 1) { $true } else { [bool]$cfg.flashAttn }
+    $usePort = if ($Port -ge 1024 -and $Port -le 65530) { $Port } else { [int]$cfg.port }
+
+    $effExtra = if ($UseSavedExtraArgs -and -not $PSBoundParameters.ContainsKey("ExtraArgs") -and $ModelPath) {
+        Get-LlamaModelExtraArgs -Config $cfg -ModelPath $ModelPath
+    } else {
+        ([string]$ExtraArgs -replace '[\r\n\0]', ' ').Trim()
+    }
+
+    $alias = if ($ModelPath) {
+        [System.IO.Path]::GetFileNameWithoutExtension(($ModelPath -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf'))
+    } else { "model" }
+
+    $tokens = New-Object System.Collections.ArrayList
+    $modelDisplay = if ($ModelPath) { $ModelPath } else { "<model.gguf>" }
+    [void]$tokens.Add("-m"); [void]$tokens.Add($modelDisplay)
+    if ($MmprojPath) { [void]$tokens.Add("--mmproj"); [void]$tokens.Add($MmprojPath) }
+    [void]$tokens.Add("-c"); [void]$tokens.Add("$useCtx")
+    [void]$tokens.Add("-ngl"); [void]$tokens.Add($(if ($useNgl -ge 0) { "$useNgl" } else { "999" }))
+    if ($useThr -gt 0) { [void]$tokens.Add("-t"); [void]$tokens.Add("$useThr") }
+    [void]$tokens.Add("-fa"); [void]$tokens.Add($(if ($useFa) { "on" } else { "off" }))
+    if ($useKv -ne "f16") {
+        [void]$tokens.Add("-ctk"); [void]$tokens.Add($useKv)
+        [void]$tokens.Add("-ctv"); [void]$tokens.Add($useKv)
+    }
+    [void]$tokens.Add("--alias"); [void]$tokens.Add($alias)
+    [void]$tokens.Add("--host"); [void]$tokens.Add("127.0.0.1")
+    [void]$tokens.Add("--port"); [void]$tokens.Add("$usePort")
+    [void]$tokens.Add("--jinja")
+    [void]$tokens.Add("--metrics")
+
+    $warnings = New-Object System.Collections.ArrayList
+    if ($effExtra) {
+        foreach ($et in @(Split-CliArgsString -RawArgs $effExtra)) {
+            $etStr = [string]$et
+            if ($etStr -match '^--?(no-mmap|mlock|direct-io|defrag-thold|dt)$') {
+                $wMsg = "Flag '$etStr' was removed or changed in newer llama.cpp builds and may cause startup to fail."
+                if (-not ($warnings -contains $wMsg)) { [void]$warnings.Add($wMsg) }
+            }
+            [void]$tokens.Add($etStr)
+        }
+    }
+
+    $argsArr = [string[]]@($tokens.ToArray())
+    $argsStr = (@($argsArr | ForEach-Object { Format-CliArgToken -Token $_ }) -join " ")
+    $fullCmd = (Format-CliArgToken -Token $exePath) + " " + $argsStr
+
+    return @{
+        exePath     = $exePath
+        exeSource   = [string]$exeInfo.source
+        alias       = $alias
+        ctxSize     = $useCtx
+        gpuLayers   = $useNgl
+        threads     = $useThr
+        flashAttn   = $useFa
+        kvCacheType = $useKv
+        port        = $usePort
+        extraArgs   = $effExtra
+        warnings    = [string[]]@($warnings.ToArray())
+        tokens      = $argsArr
+        argsString  = $argsStr
+        fullCommand = $fullCmd
+    }
+}
+
+function global:Get-LlamaServerProps {
+    param([string]$HostName = "127.0.0.1", [int]$Port = 8085, [string]$ApiKey = "")
+    if ($Port -le 0) { return @{} }
+    try {
+        $hdrs = @{}
+        if ($ApiKey) { $hdrs["Authorization"] = "Bearer $ApiKey" }
+        $pr = Invoke-RestMethod -Uri "http://${HostName}:${Port}/props" -Headers $hdrs -TimeoutSec 2 -ErrorAction Stop
+        $nCtx = 0
+        if ($pr -and $pr.default_generation_settings -and $pr.default_generation_settings.n_ctx) {
+            $nCtx = [int]$pr.default_generation_settings.n_ctx
+        }
+        $mAlias = if ($pr -and $pr.model_alias) { [string]$pr.model_alias } elseif ($pr -and $pr.model_path) { [System.IO.Path]::GetFileNameWithoutExtension([string]$pr.model_path) } else { "" }
+        return @{ ok = $true; nCtx = $nCtx; modelAlias = $mAlias }
+    } catch {
+        return @{ ok = $false; nCtx = 0; modelAlias = "" }
+    }
 }
 
 function global:Get-LlamaRecommendedVariants {
@@ -581,7 +1080,7 @@ function global:Get-LlamaServerReleases {
     param([string]$Variant = "")
     $req = [System.Net.HttpWebRequest]::Create($global:LlamaReleasesApiUrl)
     $req.Method = "GET"; $req.Timeout = 10000; $req.ReadWriteTimeout = 10000
-    $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
     $resp = $null; $sr = $null
     try {
         $resp = $req.GetResponse()
@@ -589,16 +1088,20 @@ function global:Get-LlamaServerReleases {
         $releases = ConvertFrom-JsonLarge -JsonText ($sr.ReadToEnd())
         $arch = if ([Environment]::Is64BitOperatingSystem) { "x64" } else { "x64" }
         if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { $arch = "arm64" }
-        $variantsToTry = if ($Variant -in @("cuda", "vulkan", "cpu")) { @($Variant) } else { Get-LlamaRecommendedVariants }
+        $variantsToTry = if ($Variant -in @("cuda", "cuda-12", "cuda-13", "vulkan", "cpu")) { @($Variant) } else { Get-LlamaRecommendedVariants }
         $options = New-Object System.Collections.ArrayList
         foreach ($v in $variantsToTry) {
+            $isCuda = ($v -like "cuda*")
             $midPats = switch ($v) {
-                "cuda"   { @("cuda-12[.\d]*", "cuda-[.\d]+") }
-                "vulkan" { @("vulkan") }
-                default  { @("") }
+                "cuda-12" { @("cuda-12[.\d]*") }
+                "cuda-13" { @("cuda-13[.\d]*") }
+                "cuda"    { @("cuda-12[.\d]*", "cuda-13[.\d]*", "cuda-[.\d]+") }
+                "vulkan"  { @("vulkan") }
+                default   { @("") }
             }
             $pickedAssets = @()
             $pickedTag = ""
+            $pickedCudaVer = ""
             foreach ($mp in $midPats) {
                 $mid = if ($mp) { "-$mp" } else { "" }
                 $rx = "^llama-b\d+-bin-win${mid}-${arch}\.zip$"
@@ -610,23 +1113,28 @@ function global:Get-LlamaServerReleases {
                             $aMap[[string]$as["name"]] = $as
                         }
                     }
-                    $matchKey = @($aMap.Keys | Sort-Object | Where-Object { $_ -match $rx }) | Select-Object -First 1
-                    if (-not $matchKey) { continue }
-                    $mainAsset = $aMap[$matchKey]
-                    if ($v -eq "cuda") {
-                        $rtAlt = $matchKey -replace '^llama-b\d+-', 'cudart-llama-'
-                        $rtName = "cudart-$matchKey"
-                        $rtAsset = if ($aMap.ContainsKey($rtAlt)) { $aMap[$rtAlt] } elseif ($aMap.ContainsKey($rtName)) { $aMap[$rtName] } else { $null }
-                        if ($rtAsset) {
-                            $pickedAssets = @($mainAsset, $rtAsset)
+                    $matchKeys = @($aMap.Keys | Sort-Object | Where-Object { $_ -match $rx })
+                    foreach ($matchKey in $matchKeys) {
+                        $mainAsset = $aMap[$matchKey]
+                        if ($isCuda) {
+                            $cudaVer = ""
+                            if ($matchKey -match '-(cuda-[\d.]+)-') { $cudaVer = $Matches[1] }
+                            $rtAlt = $matchKey -replace '^llama-b\d+-', 'cudart-llama-'
+                            $rtName = "cudart-$matchKey"
+                            $rtAsset = if ($aMap.ContainsKey($rtAlt)) { $aMap[$rtAlt] } elseif ($aMap.ContainsKey($rtName)) { $aMap[$rtName] } else { $null }
+                            if ($rtAsset -and $cudaVer -and ([string]$rtAsset["name"] -match ([regex]::Escape("-$cudaVer-")))) {
+                                $pickedAssets = @($mainAsset, $rtAsset)
+                                $pickedTag = [string]$rel["tag_name"]
+                                $pickedCudaVer = $cudaVer
+                                break
+                            }
+                        } else {
+                            $pickedAssets = @($mainAsset)
                             $pickedTag = [string]$rel["tag_name"]
                             break
                         }
-                    } else {
-                        $pickedAssets = @($mainAsset)
-                        $pickedTag = [string]$rel["tag_name"]
-                        break
                     }
+                    if ($pickedAssets.Count -gt 0) { break }
                 }
                 if ($pickedAssets.Count -gt 0) { break }
             }
@@ -643,12 +1151,14 @@ function global:Get-LlamaServerReleases {
                     [void]$cleanList.Add(@{ name = [string]$pa["name"]; url = $u; size = $sz; digest = $dg })
                 }
                 if ($allTrusted) {
-                    [void]$options.Add(@{
+                    $optObj = @{
                         variant     = $v
                         tag         = $pickedTag
                         totalSizeMb = $totalMb
                         assets      = [object[]]@($cleanList.ToArray())
-                    })
+                    }
+                    if ($pickedCudaVer) { $optObj.cudaVersion = $pickedCudaVer }
+                    [void]$options.Add($optObj)
                 }
             }
         }
@@ -707,7 +1217,7 @@ function global:Start-LlamaServerInstall {
                     $destZip = Join-Path $tmpDir ([System.IO.Path]::GetFileName([string]$a.name))
                     $req = [System.Net.HttpWebRequest]::Create([string]$a.url)
                     $req.Method = "GET"; $req.AllowAutoRedirect = $true; $req.Timeout = 60000; $req.ReadWriteTimeout = 60000
-                    $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+                    $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
                     $resp = $req.GetResponse()
                     $rs = $resp.GetResponseStream()
                     $fs = [System.IO.File]::Create($destZip)
@@ -824,32 +1334,53 @@ function global:Start-LlamaServerInstall {
 function global:Get-LocalGgufModels {
     param($State)
     $cfg = Get-LlamaServerConfig -State $State
-    $dir = $cfg.modelsDir
-    if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { return @() }
-    $allFiles = @(Get-ChildItem -LiteralPath $dir -Filter "*.gguf" -Recurse -File -ErrorAction SilentlyContinue)
+    $roots = New-Object System.Collections.ArrayList
+    if ($cfg.modelsDir) {
+        [void]$roots.Add(@{ dir = [string]$cfg.modelsDir; isExternal = $false })
+    }
+    foreach ($ed in @($cfg.extraModelDirs)) {
+        $eds = ([string]$ed).Trim()
+        if ($eds) { [void]$roots.Add(@{ dir = $eds; isExternal = $true }) }
+    }
+
+    $seenFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $mmprojByDir = @{}
     $groups = @{}
-    foreach ($f in $allFiles) {
-        $rel = $f.FullName.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
-        if ($rel -match '(?i)(?:^|[-_./])mmproj') {
-            $dn = $f.DirectoryName.ToLowerInvariant()
-            if (-not $mmprojByDir.ContainsKey($dn)) { $mmprojByDir[$dn] = New-Object System.Collections.ArrayList }
-            [void]$mmprojByDir[$dn].Add($f.FullName)
-            continue
+
+    foreach ($rt in $roots) {
+        $dir = [string]$rt.dir
+        $isExt = [bool]$rt.isExternal
+        if (-not $dir -or -not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        $allFiles = @(Get-ChildItem -LiteralPath $dir -Filter "*.gguf" -Recurse -File -ErrorAction SilentlyContinue)
+        foreach ($f in $allFiles) {
+            $fullNorm = Get-LlamaNormalizedModelKey -ModelPath $f.FullName
+            if (-not $seenFiles.Add($fullNorm)) { continue }
+            $rel = $f.FullName.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
+            if ($rel -match '(?i)(?:^|[-_./\s])mmproj') {
+                $dn = $f.DirectoryName.ToLowerInvariant()
+                if (-not $mmprojByDir.ContainsKey($dn)) { $mmprojByDir[$dn] = New-Object System.Collections.ArrayList }
+                [void]$mmprojByDir[$dn].Add($f.FullName)
+                continue
+            }
+            if (Test-GgufHelperFile -RelPath $rel) { continue }
+            $bk = ($f.FullName -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf').ToLowerInvariant()
+            if (-not $groups.ContainsKey($bk)) {
+                $groups[$bk] = @{ parts = (New-Object System.Collections.ArrayList); sourceDir = $dir; isExternal = $isExt }
+            }
+            [void]$groups[$bk].parts.Add($f)
         }
-        if (Test-GgufHelperFile -RelPath $rel) { continue }
-        $bk = ($f.FullName -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf').ToLowerInvariant()
-        if (-not $groups.ContainsKey($bk)) { $groups[$bk] = New-Object System.Collections.ArrayList }
-        [void]$groups[$bk].Add($f)
     }
 
     $out = New-Object System.Collections.ArrayList
     foreach ($gk in ($groups.Keys | Sort-Object)) {
-        $parts = @($groups[$gk] | Sort-Object -Property FullName)
+        $gEntry = $groups[$gk]
+        $parts = @($gEntry.parts | Sort-Object -Property FullName)
         $first = $parts[0]
+        $srcDir = [string]$gEntry.sourceDir
+        $isExt = [bool]$gEntry.isExternal
         $totalBytes = [int64]0
         foreach ($pt in $parts) { $totalBytes += [int64]$pt.Length }
-        $relName = $first.FullName.Substring($dir.Length).TrimStart('\', '/') -replace '\\', '/'
+        $relName = $first.FullName.Substring($srcDir.Length).TrimStart('\', '/') -replace '\\', '/'
         $quant = Get-GgufQuantFromName -RelPath $relName
         $dn = $first.DirectoryName.ToLowerInvariant()
         $mmPath = ""
@@ -862,17 +1393,22 @@ function global:Get-LocalGgufModels {
         $layout = Get-GgufKvLayoutFromFile -FilePath $first.FullName -State $State
         $kvPerTokQ8 = [Math]::Round((Get-GgufKvBytesPerToken -Layout $layout -CacheType "q8_0") / 1KB, 1)
         $kvPerTokF16 = [Math]::Round((Get-GgufKvBytesPerToken -Layout $layout -CacheType "f16") / 1KB, 1)
+        $extraArgs = Get-LlamaModelExtraArgs -Config $cfg -ModelPath $first.FullName
         [void]$out.Add(@{
-            name         = [string]([System.IO.Path]::GetFileNameWithoutExtension($first.Name -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf'))
-            relPath      = [string]$relName
-            path         = [string]$first.FullName
-            parts        = [int]$parts.Count
-            quant        = [string]$quant
-            sizeGb       = [Math]::Round($totalBytes / 1GB, 2)
-            mmprojPath   = [string]$mmPath
-            hasVision    = [bool]($mmPath.Length -gt 0)
-            layout       = $layout
-            kvKbPerTokQ8 = $kvPerTokQ8
+            name          = [string]([System.IO.Path]::GetFileNameWithoutExtension(($first.Name -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf')))
+            relPath       = [string]$relName
+            path          = [string]$first.FullName
+            sourceDir     = $srcDir
+            isExternal    = $isExt
+            extraArgs     = $extraArgs
+            parts         = [int]$parts.Count
+            quant         = [string]$quant
+            sizeBytes     = [int64]$totalBytes
+            sizeGb        = [Math]::Round($totalBytes / 1GB, 2)
+            mmprojPath    = [string]$mmPath
+            hasVision     = [bool]($mmPath.Length -gt 0)
+            layout        = $layout
+            kvKbPerTokQ8  = $kvPerTokQ8
             kvKbPerTokF16 = $kvPerTokF16
         })
     }
@@ -908,7 +1444,7 @@ function global:Start-HfGgufDownload {
             $apiUrl = "https://huggingface.co/api/models/$RepoId`?blobs=true"
             $req = [System.Net.HttpWebRequest]::Create($apiUrl)
             $req.Method = "GET"; $req.Timeout = 15000; $req.ReadWriteTimeout = 15000
-            $req.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+            $req.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
             $resp = $req.GetResponse()
             $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
             $data = ConvertFrom-JsonLarge -JsonText ($sr.ReadToEnd())
@@ -952,7 +1488,7 @@ function global:Start-HfGgufDownload {
                 $dlUrl = "https://huggingface.co/$RepoId/resolve/main/$encRf"
                 $dReq = [System.Net.HttpWebRequest]::Create($dlUrl)
                 $dReq.Method = "GET"; $dReq.AllowAutoRedirect = $true; $dReq.Timeout = 60000; $dReq.ReadWriteTimeout = 60000
-                $dReq.UserAgent = "Onyx-Local-AI-Studio/1.7.4"
+                $dReq.UserAgent = "Onyx-Local-AI-Studio/1.8.0"
                 $dResp = $dReq.GetResponse()
                 $rs = $dResp.GetResponseStream()
                 $fs = [System.IO.File]::Create($partPath)
@@ -1051,7 +1587,7 @@ function global:Sync-LlamaServerProvider {
                 baseUrl = $baseUrl; enabled = $true; timeoutSec = 180; apiKey = ""; headers = @{}; models = [object[]]@($mods)
             })
         }
-        [void](Save-ProvidersConfig -State $State -ProvidersList ([object[]]@($out.ToArray())))
+        [void](Save-ProvidersConfig -State $State -Providers ([object[]]@($out.ToArray())))
     } catch {}
 }
 
@@ -1079,6 +1615,15 @@ function global:Stop-LlamaServerProcess {
         $State.LlamaActiveModel = ""
         $State.LlamaActiveModelPath = ""
         $State.LlamaActivePort = 0
+        $State.LlamaActiveCommand = ""
+        $State.LlamaActiveExtraArgs = ""
+        $State.LlamaActiveExe = ""
+        $State.LlamaJobAttached = $false
+        $State.LlamaJobError = ""
+        $pidFile = Get-LlamaServerPidFilePath -State $State
+        if ($pidFile -and (Test-Path -LiteralPath $pidFile -PathType Leaf)) {
+            try { Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue } catch {}
+        }
     } finally {
         [System.Threading.Monitor]::Exit($lk)
     }
@@ -1094,8 +1639,21 @@ function global:Stop-LlamaServerProcess {
 }
 
 function global:Start-LlamaServerProcess {
-    param($State, [string]$ModelPath, [string]$MmprojPath = "", [int]$CtxSize = 0, [int]$GpuLayers = -99, [string]$KvCacheType = "", [int]$FlashAttn = -1, [int]$Port = 0)
-    $exe = Find-LlamaServerExe -State $State
+    param(
+        $State,
+        [string]$ModelPath,
+        [string]$MmprojPath = "",
+        [int]$CtxSize = 0,
+        [int]$GpuLayers = -99,
+        [int]$Threads = -1,
+        [string]$KvCacheType = "",
+        [int]$FlashAttn = -1,
+        [int]$Port = 0,
+        [string]$ExtraArgs = $null,
+        [string]$CustomExePath = ""
+    )
+    $exeInfo = Get-LlamaServerExeInfo -State $State -CustomExeOverride $CustomExePath
+    $exe = [string]$exeInfo.path
     if (-not $exe) { return @{ ok = $false; error = "llama-server.exe not found. Install the prebuilt binary or set a custom executable path." } }
     if (-not $ModelPath -or -not (Test-Path -LiteralPath $ModelPath -PathType Leaf)) { return @{ ok = $false; error = "GGUF model file not found." } }
     if (-not ($ModelPath -match '(?i)\.gguf$')) { return @{ ok = $false; error = "Selected file is not a .gguf model." } }
@@ -1103,9 +1661,12 @@ function global:Start-LlamaServerProcess {
     $cfg = Get-LlamaServerConfig -State $State
     $useCtx = if ($CtxSize -ge 2048) { [Math]::Min(131072, $CtxSize) } else { [int]$cfg.ctxSize }
     $useNgl = if ($GpuLayers -ge -1) { [Math]::Min(200, $GpuLayers) } else { [int]$cfg.gpuLayers }
+    $useThr = if ($Threads -ge 0) { [Math]::Min(256, $Threads) } else { [int]$cfg.threads }
     $useKv = if ($KvCacheType -in @("f16", "q8_0", "q4_0")) { $KvCacheType } else { [string]$cfg.kvCacheType }
     $useFa = if ($FlashAttn -eq 0) { $false } elseif ($FlashAttn -eq 1) { $true } else { [bool]$cfg.flashAttn }
     $usePort = if ($Port -ge 1024 -and $Port -le 65530) { $Port } else { [int]$cfg.port }
+    $hasExtraParam = $PSBoundParameters.ContainsKey("ExtraArgs")
+    $useExtra = if ($hasExtraParam) { ([string]$ExtraArgs -replace '[\r\n\0]', ' ').Trim() } else { Get-LlamaModelExtraArgs -Config $cfg -ModelPath $ModelPath }
 
     # Auto-pair sibling mmproj if not explicitly provided
     $useMm = $MmprojPath
@@ -1121,45 +1682,59 @@ function global:Start-LlamaServerProcess {
 
     Stop-LlamaServerProcess -State $State | Out-Null
 
-    $alias = [System.IO.Path]::GetFileNameWithoutExtension($ModelPath -replace '-\d{5}-of-\d{5}\.gguf$', '.gguf')
-    $argsList = New-Object System.Collections.ArrayList
-    [void]$argsList.Add("-m"); [void]$argsList.Add("`"$ModelPath`"")
-    if ($useMm) { [void]$argsList.Add("--mmproj"); [void]$argsList.Add("`"$useMm`"") }
-    [void]$argsList.Add("-c"); [void]$argsList.Add("$useCtx")
-    if ($useNgl -ge 0) { [void]$argsList.Add("-ngl"); [void]$argsList.Add("$useNgl") } else { [void]$argsList.Add("-ngl"); [void]$argsList.Add("99") }
-    [void]$argsList.Add("-fa"); [void]$argsList.Add($(if ($useFa) { "on" } else { "off" }))
-    [void]$argsList.Add("-ctk"); [void]$argsList.Add($useKv)
-    [void]$argsList.Add("-ctv"); [void]$argsList.Add($useKv)
-    [void]$argsList.Add("--alias"); [void]$argsList.Add("`"$alias`"")
-    [void]$argsList.Add("--host"); [void]$argsList.Add("127.0.0.1")
-    [void]$argsList.Add("--port"); [void]$argsList.Add("$usePort")
-    [void]$argsList.Add("--jinja")
+    $cmd = Build-LlamaServerCommandArgs -State $State -Config $cfg -ModelPath $ModelPath -MmprojPath $useMm -Port $usePort -CtxSize $useCtx -GpuLayers $useNgl -Threads $useThr -FlashAttn $(if ($useFa) { 1 } else { 0 }) -KvCacheType $useKv -ExtraArgs $useExtra -ExePathOverride $exe
+    $alias = [string]$cmd.alias
 
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $exe
-    $psi.Arguments = ($argsList.ToArray() -join " ")
+    $psi.Arguments = [string]$cmd.argsString
     $psi.WorkingDirectory = Split-Path -Parent $exe
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
 
+    $jobAttached = $false
+    $jobError = ""
     $lk = if ($State.LlamaLock) { $State.LlamaLock } else { $State.SettingsLock }
     [System.Threading.Monitor]::Enter($lk)
     try {
         $proc = [System.Diagnostics.Process]::Start($psi)
         try { $proc.BeginOutputReadLine(); $proc.BeginErrorReadLine() } catch {}
-        if ('OnyxWinJobObject' -as [type]) {
+        if ([System.Management.Automation.PSTypeName]'OnyxWinJobObject' -and ('OnyxWinJobObject' -as [type])) {
             $job = New-Object OnyxWinJobObject ([uint64]0)
-            if ($job.IsValid) {
-                [void]$job.AssignProcess($proc)
-                $State.LlamaJob = $job
+            if ($job.IsValid -and $job.KillOnCloseConfigured) {
+                $assigned = $job.AssignProcess($proc)
+                if ($assigned) {
+                    $State.LlamaJob = $job
+                    $jobAttached = $true
+                } else {
+                    $jobError = "AssignProcessToJobObject failed (Win32 error $($job.LastWin32Error))"
+                    try { $job.Dispose() } catch {}
+                }
+            } else {
+                $jobError = "Job Object setup failed (Win32 error $($job.LastWin32Error))"
+                try { $job.Dispose() } catch {}
             }
+        } else {
+            $jobError = "OnyxWinJobObject type unavailable"
         }
         $State.LlamaProc = $proc
+        $State.LlamaJobAttached = $jobAttached
+        $State.LlamaJobError = $jobError
         $State.LlamaActiveModel = $alias
         $State.LlamaActiveModelPath = $ModelPath
         $State.LlamaActivePort = $usePort
+        $State.LlamaActiveCommand = [string]$cmd.fullCommand
+        $State.LlamaActiveExtraArgs = $useExtra
+        $State.LlamaActiveExe = $exe
+        $pidFile = Get-LlamaServerPidFilePath -State $State
+        if ($pidFile) {
+            try {
+                $pObj = @{ pid = [int]$proc.Id; exe = $exe; model = $alias; startedUtc = [DateTime]::UtcNow.ToString("o") }
+                [System.IO.File]::WriteAllText($pidFile, (ConvertTo-JsonLarge -InputObject $pObj), (New-Object System.Text.UTF8Encoding($false)))
+            } catch {}
+        }
     } finally {
         [System.Threading.Monitor]::Exit($lk)
     }
@@ -1169,7 +1744,9 @@ function global:Start-LlamaServerProcess {
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Milliseconds 300
         if ($State.LlamaProc -and $State.LlamaProc.HasExited) {
-            return @{ ok = $false; error = "llama-server exited early (code $($State.LlamaProc.ExitCode)). Check GPU driver or VRAM fit." }
+            $exitCode = $State.LlamaProc.ExitCode
+            Stop-LlamaServerProcess -State $State | Out-Null
+            return @{ ok = $false; error = "llama-server exited early (code $exitCode). Check GPU driver, extra CLI args, or VRAM fit."; command = [string]$cmd.fullCommand }
         }
         try {
             $hr = Invoke-RestMethod -Uri "http://127.0.0.1:$usePort/health" -TimeoutSec 1 -ErrorAction Stop
@@ -1179,19 +1756,40 @@ function global:Start-LlamaServerProcess {
         } catch {}
     }
 
-    [void](Save-LlamaServerConfig -State $State -Updates @{
-        port = $usePort; ctxSize = $useCtx; gpuLayers = $useNgl; kvCacheType = $useKv; flashAttn = $useFa; lastModelPath = $ModelPath
-    })
+    $cfgUpdates = @{
+        port = $usePort; ctxSize = $useCtx; gpuLayers = $useNgl; threads = $useThr; kvCacheType = $useKv; flashAttn = $useFa; lastModelPath = $ModelPath
+    }
+    if ($hasExtraParam) {
+        $cfgUpdates.modelPath = $ModelPath
+        $cfgUpdates.extraArgs = $useExtra
+    }
+    [void](Save-LlamaServerConfig -State $State -Updates $cfgUpdates)
     if ($cfg.autoRegister) {
         Sync-LlamaServerProvider -State $State -Port $usePort -ModelAlias $alias -Enable $true
     }
-    return @{ ok = $true; running = $true; healthy = $healthy; port = $usePort; model = $alias; mmproj = $useMm; baseUrl = "http://127.0.0.1:$usePort/v1" }
+    if ($State.GpuLock) {
+        [System.Threading.Monitor]::Enter($State.GpuLock)
+        try { $State.GpuCache = $null; $State.LastGpuCheck = [DateTime]::MinValue } finally { [System.Threading.Monitor]::Exit($State.GpuLock) }
+    }
+    return @{
+        ok                = $true
+        running           = $true
+        healthy           = $healthy
+        port              = $usePort
+        model             = $alias
+        mmproj            = $useMm
+        baseUrl           = "http://127.0.0.1:$usePort/v1"
+        command           = [string]$cmd.fullCommand
+        jobObjectAttached = $jobAttached
+        jobObjectError    = $jobError
+    }
 }
 
 function global:Get-LlamaServerStatus {
     param($State)
     $cfg = Get-LlamaServerConfig -State $State
-    $exe = Find-LlamaServerExe -State $State
+    $exeInfo = Get-LlamaServerExeInfo -State $State
+    $exe = [string]$exeInfo.path
     $running = $false
     $pidVal = 0
     $healthy = $false
@@ -1204,27 +1802,66 @@ function global:Get-LlamaServerStatus {
         } catch {}
     }
     $activePort = if ($running -and $State.LlamaActivePort -gt 0) { [int]$State.LlamaActivePort } else { [int]$cfg.port }
+    $actualCtx = [int]$cfg.ctxSize
     if ($running) {
         try {
             $hr = Invoke-RestMethod -Uri "http://127.0.0.1:$activePort/health" -TimeoutSec 1 -ErrorAction Stop
             $healthy = ($hr -and $hr.status -eq "ok")
         } catch {}
+        if ($healthy) {
+            $pr = Get-LlamaServerProps -HostName "127.0.0.1" -Port $activePort
+            if ($pr.ok -and $pr.nCtx -gt 0) { $actualCtx = [int]$pr.nCtx }
+        }
     }
+    $models = @(Get-LocalGgufModels -State $State)
+    $extraDirsInfo = New-Object System.Collections.ArrayList
+    foreach ($ed in @($cfg.extraModelDirs)) {
+        $eds = ([string]$ed).Trim()
+        if (-not $eds) { continue }
+        $exists = (Test-Path -LiteralPath $eds -PathType Container)
+        $cnt = 0
+        if ($exists) {
+            $edNorm = (Get-LlamaNormalizedModelKey -ModelPath $eds).TrimEnd('\') + '\'
+            foreach ($m in $models) {
+                $mNorm = Get-LlamaNormalizedModelKey -ModelPath ([string]$m.sourceDir)
+                if ($mNorm.TrimEnd('\') + '\' -eq $edNorm) { $cnt++ }
+            }
+        }
+        [void]$extraDirsInfo.Add(@{ path = $eds; exists = $exists; ggufCount = $cnt })
+    }
+
+    $previewModel = if ($cfg.lastModelPath -and (Test-Path -LiteralPath $cfg.lastModelPath -PathType Leaf)) {
+        [string]$cfg.lastModelPath
+    } elseif ($models.Count -gt 0) {
+        [string]$models[0].path
+    } else { "" }
+    $previewCmd = (Build-LlamaServerCommandArgs -State $State -Config $cfg -ModelPath $previewModel -UseSavedExtraArgs).fullCommand
+
     return @{
-        ok            = $true
-        installed     = ($exe.Length -gt 0)
-        exePath       = $exe
-        recommended     = [string](Get-LlamaRecommendedVariants | Select-Object -First 1)
-        variants        = [object[]]@(Get-LlamaRecommendedVariants)
-        running       = $running
-        healthy       = $healthy
-        pid           = $pidVal
-        port          = $activePort
-        activeModel   = [string]$State.LlamaActiveModel
-        activeModelPath = [string]$State.LlamaActiveModelPath
-        config        = $cfg
-        installState  = if ($State.LlamaInstallState) { $State.LlamaInstallState } else { @{ active = $false } }
-        downloadState = if ($State.LlamaDownloadState) { $State.LlamaDownloadState } else { @{ active = $false } }
-        models        = @(Get-LocalGgufModels -State $State)
+        ok                = $true
+        installed         = ($exe.Length -gt 0)
+        exePath           = $exe
+        exeSource         = [string]$exeInfo.source
+        customExePath     = [string]$cfg.customExePath
+        recommended       = [string](Get-LlamaRecommendedVariants | Select-Object -First 1)
+        variants          = [object[]]@(Get-LlamaRecommendedVariants)
+        running           = $running
+        healthy           = $healthy
+        pid               = $pidVal
+        port              = $activePort
+        activeModel       = [string]$State.LlamaActiveModel
+        activeModelPath   = [string]$State.LlamaActiveModelPath
+        activeCommand     = if ($running -and $State.LlamaActiveCommand) { [string]$State.LlamaActiveCommand } else { "" }
+        previewCommand    = [string]$previewCmd
+        actualCtxSize     = $actualCtx
+        jobObjectAttached = if ($running) { [bool]$State.LlamaJobAttached } else { $false }
+        jobObjectError    = if ($running) { [string]$State.LlamaJobError } else { "" }
+        autoStart         = [bool]$cfg.autoStart
+        extraModelDirs    = [object[]]@($extraDirsInfo.ToArray())
+        modelExtraArgs    = $cfg.modelExtraArgs
+        config            = $cfg
+        installState      = if ($State.LlamaInstallState) { $State.LlamaInstallState } else { @{ active = $false } }
+        downloadState     = if ($State.LlamaDownloadState) { $State.LlamaDownloadState } else { @{ active = $false } }
+        models            = $models
     }
 }

@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icon-32.png" />
   <link rel="icon" type="image/svg+xml" href="/onyx-mark.svg" />
   <title>Onyx — Local AI Studio</title>
-  <script src="/i18n.js?v=1.7.4"></script>
+  <script src="/i18n.js?v=1.8.0"></script>
   <script src="/vendor/marked.min.js"></script>
   <script src="/vendor/purify.min.js"></script>
   <link rel="stylesheet" href="/vendor/github-dark.min.css">
@@ -1041,6 +1041,78 @@
     }
     .edit-banner.open { display: flex; }
     .edit-banner-label { display: inline-flex; align-items: center; gap: 6px; color: #c4b5fd; }
+
+    /* v1.8.0: In-chat context window warning banner & inline card */
+    .chat-ctx-warning {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 7px 12px;
+      margin-bottom: 6px;
+      border-radius: 10px;
+      font-size: 12px;
+      line-height: 1.35;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.11);
+      color: #fde68a;
+    }
+    .chat-ctx-warning.critical {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.14);
+      color: #fecaca;
+    }
+    .chat-ctx-warning-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .chat-ctx-warning-meta { font-size: 11px; opacity: 0.85; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    .chat-ctx-warning-actions { display: inline-flex; gap: 6px; flex-shrink: 0; }
+    .ctx-warning-card {
+      margin: 0 0 10px 0;
+      padding: 8px 11px;
+      border-radius: 9px;
+      font-size: 12px;
+      line-height: 1.4;
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.1);
+      color: #fde68a;
+    }
+    .ctx-warning-card.critical {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(239, 68, 68, 0.13);
+      color: #fecaca;
+    }
+    .ctx-warning-card .cw-meta { font-size: 11px; opacity: 0.85; margin-top: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+    /* v1.8.0: Primary backend selector & llama-server power-user transparency */
+    .backend-seg-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+    .backend-seg-btn {
+      display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+      padding: 8px 10px; border-radius: 9px; border: 1px solid var(--border);
+      background: #121212; color: var(--text-secondary); cursor: pointer; text-align: left;
+      font-size: 12px; transition: border-color 0.15s, background 0.15s, color 0.15s;
+    }
+    .backend-seg-btn:hover { border-color: #3a3a3a; color: var(--text-primary); }
+    .backend-seg-btn.active { border-color: var(--accent, #10b981); background: rgba(16, 185, 129, 0.1); color: var(--text-primary); }
+    .backend-seg-sub { font-size: 10.5px; color: var(--text-muted); }
+    .backend-card-active { border-left: 2px solid var(--accent, #10b981); padding-left: 10px; }
+    .llama-cmd-box {
+      margin-top: 4px; padding: 8px 10px; border-radius: 8px;
+      background: #0b0b0b; border: 1px solid #242424; color: #cbd5e1;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 120px; overflow: auto;
+    }
+    .llama-folder-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 5px 8px; border-radius: 7px; background: #121212; border: 1px solid #252525; font-size: 11.5px;
+    }
+    .llama-folder-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; }
+    .picker-load-btn {
+      padding: 2px 7px; border-radius: 6px; border: 1px solid #303030; background: #181818;
+      color: #a7f3d0; font-size: 10.5px; cursor: pointer; margin-left: 6px;
+    }
+    .picker-load-btn:hover { background: rgba(16, 185, 129, 0.18); border-color: #10b981; }
+    .picker-ext-tag { font-size: 10px; color: #93c5fd; opacity: 0.85; margin-left: 4px; }
+    @media (max-width: 600px) { .backend-seg-grid { grid-template-columns: 1fr; } }
     .edit-cancel-btn {
       background: transparent;
       border: 1px solid #303030;
@@ -2474,6 +2546,27 @@
     .arena-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
     .arena-table th, .arena-table td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--border); }
     .arena-table th { color:var(--text-muted); font-weight:500; font-size:11px; }
+    .ctx-pill-btn { display:inline-flex; align-items:center; gap:5px; padding:3px 8px; border-radius:999px; border:1px solid var(--border); background:var(--bg-elevated); color:var(--text-secondary); font-size:11px; font-variant-numeric:tabular-nums; cursor:pointer; transition:border-color 0.15s, color 0.15s; }
+    .ctx-pill-btn:hover { border-color:var(--text-muted); color:var(--text-primary); }
+    .ctx-pill-btn.warn { border-color:rgba(245,158,11,0.5); color:#fcd34d; }
+    .ctx-pill-btn.crit { border-color:rgba(239,68,68,0.55); color:#fca5a5; }
+    .ctx-seg-bar { height:12px; border-radius:999px; overflow:hidden; display:flex; background:var(--bg-main); border:1px solid var(--border); margin:10px 0 12px; }
+    .ctx-seg { height:100%; transition:width 0.2s ease; }
+    .ctx-seg.seg-sys { background:#a78bfa; }
+    .ctx-seg.seg-mem { background:#38bdf8; }
+    .ctx-seg.seg-tools { background:#f59e0b; }
+    .ctx-seg.seg-rag { background:#34d399; }
+    .ctx-seg.seg-hist { background:#60a5fa; }
+    .ctx-seg.seg-draft { background:#fb7185; }
+    .ctx-bd-list { display:flex; flex-direction:column; gap:6px; }
+    .ctx-bd-row { display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:12px; padding:5px 8px; border-radius:7px; background:var(--bg-elevated); border:1px solid var(--border); }
+    .ctx-bd-left { display:flex; align-items:center; gap:8px; min-width:0; }
+    .ctx-dot { width:9px; height:9px; border-radius:50%; flex-shrink:0; }
+    .ctx-bd-sub { font-size:10.5px; color:var(--text-muted); margin-left:4px; }
+    .ctx-bd-right { font-variant-numeric:tabular-nums; color:var(--text-primary); white-space:nowrap; font-size:11.5px; }
+    .ctx-top-item { display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:11.5px; padding:5px 8px; border-radius:7px; background:var(--bg-main); border:1px solid var(--border); color:var(--text-secondary); }
+    .ctx-top-label { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .llama-cmd-warn { margin-top:6px; padding:6px 9px; border-radius:7px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.38); color:#fcd34d; font-size:11px; line-height:1.4; }
   </style>
 </head>
 <body>
@@ -2556,6 +2649,13 @@
           <span class="telemetry-sep">|</span>
           <span><b id="speed-metric">--</b> t/s</span>
         </div>
+        <button type="button" class="ctx-pill-btn" id="topbar-ctx-btn" onclick="openContextInspectorModal()" title="Inspect context window usage" data-i18n-title="ctxInsp.topbarTitle">
+          <svg width="14" height="14" viewBox="0 0 18 18" style="transform:rotate(-90deg);">
+            <circle cx="9" cy="9" r="7" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="2.4"/>
+            <circle id="topbar-ctx-ring" cx="9" cy="9" r="7" fill="none" stroke="#60a5fa" stroke-width="2.4" stroke-dasharray="43.98" stroke-dashoffset="43.98" stroke-linecap="round"/>
+          </svg>
+          <span id="topbar-ctx-label">0%</span>
+        </button>
         <button type="button" class="icon-btn" id="export-chat-btn" onclick="exportCurrentChat()" title="Export chat (.md)" data-i18n-title="topbar.exportChat">
           <svg class="svg-ico" viewBox="0 0 24 24"><path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
         </button>
@@ -2632,6 +2732,17 @@
         </div>
         <div class="attachment-preview-bar" id="attachment-bar"></div>
 
+        <div class="chat-ctx-warning" id="chat-ctx-warning-banner" role="alert">
+          <div class="chat-ctx-warning-info">
+            <span id="chat-ctx-warning-text"></span>
+            <span class="chat-ctx-warning-meta" id="chat-ctx-warning-meta"></span>
+          </div>
+          <div class="chat-ctx-warning-actions">
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="openContextInspectorModal()" data-i18n="ctxInsp.inspectBtn">Inspect</button>
+            <button type="button" class="btn-secondary" id="chat-ctx-raise-btn" style="padding:3px 9px; font-size:11px;" onclick="openContextSettingsFromBanner()" data-i18n="ctxWarn.increaseBtn">Increase ctx</button>
+            <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="createNewChat(false)" data-i18n="ctxWarn.newChatBtn">New chat</button>
+          </div>
+        </div>
         <div class="voice-live-preview" id="voice-live-preview"></div>
         <div class="composer-card" id="input-box">
           <div class="tools-popover" id="composer-tools-popover" onclick="event.stopPropagation()">
@@ -2653,7 +2764,7 @@
             </button>
           </div>
           <input type="file" id="image-input" accept="image/*,.pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.xml,.yaml,.yml,.ps1,.bat,.cmd,.py,.js,.ts,.html,.css,.log,.ini,.conf,.sql,.sh,.cs,.cpp,.c,.h,.java,.go,.rs,.php,.toml,.env" multiple style="display:none" onchange="handleFileSelect(event)" />
-          <textarea id="prompt-input" rows="1" placeholder="Ask anything..." data-i18n-placeholder="composer.placeholder" onkeydown="handleKey(event)" oninput="autoResize(this); handleSlashInput(this);"></textarea>
+          <textarea id="prompt-input" rows="1" placeholder="Ask anything..." data-i18n-placeholder="composer.placeholder" onkeydown="handleKey(event)" oninput="autoResize(this); handleSlashInput(this); scheduleContextEstimate();"></textarea>
 
           <div class="composer-bar">
             <div class="composer-left">
@@ -2784,7 +2895,7 @@
         <div class="field-group" id="admin-update-section" style="border-top:1px solid var(--border); padding-top:12px; display:none;">
           <label class="field-label">
             <span data-i18n="update.title">Updates</span>
-            <span class="model-tag-pill" id="update-current-ver-pill">v1.7.4</span>
+            <span class="model-tag-pill" id="update-current-ver-pill">v1.8.0</span>
           </label>
           <div class="update-card">
             <div class="update-status-line" id="update-status-line">
@@ -3085,6 +3196,42 @@
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.cpu">CPU</div><div class="hw-spec-v" id="sys-cpu-name">--</div></div>
           <div class="hw-spec-item"><div class="hw-spec-k" data-i18n="system.osRam">OS &amp; RAM</div><div class="hw-spec-v" id="sys-os-ram">--</div></div>
         </div>
+        <div class="field-group" id="primary-backend-section">
+          <label class="field-label">
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="backend.title">Primary Backend</span><span class="rt-badge live" id="primary-backend-badge">Ollama</span></span>
+          </label>
+          <div class="backend-seg-grid" role="group" aria-label="Primary Backend">
+            <button type="button" class="backend-seg-btn" id="backend-btn-llama-server" onclick="setPrimaryBackend('llama-server')">
+              <strong data-i18n="backend.nativeLlama">Native llama-server</strong>
+              <span class="backend-seg-sub" data-i18n="backend.nativeLlamaSub">Managed GGUF · no Ollama needed</span>
+            </button>
+            <button type="button" class="backend-seg-btn active" id="backend-btn-ollama" onclick="setPrimaryBackend('ollama')">
+              <strong data-i18n="backend.ollama">Ollama</strong>
+              <span class="backend-seg-sub" data-i18n="backend.ollamaSub">Local or remote / Tailscale</span>
+            </button>
+            <button type="button" class="backend-seg-btn" id="backend-btn-external-llama" onclick="setPrimaryBackend('external-llama')">
+              <strong data-i18n="backend.externalLlama">External URL / Router</strong>
+              <span class="backend-seg-sub" data-i18n="backend.externalLlamaSub">llama-server, llama-swap, vLLM</span>
+            </button>
+          </div>
+          <div class="hint-text" style="font-size:11px;" data-i18n="backend.hint">Ollama is optional. Pick any backend as primary — existing Ollama setups stay intact.</div>
+        </div>
+        <div class="field-group" id="external-llama-section" style="border-top:1px solid var(--border); padding-top:10px;">
+          <label class="field-label">
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="backend.extTitle">External llama-server / llama-swap / Router</span><span class="rt-badge" id="external-llama-badge">Off</span></span>
+          </label>
+          <div class="field-row" style="gap:6px; flex-wrap:wrap;">
+            <input type="text" class="field-input" id="ext-llama-name-input" style="width:155px;" placeholder="External llama-server" spellcheck="false" />
+            <input type="text" class="field-input" id="ext-llama-url-input" style="flex:1; min-width:190px;" placeholder="http://127.0.0.1:8080" spellcheck="false" />
+          </div>
+          <div class="field-row" style="gap:6px; flex-wrap:wrap; margin-top:6px;">
+            <input type="password" class="field-input" id="ext-llama-key-input" style="flex:1; min-width:160px;" placeholder="Optional API key" autocomplete="off" />
+            <input type="number" class="field-input" id="ext-llama-ctx-input" style="width:110px;" min="0" max="131072" step="1024" placeholder="ctx (0=auto)" title="Context override in tokens (0 = auto-detect from /props)" />
+            <button type="button" class="btn-secondary" id="ext-llama-test-btn" style="padding:6px 10px; font-size:12px;" onclick="testExternalLlama()" data-i18n="ollamaUrl.test">Test</button>
+            <button type="button" class="btn-primary" id="ext-llama-save-btn" style="padding:6px 12px; font-size:12px;" onclick="saveExternalLlama()" data-i18n="access.save">Save</button>
+          </div>
+          <div class="hint-text" id="ext-llama-status" style="font-size:11px;" data-i18n="backend.extHint">Connect any OpenAI-compatible router or remote llama-server. Discovers /v1/models and reads /props n_ctx automatically.</div>
+        </div>
         <div class="field-group" id="ollama-url-section">
           <label class="field-label">
             <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="ollamaUrl.label">Ollama Server URL</span><span class="rt-badge live" id="ollama-url-badge" data-i18n="ollamaUrl.local">Local</span></span>
@@ -3125,7 +3272,7 @@
           </div>
           <div class="vram-stat-box">
             <div class="vram-stat-label" data-i18n="system.context">Context</div>
-            <div class="vram-stat-val" id="ctx-metric">0</div>
+            <div class="vram-stat-val" id="ctx-metric" style="cursor:pointer; text-decoration:underline dotted;" onclick="openContextInspectorModal()" title="Inspect context window usage">0</div>
           </div>
         </div>
         <div class="field-group" id="gpu-runtime-section" style="border-top:1px solid var(--border); padding-top:12px;">
@@ -3249,10 +3396,10 @@
         </div>
         <div class="field-group" id="llama-server-section" style="border-top:1px solid var(--border); padding-top:12px;">
           <label class="field-label">
-            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="llama.title">Native llama-server (Optional)</span><span class="rt-badge" id="llama-status-badge">Off</span></span>
+            <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="llama.title">Native llama-server</span><span class="rt-badge" id="llama-status-badge">Off</span><span class="rt-badge" id="llama-job-badge" style="display:none;"></span></span>
             <button type="button" class="btn-secondary" style="padding:3px 9px; font-size:11px;" onclick="loadLlamaStatus()" data-i18n="llama.refresh">Refresh</button>
           </label>
-          <div class="hint-text" data-i18n="llama.hint">Run GGUF models directly with official ggml-org/llama.cpp binaries (SHA-256 verified) alongside or without Ollama.</div>
+          <div class="hint-text" data-i18n="llama.hint">Run GGUF models directly with official ggml-org/llama.cpp binaries (SHA-256 verified) or any custom build (e.g. ik_llama.cpp) — alongside or without Ollama.</div>
           <div id="llama-install-bar" class="field-row" style="gap:6px; flex-wrap:wrap; margin-top:6px;">
             <select class="browser-select" id="llama-variant-select" style="min-width:110px;">
               <option value="">Auto GPU</option>
@@ -3263,23 +3410,59 @@
             <button type="button" class="btn-secondary" id="llama-install-btn" style="padding:5px 10px; font-size:11.5px;" onclick="installLlamaPrebuilt()" data-i18n="llama.installBtn">Install prebuilt</button>
             <span id="llama-exe-hint" class="hint-text" style="font-size:11px;"></span>
           </div>
+          <div style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">
+            <label class="field-label" style="font-size:11.5px; margin-bottom:0;"><span data-i18n="llama.customExeLabel">Custom llama-server.exe path (optional)</span><span class="rt-badge" id="llama-exe-source-badge">none</span></label>
+            <div class="field-row" style="gap:6px; flex-wrap:wrap;">
+              <input type="text" class="field-input" id="llama-custom-exe-input" style="flex:1; min-width:200px;" placeholder="e.g. C:\ik_llama.cpp\build\bin\llama-server.exe" spellcheck="false" oninput="scheduleLlamaCommandPreview()" />
+              <button type="button" class="btn-secondary" style="padding:5px 9px; font-size:11.5px;" onclick="probeLlamaCustomExe()" data-i18n="llama.testExeBtn">Test</button>
+              <button type="button" class="btn-primary" style="padding:5px 10px; font-size:11.5px;" onclick="saveLlamaCustomExe()" data-i18n="access.save">Save</button>
+              <button type="button" class="btn-secondary" style="padding:5px 9px; font-size:11.5px;" onclick="clearLlamaCustomExe()" data-i18n="ollamaUrl.reset">Reset</button>
+            </div>
+            <div id="llama-custom-exe-status" class="hint-text" style="font-size:11px;"></div>
+          </div>
           <div class="pull-progress-wrap" id="llama-dl-progress-wrap" style="margin-top:6px;">
             <div class="pull-progress-label" style="gap:8px;"><span id="llama-dl-label" style="flex:1;">Downloading...</span><span id="llama-dl-pct">0%</span><button type="button" class="btn-secondary" id="llama-dl-cancel-btn" style="padding:1px 7px; font-size:10.5px; display:none;" onclick="cancelHfGgufDownload()" data-i18n="llama.cancelDlBtn">Cancel</button></div>
             <div class="vram-bar-bg"><div class="vram-bar-fill" id="llama-dl-bar"></div></div>
           </div>
-          <div id="llama-controls-wrap" style="display:none; flex-direction:column; gap:6px; margin-top:6px;">
+          <div id="llama-extra-dirs-wrap" style="margin-top:8px; display:flex; flex-direction:column; gap:5px;">
+            <label class="field-label" style="font-size:11.5px; margin-bottom:0;"><span data-i18n="llama.extraFoldersLabel">External GGUF folders (read-only scan)</span></label>
+            <div id="llama-extra-dirs-list" style="display:flex; flex-direction:column; gap:4px;"></div>
             <div class="field-row" style="gap:6px; flex-wrap:wrap;">
-              <select class="browser-select" id="llama-model-select" style="flex:1; min-width:180px;" onchange="updateLlamaModelMeta()"></select>
+              <input type="text" class="field-input" id="llama-extra-dir-input" style="flex:1; min-width:200px;" placeholder="e.g. D:\Models\GGUF" spellcheck="false" onkeydown="if(event.key==='Enter') addLlamaExtraDir();" />
+              <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="addLlamaExtraDir()" data-i18n="llama.addFolderBtn">+ Add folder</button>
+            </div>
+            <div class="hint-text" style="font-size:10.5px;" data-i18n="llama.extraFoldersHint">Scanned in place — files are never copied or moved.</div>
+          </div>
+          <div id="llama-controls-wrap" style="display:none; flex-direction:column; gap:7px; margin-top:8px; border-top:1px dashed #252525; padding-top:8px;">
+            <div class="field-row" style="gap:6px; flex-wrap:wrap;">
+              <select class="browser-select" id="llama-model-select" style="flex:1; min-width:180px;" onchange="onLlamaModelSelectionChange()"></select>
               <button type="button" class="btn-primary" id="llama-start-btn" style="padding:5px 12px; font-size:11.5px;" onclick="startLlamaServer()" data-i18n="llama.startBtn">Start</button>
               <button type="button" class="btn-secondary" id="llama-stop-btn" style="padding:5px 10px; font-size:11.5px; display:none;" onclick="stopLlamaServer()" data-i18n="llama.stopBtn">Stop</button>
             </div>
             <div class="field-row" style="gap:8px; flex-wrap:wrap; font-size:11.5px;">
-              <label>ctx <select class="browser-select" id="llama-ctx-select" style="padding:2px 6px;"><option value="4096">4K</option><option value="8192" selected>8K</option><option value="16384">16K</option><option value="32768">32K</option></select></label>
-              <label>ngl <input type="number" class="field-input" id="llama-ngl-input" value="-1" min="-1" max="200" style="width:58px; padding:2px 6px;" title="-1 = all GPU layers" /></label>
-              <label>KV <select class="browser-select" id="llama-kv-select" style="padding:2px 6px;"><option value="q8_0" selected>q8_0</option><option value="f16">f16</option><option value="q4_0">q4_0</option></select></label>
-              <label style="display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="llama-fa-chk" checked /> FA</label>
+              <label>ctx <select class="browser-select" id="llama-ctx-select" style="padding:2px 6px;" onchange="scheduleLlamaCommandPreview()"><option value="4096">4K</option><option value="8192" selected>8K</option><option value="16384">16K</option><option value="32768">32K</option><option value="65536">64K</option><option value="131072">128K</option></select></label>
+              <label>ngl <input type="number" class="field-input" id="llama-ngl-input" value="-1" min="-1" max="200" style="width:58px; padding:2px 6px;" title="-1 = all GPU layers" oninput="scheduleLlamaCommandPreview()" /></label>
+              <label>t <input type="number" class="field-input" id="llama-threads-input" value="0" min="0" max="256" style="width:54px; padding:2px 6px;" title="0 = auto CPU threads" oninput="scheduleLlamaCommandPreview()" /></label>
+              <label>KV <select class="browser-select" id="llama-kv-select" style="padding:2px 6px;" onchange="scheduleLlamaCommandPreview()"><option value="q8_0" selected>q8_0</option><option value="f16">f16</option><option value="q4_0">q4_0</option></select></label>
+              <label style="display:inline-flex; align-items:center; gap:4px;"><input type="checkbox" id="llama-fa-chk" checked onchange="scheduleLlamaCommandPreview()" /> FA</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; margin-left:auto;"><input type="checkbox" id="llama-autostart-chk" onchange="saveLlamaAutoStart(this.checked)" /> <span data-i18n="llama.autoStartLabel">Auto-start</span></label>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:4px;">
+              <label class="field-label" style="font-size:11.5px; margin-bottom:0;"><span data-i18n="llama.extraArgsLabel">Extra CLI args for this model</span></label>
+              <div class="field-row" style="gap:6px;">
+                <input type="text" class="field-input" id="llama-extra-args-input" style="flex:1; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px;" placeholder='e.g. -ub 2048 --cache-reuse 256 -ot ".ffn_.*_exps.=CPU"' spellcheck="false" oninput="scheduleLlamaCommandPreview()" />
+                <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="saveLlamaModelExtraArgs()" data-i18n="access.save">Save</button>
+              </div>
             </div>
             <div id="llama-model-meta" class="hint-text" style="font-size:11px;"></div>
+            <div style="margin-top:2px;">
+              <label class="field-label" style="font-size:11.5px; margin-bottom:2px;">
+                <span style="display:inline-flex; align-items:center; gap:6px;"><span data-i18n="llama.launchCmdLabel">Generated launch command</span><span class="rt-badge" id="llama-cmd-mode-badge">Preview</span></span>
+                <button type="button" class="btn-secondary" style="padding:2px 8px; font-size:10.5px;" onclick="copyLlamaCommand(this)" data-i18n="chat.copy">Copy</button>
+              </label>
+              <pre class="llama-cmd-box" id="llama-cmd-preview"></pre>
+              <div class="llama-cmd-warn" id="llama-cmd-warnings" style="display:none;"></div>
+            </div>
           </div>
         </div>
         <div class="field-row" style="justify-content:space-between; border-top:1px solid var(--border); padding-top:12px;">
@@ -3537,6 +3720,33 @@
         <div class="field-row" style="justify-content:space-between; margin-top:12px;">
           <button type="button" class="btn-secondary" id="arena-reset-btn" style="color:#fca5a5; display:none;" onclick="resetArenaLeaderboard()" data-i18n="arena.resetBtn">Reset Elo</button>
           <button type="button" class="btn-primary" onclick="closeArenaLeaderboardModal()" data-i18n="common.close">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-overlay" id="context-inspector-modal" role="dialog" aria-modal="true" style="z-index:335;" onclick="if(event.target===this) closeContextInspectorModal();">
+    <div class="modal-card" style="max-width:540px; width:94%;">
+      <div class="modal-header">
+        <span data-i18n="ctxInsp.title">Context Window Breakdown</span>
+        <button type="button" class="icon-btn" onclick="closeContextInspectorModal()">✕</button>
+      </div>
+      <div style="padding:12px 16px;">
+        <div id="ctx-insp-summary" style="font-size:12.5px; color:var(--text-primary); font-variant-numeric:tabular-nums;"></div>
+        <div id="ctx-insp-server" class="hint-text" style="font-size:11px; margin-top:2px; display:none;"></div>
+        <div class="ctx-seg-bar" id="ctx-insp-bar"></div>
+        <div class="ctx-bd-list" id="ctx-insp-rows"></div>
+        <div style="margin-top:12px;">
+          <div class="hint-text" style="font-size:11px; font-weight:600; margin-bottom:5px;" data-i18n="ctxInsp.heavyTitle">Largest items in context</div>
+          <div id="ctx-insp-heavy" style="display:flex; flex-direction:column; gap:5px;"></div>
+        </div>
+        <div class="field-row" style="justify-content:space-between; margin-top:14px; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button type="button" class="btn-secondary" id="ctx-insp-raise-btn" style="padding:5px 10px; font-size:11.5px;" onclick="closeContextInspectorModal(); openContextSettingsFromBanner();" data-i18n="ctxWarn.increaseBtn">Increase ctx</button>
+            <button type="button" class="btn-secondary" id="ctx-insp-mem-btn" style="padding:5px 10px; font-size:11.5px;" onclick="closeContextInspectorModal(); openSettingsModal('general'); setTimeout(()=>document.getElementById('memory-settings-section')?.scrollIntoView({behavior:'smooth'}),80);" data-i18n="ctxInsp.manageMemBtn">Manage Memory</button>
+            <button type="button" class="btn-secondary" style="padding:5px 10px; font-size:11.5px;" onclick="closeContextInspectorModal(); createNewChat(false);" data-i18n="ctxWarn.newChatBtn">New chat</button>
+          </div>
+          <button type="button" class="btn-primary" style="padding:5px 14px; font-size:12px;" onclick="closeContextInspectorModal()" data-i18n="common.close">Close</button>
         </div>
       </div>
     </div>
@@ -3821,6 +4031,7 @@
       if (memSec) memSec.style.display = isGuest ? "none" : "block";
       const memChk = document.getElementById("memory-enabled-chk");
       if (memChk) memChk.disabled = (currentRole !== "admin");
+      if (!isGuest && typeof loadMemories === "function") loadMemories();
       const fbBtn = document.getElementById("sidebar-feedback-btn");
       if (fbBtn) fbBtn.style.display = isGuest ? "none" : "flex";
       const fbRow = document.getElementById("admin-feedback-row");
@@ -4015,7 +4226,7 @@
     }
     function closeSettingsModal() { document.getElementById("settings-modal").classList.remove("open"); }
     function getFeedbackSysInfoText() {
-      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.7.4").replace(/^v/i, "");
+      const ver = (updateStatusCache && updateStatusCache.currentVersion) ? updateStatusCache.currentVersion : (document.getElementById("update-current-ver-pill")?.textContent || "1.8.0").replace(/^v/i, "");
       const sp = systemProfile || {};
       const lines = [
         `Onyx version: v${ver}`,
@@ -4049,7 +4260,7 @@
     function switchSettingsTab(tab) {
       document.querySelectorAll(".settings-tab-btn").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
       document.querySelectorAll(".settings-pane").forEach(p => p.classList.toggle("active", p.id === `pane-${tab}`));
-      if (tab === "system" && currentRole === "admin") { loadRuntimeOpts(); loadOllamaUrl(); loadAuditLog(); loadSystemTools(); loadRagStatus(); loadBgJobs(); loadMcpServers(); }
+      if (tab === "system" && currentRole === "admin") { loadBackendConfig(); loadRuntimeOpts(); loadOllamaUrl(); loadLlamaStatus(); loadAuditLog(); loadSystemTools(); loadRagStatus(); loadBgJobs(); loadMcpServers(); }
       if (tab === "providers" && currentRole === "admin") { loadProviders(); if (typeof loadImageGenConfig === "function") loadImageGenConfig(); }
       if (tab === "access" && currentRole === "admin") { loadTeamUsers(); }
       if (tab === "models" && currentRole === "admin") { fetchSystemProfile(); renderModelsManager(); }
@@ -5009,13 +5220,38 @@
       });
     }
 
-    function updateOllamaStatusDot(online) {
-      ollamaOnline = !!online;
+    let primaryBackend = "ollama";
+    let backendOnline = false;
+    let activeBackendLabel = "Ollama";
+    let llamaRunningState = false;
+    let llamaActiveModelName = "";
+    let localGgufCatalog = [];
+
+    function updateOllamaStatusDot(statusOrOnline) {
       const dot = document.getElementById("ollama-status-dot");
+      if (typeof statusOrOnline === "object" && statusOrOnline !== null) {
+        if (typeof statusOrOnline.ollamaOnline === "boolean") ollamaOnline = statusOrOnline.ollamaOnline;
+        if (typeof statusOrOnline.primaryBackend === "string") primaryBackend = statusOrOnline.primaryBackend;
+        if (typeof statusOrOnline.activeBackendLabel === "string") activeBackendLabel = statusOrOnline.activeBackendLabel;
+        if (typeof statusOrOnline.llamaRunning === "boolean") llamaRunningState = statusOrOnline.llamaRunning;
+        if (typeof statusOrOnline.llamaActiveModel === "string") llamaActiveModelName = statusOrOnline.llamaActiveModel;
+        if (typeof statusOrOnline.backendOnline === "boolean") backendOnline = statusOrOnline.backendOnline;
+        else backendOnline = primaryBackend === "ollama" ? ollamaOnline : (primaryBackend === "llama-server" ? llamaRunningState : ollamaOnline);
+      } else {
+        ollamaOnline = !!statusOrOnline;
+        backendOnline = primaryBackend === "ollama" ? ollamaOnline : (backendOnline || ollamaOnline);
+      }
       if (!dot) return;
-      dot.classList.toggle("online", ollamaOnline);
-      dot.classList.toggle("offline", !ollamaOnline);
-      dot.title = ollamaOnline ? t("topbar.ollamaOnline") : t("topbar.ollamaOffline");
+      const isUp = (primaryBackend === "ollama") ? ollamaOnline : (backendOnline || ollamaOnline || llamaRunningState);
+      dot.classList.toggle("online", isUp);
+      dot.classList.toggle("offline", !isUp);
+      if (primaryBackend === "llama-server") {
+        dot.title = llamaRunningState ? `llama-server · ${llamaActiveModelName || "online"}` : "llama-server · idle (click Settings to start)";
+      } else if (primaryBackend === "external-llama") {
+        dot.title = backendOnline ? `${activeBackendLabel} · online` : `${activeBackendLabel} · offline`;
+      } else {
+        dot.title = ollamaOnline ? t("topbar.ollamaOnline") : t("topbar.ollamaOffline");
+      }
     }
 
     async function fetchInstalledModels() {
@@ -5023,7 +5259,8 @@
         const r = await fetch("/api/models");
         if (!r.ok) return;
         const d = await r.json();
-        if (typeof d.ollamaOnline === "boolean") updateOllamaStatusDot(d.ollamaOnline);
+        updateOllamaStatusDot(d);
+        localGgufCatalog = Array.isArray(d.localGgufModels) ? d.localGgufModels : [];
         MODEL_CATALOG = {};
         if (Array.isArray(d.models)) {
           d.models.forEach(m => { if (m && m.id) MODEL_CATALOG[m.id] = m; });
@@ -5067,9 +5304,20 @@
       const shortEl = document.getElementById("current-model-short");
       const dotEl = document.getElementById("status-dot");
       if (!meta) {
-        titleEl.textContent = ollamaOnline ? t("composer.installModelPrompt") : t("composer.offline");
-        if (shortEl) shortEl.textContent = ollamaOnline ? t("composer.models") : t("composer.offline");
-        dotEl.style.backgroundColor = ollamaOnline ? "#f59e0b" : "#ef4444";
+        const hasGgufs = Array.isArray(localGgufCatalog) && localGgufCatalog.length > 0;
+        if (primaryBackend === "llama-server" && hasGgufs) {
+          titleEl.textContent = "llama-server · Select GGUF";
+          if (shortEl) shortEl.textContent = "llama-server";
+          dotEl.style.backgroundColor = "#f59e0b";
+        } else if (primaryBackend === "external-llama") {
+          titleEl.textContent = backendOnline ? `${activeBackendLabel} · Select model` : `${activeBackendLabel} (offline)`;
+          if (shortEl) shortEl.textContent = activeBackendLabel;
+          dotEl.style.backgroundColor = backendOnline ? "#f59e0b" : "#ef4444";
+        } else {
+          titleEl.textContent = ollamaOnline ? t("composer.installModelPrompt") : t("composer.offline");
+          if (shortEl) shortEl.textContent = ollamaOnline ? t("composer.models") : t("composer.offline");
+          dotEl.style.backgroundColor = ollamaOnline ? "#f59e0b" : "#ef4444";
+        }
         return;
       }
       titleEl.textContent = `${meta.shortName} ${localizeModelReason(meta)}`.trim();
@@ -5081,14 +5329,15 @@
       const pop = document.getElementById("model-picker-popover");
       const allowed = getAllowedModels();
       const eyeSvg = `<span class="picker-vision-ico" title="${escapeHtml(t("picker.visionTitle"))}"><svg class="svg-ico" style="width:12px;height:12px;" viewBox="0 0 24 24"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/></svg></span>`;
-      if (allowed.length === 0) {
-        pop.innerHTML = `<div style="padding:12px; font-size:12.5px; color:var(--text-secondary); text-align:center;">${escapeHtml(t("picker.noModels"))}${currentRole === "admin" ? `<div style="margin-top:8px;"><button type="button" class="btn-primary" style="padding:6px 12px; font-size:12px;" onclick="closeModelPickerPopover(); openSettingsModal('models');">${escapeHtml(t("welcome.installRecommended"))}</button></div>` : ""}</div>`;
+      const ggufs = (currentRole === "admin" && Array.isArray(localGgufCatalog)) ? localGgufCatalog : [];
+      if (allowed.length === 0 && ggufs.length === 0) {
+        pop.innerHTML = `<div style="padding:12px; font-size:12.5px; color:var(--text-secondary); text-align:center;">${escapeHtml(t("picker.noModels"))}${currentRole === "admin" ? `<div style="margin-top:8px; display:flex; gap:6px; justify-content:center; flex-wrap:wrap;"><button type="button" class="btn-primary" style="padding:6px 12px; font-size:12px;" onclick="closeModelPickerPopover(); openSettingsModal('system');">${escapeHtml(t("backend.configureBtn"))}</button><button type="button" class="btn-secondary" style="padding:6px 12px; font-size:12px;" onclick="closeModelPickerPopover(); openSettingsModal('models');">${escapeHtml(t("welcome.installRecommended"))}</button></div>` : ""}</div>`;
         return;
       }
       const renderOnePickerItem = (m, idx) => {
         const active = (m.id === currentModel);
         const focused = (idx === pickerFocusIndex);
-        const loaded = loadedVramModels.has(m.id);
+        const loaded = loadedVramModels.has(m.id) || !!m.isLocalLlama;
         const sizeLabel = m.sizeGb > 0 ? `${m.sizeGb}G · ` : "";
         return `
           <div class="picker-item ${active ? 'active' : ''} ${focused ? 'kbd-focus' : ''}" data-model-id="${escapeHtml(m.id)}">
@@ -5099,25 +5348,71 @@
             <span class="picker-item-meta">${loaded ? `<span class="vram-dot" title="${escapeHtml(t("picker.loadedTitle"))}"></span>` : ''}${escapeHtml(sizeLabel + (m.meta || ""))}${active ? ' ✓' : ''}</span>
           </div>`;
       };
-      const localItems = []; const cloudGroups = new Map();
+      const localLlamaItems = [];
+      const extLlamaItems = [];
+      const ollamaItems = [];
+      const cloudGroups = new Map();
       allowed.forEach((m, idx) => {
-        if (m.isCloud) {
+        if (m.isLocalLlama) localLlamaItems.push({ m, idx });
+        else if (m.isExternalLlama) extLlamaItems.push({ m, idx });
+        else if (m.isCloud) {
           const gName = m.providerName || "Cloud";
           if (!cloudGroups.has(gName)) cloudGroups.set(gName, []);
           cloudGroups.get(gName).push({ m, idx });
-        } else { localItems.push({ m, idx }); }
+        } else { ollamaItems.push({ m, idx }); }
       });
-      let bodyHtml = "";
-      if (localItems.length > 0) {
-        if (cloudGroups.size > 0) bodyHtml += `<div class="picker-group-label">${escapeHtml(t("providers.localGroup"))}</div>`;
-        bodyHtml += localItems.map(x => renderOnePickerItem(x.m, x.idx)).join("");
+
+      const sections = [];
+      const makeLlamaSection = () => {
+        const unloadedGgufs = ggufs.filter(g => !g.isLoaded);
+        if (localLlamaItems.length === 0 && unloadedGgufs.length === 0) return "";
+        let h = `<div class="picker-group-label">⚡ Native llama-server</div>`;
+        h += localLlamaItems.map(x => renderOnePickerItem(x.m, x.idx)).join("");
+        h += unloadedGgufs.map(g => `
+          <div class="picker-item gguf-switch-item" data-gguf-path="${escapeHtml(g.path)}" data-gguf-mmproj="${escapeHtml(g.mmprojPath || '')}">
+            <div class="picker-item-left">
+              <span class="model-dot" style="background:#52525b;"></span>
+              <span class="picker-item-name">${escapeHtml(g.name)} ${g.hasVision ? eyeSvg : ""}${g.isExternal ? `<span class="picker-ext-tag">ext</span>` : ""}</span>
+            </div>
+            <span class="picker-item-meta">${escapeHtml(g.sizeGb + "G" + (g.quant ? " · " + g.quant : ""))}<button type="button" class="picker-load-btn">${llamaRunningState ? "Switch" : "Load"}</button></span>
+          </div>`).join("");
+        return h;
+      };
+      const makeExtSection = () => {
+        if (extLlamaItems.length === 0) return "";
+        return `<div class="picker-group-label">🔌 ${escapeHtml(activeBackendLabel || "External llama-server")}</div>` + extLlamaItems.map(x => renderOnePickerItem(x.m, x.idx)).join("");
+      };
+      const makeOllamaSection = () => {
+        if (ollamaItems.length === 0) return "";
+        return `<div class="picker-group-label">${escapeHtml(t("providers.localGroup"))}</div>` + ollamaItems.map(x => renderOnePickerItem(x.m, x.idx)).join("");
+      };
+      const makeCloudSection = () => {
+        let h = "";
+        cloudGroups.forEach((items, gName) => {
+          h += `<div class="picker-group-label">☁ ${escapeHtml(gName)}</div>` + items.map(x => renderOnePickerItem(x.m, x.idx)).join("");
+        });
+        return h;
+      };
+
+      if (primaryBackend === "llama-server") {
+        sections.push(makeLlamaSection(), makeExtSection(), makeOllamaSection(), makeCloudSection());
+      } else if (primaryBackend === "external-llama") {
+        sections.push(makeExtSection(), makeLlamaSection(), makeOllamaSection(), makeCloudSection());
+      } else {
+        sections.push(makeOllamaSection(), makeLlamaSection(), makeExtSection(), makeCloudSection());
       }
-      cloudGroups.forEach((items, gName) => {
-        bodyHtml += `<div class="picker-group-label">☁ ${escapeHtml(gName)}</div>` + items.map(x => renderOnePickerItem(x.m, x.idx)).join("");
-      });
-      pop.innerHTML = bodyHtml + `<div class="picker-footer-hint"><span>${escapeHtml(t("picker.navHint"))}</span>${currentRole === "admin" ? `<span style="cursor:pointer; color:#93c5fd;" onclick="closeModelPickerPopover(); openSettingsModal('models');">${escapeHtml(t("picker.manageModels"))}</span>` : `<span>${escapeHtml(t("picker.escClose"))}</span>`}</div>`;
-      pop.querySelectorAll(".picker-item").forEach(el => {
+      const bodyHtml = sections.filter(Boolean).join("");
+      pop.innerHTML = bodyHtml + `<div class="picker-footer-hint"><span>${escapeHtml(t("picker.navHint"))}</span>${currentRole === "admin" ? `<span style="cursor:pointer; color:#93c5fd;" onclick="closeModelPickerPopover(); openSettingsModal('system');">${escapeHtml(t("backend.configureBtn"))}</span>` : `<span>${escapeHtml(t("picker.escClose"))}</span>`}</div>`;
+      pop.querySelectorAll(".picker-item[data-model-id]").forEach(el => {
         el.addEventListener("click", () => { selectModel(el.dataset.modelId, true); closeModelPickerPopover(); });
+      });
+      pop.querySelectorAll(".gguf-switch-item").forEach(el => {
+        el.addEventListener("click", () => {
+          const mp = el.dataset.ggufPath || "";
+          const mm = el.dataset.ggufMmproj || "";
+          closeModelPickerPopover();
+          quickLoadGgufModel(mp, mm);
+        });
       });
     }
 
@@ -5163,6 +5458,7 @@
       webSearchEnabled = !webSearchEnabled;
       document.getElementById("web-pill-btn").classList.toggle("active", webSearchEnabled);
       savePrefs();
+      updateContextEstimate(getCurrentChat());
     }
     function updateAgentUI() {
       const pill = document.getElementById("agent-pill-btn");
@@ -5173,6 +5469,7 @@
       else if (agentAutonomy === "turbo") { pill.classList.add("agent-turbo"); lbl.textContent = t("composer.agentTurbo"); }
       else { pill.classList.add("agent-confirm"); lbl.textContent = t("composer.agentConfirm"); }
       updateWorkDirPillUI();
+      updateContextEstimate(getCurrentChat());
     }
 
     let workDirValidateTimer = null;
@@ -6097,21 +6394,230 @@
       });
     }
 
+    let ctxEstTimer = null;
+    function scheduleContextEstimate() {
+      clearTimeout(ctxEstTimer);
+      ctxEstTimer = setTimeout(() => updateContextEstimate(getCurrentChat()), 120);
+    }
+
+    function openContextSettingsFromBanner() {
+      openSettingsModal("system");
+      const meta = MODEL_CATALOG[currentModel];
+      setTimeout(() => {
+        const target = (meta && meta.isLocalLlama) ? document.getElementById("llama-ctx-select") : document.getElementById("ctx-slider");
+        if (target) { target.scrollIntoView({ behavior: "smooth", block: "center" }); target.focus(); }
+      }, 150);
+    }
+
+    function estimateToolSchemaTokens() {
+      if (!agentEnabled) return 0;
+      const prof = (toolSettingsState && toolSettingsState.toolProfile) ? toolSettingsState.toolProfile : "auto";
+      let base = 1050;
+      if (prof === "all") base = 2100;
+      else if (prof === "custom" && toolSettingsState && toolSettingsState.enabledToolGroups) {
+        const cnt = Object.values(toolSettingsState.enabledToolGroups).filter(Boolean).length;
+        base = cnt * 260;
+      }
+      const mcpCnt = Array.isArray(mcpServersCache) ? mcpServersCache.filter(s => s && s.enabled).reduce((acc, s) => acc + (Number(s.toolCount) || 2), 0) : 0;
+      return base + (mcpCnt * 180);
+    }
+
+    function buildContextWarningCardHtml(w) {
+      if (!w) return "";
+      const sev = w.severity === "critical" ? "critical" : "warning";
+      const pct = Number(w.pct) || 0;
+      const est = Number(w.estTokens) || 0;
+      const lim = Number(w.contextLimit) || 0;
+      const bd = w.breakdown || {};
+      const parts = [];
+      if (bd.system > 0) parts.push(`sys ~${bd.system}`);
+      if (bd.history > 0) parts.push(`hist ~${bd.history}`);
+      if (bd.rag > 0) parts.push(`rag ~${bd.rag}`);
+      if (bd.tools > 0) parts.push(`tools ~${bd.tools}`);
+      let headline = "";
+      if (w.compacted) {
+        const details = [];
+        if (w.droppedMessages > 0) details.push(t("ctxWarn.droppedMsg", { n: w.droppedMessages }));
+        if (w.clearedTools > 0) details.push(t("ctxWarn.clearedTools", { n: w.clearedTools }));
+        headline = t("ctxWarn.compactedCard", { pct, est: est.toLocaleString(), lim: lim.toLocaleString(), detail: details.join(", ") || t("ctxWarn.trimmed") });
+      } else {
+        headline = t("ctxWarn.nearLimitCard", { pct, est: est.toLocaleString(), lim: lim.toLocaleString() });
+      }
+      return `<div class="ctx-warning-card ${sev}"><div>⚠ ${escapeHtml(headline)}</div>${parts.length ? `<div class="cw-meta">${escapeHtml(parts.join(" · "))}</div>` : ""}</div>`;
+    }
+
+    let cachedMemoryTokens = 0;
+    let lastServerPromptEval = null;
+
+    function computeContextBreakdown(chat) {
+      const maxCtx = Math.max(1, getEffectiveNumCtx(currentModel));
+      const meta = currentModel ? MODEL_CATALOG[currentModel] : null;
+      const backendLabel = meta ? (meta.isLocalLlama ? "Native llama-server" : (meta.isExternalLlama ? "External llama-server" : (meta.isCloud ? "Cloud API" : "Ollama"))) : (primaryBackend || "Local");
+      const sysEl = document.getElementById("system-prompt-input");
+      const sysChars = (sysEl && sysEl.value) ? sysEl.value.length : 0;
+      const sysTokens = Math.ceil(sysChars / 3.4);
+      const memTokens = (currentRole === "guest") ? 0 : Math.max(0, Number(cachedMemoryTokens) || 0);
+
+      let userChars = 0, asstChars = 0, toolResChars = 0, imgTokens = 0;
+      const heavy = [];
+      if (chat && Array.isArray(chat.messages)) {
+        const msgCount = chat.messages.length;
+        chat.messages.forEach((m, idx) => {
+          let c = String(m.content || "");
+          if (m.role === "assistant") c = c.replace(/^\s*<think>[\s\S]*?(?:<\/think>|$)/i, "");
+          let mChars = c.length;
+          let tcChars = 0;
+          if (m.toolCalls && m.toolCalls.length) { try { tcChars = JSON.stringify(m.toolCalls).length; } catch {} }
+          let mImgTok = (m.images && m.images.length && idx >= msgCount - 4) ? (m.images.length * 250) : 0;
+          imgTokens += mImgTok;
+          if (m.role === "user") userChars += mChars;
+          else if (m.role === "tool" || m.hiddenToolResult) toolResChars += mChars;
+          else { asstChars += mChars; toolResChars += tcChars; }
+          const mTok = Math.ceil((mChars + tcChars) / 3.4) + mImgTok;
+          if (mTok >= 80) {
+            const snippet = (m.displayText || c || "").replace(/\s+/g, " ").trim().slice(0, 64);
+            heavy.push({ label: `${m.role === "user" ? "User" : (m.role === "tool" ? "Tool" : "Assistant")}: ${snippet || "(attachment)"}`, tokens: mTok });
+          }
+        });
+      }
+      const userTokens = Math.ceil(userChars / 3.4);
+      const asstTokens = Math.ceil(asstChars / 3.4);
+      const toolResTokens = Math.ceil(toolResChars / 3.4);
+      const histTokens = userTokens + asstTokens + toolResTokens + imgTokens;
+
+      let draftChars = 0, draftImgTokens = 0;
+      const inpEl = document.getElementById("prompt-input");
+      if (inpEl && inpEl.value) draftChars += inpEl.value.length;
+      if (Array.isArray(attachedFiles)) {
+        attachedFiles.forEach(f => {
+          const fc = (f && f.content) ? f.content.length : 0;
+          draftChars += fc;
+          const ft = Math.ceil(fc / 3.4);
+          if (ft >= 40) heavy.push({ label: `File: ${f.name || "attachment"}`, tokens: ft });
+        });
+      }
+      if (Array.isArray(attachedImages)) draftImgTokens += attachedImages.length * 250;
+      const draftTokens = Math.ceil(draftChars / 3.4) + draftImgTokens;
+
+      const ragTokens = (chat && chat.workspaceId && !agentEnabled) ? 1200 : ((webSearchEnabled && !agentEnabled) ? 850 : 0);
+      const toolTokens = estimateToolSchemaTokens();
+      const totalTokens = sysTokens + memTokens + toolTokens + ragTokens + histTokens + draftTokens;
+      const freeTokens = Math.max(0, maxCtx - totalTokens);
+      const pct = Math.round((totalTokens / maxCtx) * 100);
+      heavy.sort((a, b) => b.tokens - a.tokens);
+      return {
+        maxCtx, backendLabel, sysTokens, memTokens, toolTokens, ragTokens,
+        userTokens, asstTokens, toolResTokens, imgTokens, histTokens, draftTokens,
+        totalTokens, freeTokens, pct, heavyItems: heavy.slice(0, 3)
+      };
+    }
+
     function updateContextEstimate(chat) {
-      const el = document.getElementById("ctx-metric"); if (!el) return;
-      const maxCtx = getEffectiveNumCtx(currentModel);
-      if (!chat || !chat.messages) { el.textContent = `0/${Math.round(maxCtx / 1024)}K`; el.classList.remove("ctx-warn", "ctx-crit"); return; }
-      let chars = 0, imgTokens = 0;
-      chat.messages.forEach(m => {
-        let c = m.content || "";
-        if (m.role === "assistant") c = c.replace(/^\s*<think>[\s\S]*?(?:<\/think>|$)/i, "");
-        chars += c.length; if (m.images && m.images.length) imgTokens += m.images.length * 800;
-      });
-      const estTokens = Math.round(chars / 3.8) + imgTokens;
+      const el = document.getElementById("ctx-metric");
+      const banner = document.getElementById("chat-ctx-warning-banner");
+      const bText = document.getElementById("chat-ctx-warning-text");
+      const bMeta = document.getElementById("chat-ctx-warning-meta");
+      const bd = computeContextBreakdown(chat);
+      const { maxCtx, histTokens, draftTokens, ragTokens, toolTokens, memTokens, sysTokens, totalTokens: estTokens, pct } = bd;
       const ratio = estTokens / Math.max(1, maxCtx);
-      el.textContent = `${estTokens}/${Math.round(maxCtx / 1024)}K`;
-      el.classList.toggle("ctx-crit", ratio > 0.9);
-      el.classList.toggle("ctx-warn", ratio > 0.75 && ratio <= 0.9);
+
+      if (el) {
+        el.textContent = `${estTokens}/${Math.round(maxCtx / 1024)}K`;
+        el.classList.toggle("ctx-crit", ratio >= 0.9);
+        el.classList.toggle("ctx-warn", ratio >= 0.7 && ratio < 0.9);
+      }
+      // Update topbar circular context gauge
+      const tpBtn = document.getElementById("topbar-ctx-btn");
+      const tpRing = document.getElementById("topbar-ctx-ring");
+      const tpLbl = document.getElementById("topbar-ctx-label");
+      if (tpLbl) tpLbl.textContent = `${Math.min(999, pct)}%`;
+      if (tpBtn) {
+        tpBtn.classList.toggle("crit", ratio >= 0.9);
+        tpBtn.classList.toggle("warn", ratio >= 0.7 && ratio < 0.9);
+      }
+      if (tpRing) {
+        const circ = 43.98;
+        const clamped = Math.max(0, Math.min(1, ratio));
+        tpRing.setAttribute("stroke-dashoffset", String((circ * (1 - clamped)).toFixed(2)));
+        tpRing.setAttribute("stroke", ratio >= 0.9 ? "#ef4444" : (ratio >= 0.7 ? "#f59e0b" : "#60a5fa"));
+      }
+      if (banner && bText && bMeta) {
+        if (!currentModel || pct < 70) {
+          banner.style.display = "none";
+        } else {
+          const isCrit = pct >= 90;
+          banner.classList.toggle("critical", isCrit);
+          banner.style.display = "flex";
+          bText.textContent = isCrit
+            ? t("ctxWarn.bannerCrit", { pct, est: estTokens.toLocaleString(), lim: maxCtx.toLocaleString() })
+            : t("ctxWarn.bannerWarn", { pct, est: estTokens.toLocaleString(), lim: maxCtx.toLocaleString() });
+          const parts = [];
+          if (sysTokens > 0) parts.push(`Sys ~${sysTokens.toLocaleString()}`);
+          if (memTokens > 0) parts.push(`Mem ~${memTokens.toLocaleString()}`);
+          if (histTokens > 0) parts.push(`${t("ctxWarn.lblHistory")} ~${histTokens.toLocaleString()}`);
+          if (draftTokens > 0) parts.push(`${t("ctxWarn.lblDraft")} ~${draftTokens.toLocaleString()}`);
+          if (ragTokens > 0) parts.push(`RAG ~${ragTokens.toLocaleString()}`);
+          if (toolTokens > 0) parts.push(`${t("ctxWarn.lblTools")} ~${toolTokens.toLocaleString()}`);
+          bMeta.textContent = parts.join(" · ");
+        }
+      }
+    }
+
+    function openContextInspectorModal() {
+      const mod = document.getElementById("context-inspector-modal");
+      if (!mod) return;
+      const chat = getCurrentChat();
+      const bd = computeContextBreakdown(chat);
+      const sumEl = document.getElementById("ctx-insp-summary");
+      const srvEl = document.getElementById("ctx-insp-server");
+      const barEl = document.getElementById("ctx-insp-bar");
+      const rowsEl = document.getElementById("ctx-insp-rows");
+      const heavyEl = document.getElementById("ctx-insp-heavy");
+      const raiseBtn = document.getElementById("ctx-insp-raise-btn");
+      const memBtn = document.getElementById("ctx-insp-mem-btn");
+      if (raiseBtn) raiseBtn.style.display = currentRole === "admin" ? "inline-flex" : "none";
+      if (memBtn) memBtn.style.display = currentRole === "guest" ? "none" : "inline-flex";
+
+      const mLabel = currentModel ? ((MODEL_CATALOG[currentModel]?.shortName) || currentModel) : "No model";
+      if (sumEl) sumEl.textContent = `${mLabel} (${bd.backendLabel}) · ~${bd.totalTokens.toLocaleString()} / ${bd.maxCtx.toLocaleString()} tokens (${bd.pct}%)`;
+      if (srvEl) {
+        if (lastServerPromptEval && lastServerPromptEval > 0) {
+          srvEl.style.display = "block";
+          srvEl.textContent = t("ctxInsp.serverEval", { n: lastServerPromptEval.toLocaleString() });
+        } else {
+          srvEl.style.display = "none";
+        }
+      }
+      const segs = [
+        { cls: "seg-sys", color: "#a78bfa", label: t("ctxInsp.sysPrompt"), val: bd.sysTokens, sub: "" },
+        { cls: "seg-mem", color: "#38bdf8", label: t("ctxInsp.memory"), val: bd.memTokens, sub: "" },
+        { cls: "seg-tools", color: "#f59e0b", label: t("ctxInsp.tools"), val: bd.toolTokens, sub: "" },
+        { cls: "seg-rag", color: "#34d399", label: t("ctxInsp.ragWeb"), val: bd.ragTokens, sub: "" },
+        { cls: "seg-hist", color: "#60a5fa", label: t("ctxInsp.history"), val: bd.histTokens, sub: bd.histTokens > 0 ? `(U:${bd.userTokens} A:${bd.asstTokens}${bd.toolResTokens ? " T:" + bd.toolResTokens : ""}${bd.imgTokens ? " Img:" + bd.imgTokens : ""})` : "" },
+        { cls: "seg-draft", color: "#fb7185", label: t("ctxInsp.draft"), val: bd.draftTokens, sub: "" }
+      ];
+      if (barEl) {
+        barEl.innerHTML = segs.filter(s => s.val > 0).map(s => {
+          const w = Math.max(0.6, Math.min(100, (s.val / bd.maxCtx) * 100));
+          return `<div class="ctx-seg ${s.cls}" style="width:${w.toFixed(2)}%;" title="${escapeHtml(s.label)}: ~${s.val.toLocaleString()}"></div>`;
+        }).join("");
+      }
+      if (rowsEl) {
+        const freePct = Math.max(0, Math.round((bd.freeTokens / bd.maxCtx) * 100));
+        rowsEl.innerHTML = segs.map(s => {
+          const sp = Math.round((s.val / bd.maxCtx) * 100);
+          return `<div class="ctx-bd-row"><div class="ctx-bd-left"><span class="ctx-dot" style="background:${s.color};"></span><span>${escapeHtml(s.label)}</span>${s.sub ? `<span class="ctx-bd-sub">${escapeHtml(s.sub)}</span>` : ""}</div><span class="ctx-bd-right">~${s.val.toLocaleString()} (${sp}%)</span></div>`;
+        }).join("") + `<div class="ctx-bd-row"><div class="ctx-bd-left"><span class="ctx-dot" style="background:rgba(255,255,255,0.18);"></span><span>${escapeHtml(t("ctxInsp.free"))}</span></div><span class="ctx-bd-right">${bd.freeTokens.toLocaleString()} (${freePct}%)</span></div>`;
+      }
+      if (heavyEl) {
+        heavyEl.innerHTML = bd.heavyItems.length === 0
+          ? `<div class="hint-text" style="font-size:11px;">${escapeHtml(t("ctxInsp.noHeavy"))}</div>`
+          : bd.heavyItems.map(it => `<div class="ctx-top-item"><span class="ctx-top-label">${escapeHtml(it.label)}</span><span style="font-variant-numeric:tabular-nums; color:var(--text-primary);">~${it.tokens.toLocaleString()}</span></div>`).join("");
+      }
+      mod.classList.add("open");
+    }
+    function closeContextInspectorModal() {
+      document.getElementById("context-inspector-modal")?.classList.remove("open");
     }
 
     function handleStarterChip(kind) {
@@ -6135,14 +6641,14 @@
           ? `<button type="button" class="welcome-chip" onclick="handleStarterChip('web')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/><path d="M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>${escapeHtml(t("welcome.chipWeb"))}</button>`
           : "";
         const ctaHtml = (!hasModels && currentRole === "admin")
-          ? `<div class="empty-models-cta"><div class="hint-text" style="color:var(--text-secondary);">${escapeHtml(t("welcome.noModels"))}</div><button type="button" class="btn-primary" style="padding:7px 14px; font-size:12.5px;" onclick="openSettingsModal('models')">${escapeHtml(t("welcome.installRecommended"))}</button></div>`
+          ? `<div class="empty-models-cta"><div class="hint-text" style="color:var(--text-secondary);">${escapeHtml(t("welcome.noModels"))}</div><div style="display:flex; gap:8px; justify-content:center; flex-wrap:wrap;"><button type="button" class="btn-primary" style="padding:7px 14px; font-size:12.5px;" onclick="openSettingsModal('models')">${escapeHtml(t("welcome.installRecommended"))}</button><button type="button" class="btn-secondary" style="padding:7px 14px; font-size:12.5px;" onclick="openSettingsModal('system')">${escapeHtml(t("backend.configureBtn"))}</button></div></div>`
           : `<div class="welcome-chips"><button type="button" class="welcome-chip" onclick="handleStarterChip('code')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>${escapeHtml(t("welcome.chipCode"))}</button><button type="button" class="welcome-chip" onclick="handleStarterChip('file')"><svg class="svg-ico svg-ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>${escapeHtml(t("welcome.chipImage"))}</button>${webChipHtml}</div>`;
         inner.innerHTML = `
           <div class="welcome" id="welcome-box">
             <div class="welcome-glyph"><img src="/apple-touch-icon.png" alt="Onyx" /></div>
             <h2>${escapeHtml(currentRole === "guest" ? t("welcome.guestTitle") : t("welcome.title"))}</h2>
             <p>${escapeHtml(currentRole === "guest" ? t("welcome.guestSubtitle") : t("welcome.subtitle"))}</p>
-            ${hwLabel ? `<div class="hw-chip"><span class="conn-dot ${ollamaOnline ? 'online' : 'offline'}"></span><span>${escapeHtml(hwLabel)}</span></div>` : ""}
+            ${hwLabel ? `<div class="hw-chip"><span class="conn-dot ${(primaryBackend === 'ollama' ? ollamaOnline : (backendOnline || ollamaOnline || llamaRunningState)) ? 'online' : 'offline'}"></span><span>${escapeHtml(hwLabel)}</span></div>` : ""}
             ${ctaHtml}
           </div>`;
         updateScrollBottomBtn();
@@ -6175,16 +6681,18 @@
         } else {
           const meta = MODEL_CATALOG[msg.model];
           const modelLabel = msg.generatedImage ? t("imgGen.label") : (meta ? meta.badge : (msg.model || "Local LLM"));
-          const isCloudMsg = !!(meta && meta.isCloud) || /^provider:/.test(String(msg.model || ""));
-          const originBadge = msg.generatedImage ? `<span class="cloud-pill-tag cloud">${escapeHtml(msg.generatedImage.mode || "image")}</span>` : `<span class="cloud-pill-tag ${isCloudMsg ? 'cloud' : 'local'}">${isCloudMsg ? 'Cloud' : 'Local'}</span>`;
+          const isCloudMsg = !!(meta && meta.isCloud);
+          const originLabel = (meta && meta.isLocalLlama) ? "llama-server" : ((meta && meta.isExternalLlama) ? "External" : (isCloudMsg ? "Cloud" : "Local"));
+          const originBadge = msg.generatedImage ? `<span class="cloud-pill-tag cloud">${escapeHtml(msg.generatedImage.mode || "image")}</span>` : `<span class="cloud-pill-tag ${isCloudMsg ? 'cloud' : 'local'}">${escapeHtml(originLabel)}</span>`;
           const speedInfo = msg.speed ? ` · ${escapeHtml(String(msg.speed))} t/s` : "";
           const keepOpen = (keepLastThinkOpen && index === lastAssistantIdx);
           const isSpeakingThis = (speakingMsgIdx === index);
           const genImgUrl = msg.generatedImage ? sanitizeUrl(msg.generatedImage.url || "") : "";
           const genImgHtml = (genImgUrl && genImgUrl !== "#") ? `<div style="display:inline-flex; flex-direction:column; max-width:100%; margin:6px 0;"><img src="${escapeHtml(genImgUrl)}" alt="${escapeHtml(msg.generatedImage.prompt || "")}" style="max-width:100%; max-height:460px; border-radius:10px; border:1px solid #2a2a2a; cursor:pointer; display:block;" onclick="openLightbox(this.src)" /><div style="display:flex; justify-content:space-between; align-items:center; gap:12px; margin-top:6px; font-size:11.5px; color:var(--text-muted);"><span>${escapeHtml(msg.generatedImage.prompt || "")}</span><a href="${escapeHtml(genImgUrl)}" download="onyx-image.png" class="btn-secondary" style="padding:2px 8px; font-size:11px; text-decoration:none; white-space:nowrap;">${escapeHtml(t("preview.download"))}</a></div></div>` : "";
+          const ctxWarnPrefix = msg.contextWarningHtml ? sanitizeSavedHtml(msg.contextWarningHtml) : "";
           div.innerHTML = `
             <div class="message-header">${escapeHtml(modelLabel)}${originBadge}${speedInfo} · ${escapeHtml(msg.time || "")}</div>
-            <div class="message-bubble">${genImgHtml}${genImgHtml ? "" : formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
+            <div class="message-bubble">${ctxWarnPrefix}${genImgHtml}${genImgHtml ? "" : formatContent(msg.content, msg.sourcesHtml || "", msg.toolCardsHtml || "", msg.thinking || "", false, keepOpen)}</div>
             <div class="message-actions">
               <button type="button" class="msg-act-btn" onclick="copyMessageText(${index}, this)">${escapeHtml(t("chat.copy"))}</button>
               <button type="button" class="msg-act-btn" onclick="speakMessageAtIndex(${index}, this)" title="${escapeHtml(isSpeakingThis ? t("voice.stopTitle") : t("voice.speakTitle"))}">${isSpeakingThis ? "⏹" : "🔊"}</button>
@@ -6345,11 +6853,12 @@
     function renderAttachmentPreviews() {
       const bar = document.getElementById("attachment-bar");
       const box = document.getElementById("input-box");
-      if (attachedImages.length === 0 && attachedFiles.length === 0) { bar.style.display = "none"; bar.innerHTML = ""; box.classList.remove("has-attachments"); return; }
+      if (attachedImages.length === 0 && attachedFiles.length === 0) { bar.style.display = "none"; bar.innerHTML = ""; box.classList.remove("has-attachments"); if (typeof scheduleContextEstimate === "function") scheduleContextEstimate(); return; }
       bar.style.display = "flex"; box.classList.add("has-attachments");
       bar.innerHTML =
         attachedImages.map((img, i) => `<div class="attachment-item"><img src="${img.dataUrl}" alt="preview" onclick="openLightbox(this.src)" />${currentRole === "admin" ? `<button type="button" class="btn-secondary" style="position:absolute; bottom:3px; left:3px; padding:1px 5px; font-size:9.5px; line-height:1.2; background:rgba(15,15,15,0.85);" onclick="runOcrOnAttachedImage(${i}, this)" title="${escapeHtml(t("ocr.btnTitle"))}">OCR</button>` : ""}<button type="button" class="attachment-remove" onclick="attachedImages.splice(${i},1); renderAttachmentPreviews();">×</button></div>`).join("") +
         attachedFiles.map((f, i) => `<div class="attachment-item file-item" title="${escapeHtml(f.name)}"><span>${escapeHtml(f.name)}</span><button type="button" class="attachment-remove" onclick="attachedFiles.splice(${i},1); renderAttachmentPreviews();">×</button></div>`).join("");
+      if (typeof scheduleContextEstimate === "function") scheduleContextEstimate();
     }
 
     window.addEventListener("paste", (e) => {
@@ -6668,6 +7177,7 @@
       let lastToolSig = "", duplicateToolStreak = 0, savedVisibleAssistant = false;
       let jsonRetryCount = 0, emptyRetryCount = 0; let userThinkOpen = false;
 
+      const ctxWarnSlot = document.createElement("div");
       const sourcesSlot = document.createElement("div");
       const toolsSlot = document.createElement("div");
       const thinkDetails = document.createElement("details");
@@ -6678,7 +7188,8 @@
       const thinkContentEl = thinkDetails.querySelector(".think-content");
       const replySlot = document.createElement("div");
       const stepStatusEl = document.createElement("div");
-      bubble.append(sourcesSlot, toolsSlot, thinkDetails, replySlot, stepStatusEl);
+      bubble.append(ctxWarnSlot, sourcesSlot, toolsSlot, thinkDetails, replySlot, stepStatusEl);
+      let contextWarningHtml = "";
       thinkDetails.addEventListener("toggle", () => { userThinkOpen = thinkDetails.open; });
 
       function stripAgentMarkup(str) {
@@ -6808,6 +7319,7 @@
             planSlot, toolsSlot, stepStatusEl,
             onDelta: (th, rp) => { partialThinking = th; partialReply = rp; renderLiveStream(partialThinking.length > 0 && !partialReply); scrollChatToBottom(false); },
             onToolCard: (html) => { appendToolCardHtml(html); scrollChatToBottom(false); },
+            onContextWarning: (cw) => { contextWarningHtml = buildContextWarningCardHtml(cw); ctxWarnSlot.innerHTML = contextWarningHtml; scrollChatToBottom(false); },
             onSpeed: (sp) => { measuredSpeed = sp; document.getElementById("speed-metric").textContent = sp; }
           });
           if (runOutcome.detached) return;
@@ -6822,7 +7334,7 @@
           if (planSlot.innerHTML) accumulatedToolCardsHtml = planSlot.innerHTML + accumulatedToolCardsHtml;
           const liveChat = allChats.find(c => c && c.id === chat.id) || chat;
           if (!liveChat.messages.some(m => m.agentRunId === runId)) {
-            liveChat.messages.push({ role: "assistant", agentRunId: runId, thinking: partialThinking, content: partialReply || (runOutcome.error ? `*(${t("chat.errorLabel")}: ${runOutcome.error})*` : ""), sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            liveChat.messages.push({ role: "assistant", agentRunId: runId, thinking: partialThinking, content: partialReply || (runOutcome.error ? `*(${t("chat.errorLabel")}: ${runOutcome.error})*` : ""), sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
           }
           savedVisibleAssistant = true;
         } else {
@@ -6869,6 +7381,12 @@
             if (!line || !line.trim()) return;
             let data; try { data = JSON.parse(line); } catch (e) { return; }
             if (data.error) throw new Error(data.error);
+            if (data.context_warning) {
+              if (data.context_warning.estTokens > 0) lastServerPromptEval = Number(data.context_warning.estTokens) || lastServerPromptEval;
+              contextWarningHtml = buildContextWarningCardHtml(data.context_warning);
+              ctxWarnSlot.innerHTML = contextWarningHtml;
+              scrollChatToBottom(false);
+            }
             if (data.message) {
               if (data.message.thinking) partialThinking += data.message.thinking;
               if (data.message.content) partialReply += data.message.content;
@@ -6881,6 +7399,7 @@
             }
             if (data.done) {
               renderLiveStream(false); stepStatusEl.innerHTML = "";
+              if (data.prompt_eval_count > 0) { lastServerPromptEval = Number(data.prompt_eval_count); }
               if (data.eval_duration) { measuredSpeed = (data.eval_count / (data.eval_duration / 1e9)).toFixed(1); document.getElementById("speed-metric").textContent = measuredSpeed; }
             }
           };
@@ -6899,7 +7418,7 @@
 
           if (!savedVisibleAssistant) {
             const liveChat = allChats.find(c => c && c.id === chat.id) || chat;
-            liveChat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
+            liveChat.messages.push({ role: "assistant", thinking: partialThinking, content: partialReply, sourcesHtml, contextWarningHtml, toolCardsHtml: accumulatedToolCardsHtml, model: currentModel, speed: measuredSpeed, time: new Date().toLocaleTimeString(getLangIntl(), { hour: "2-digit", minute: "2-digit", hour12: false }) });
             savedVisibleAssistant = true;
           }
         }
@@ -6965,7 +7484,7 @@
         if (r.status === 401) return;
         if (r.ok) {
           const data = await r.json();
-          if (typeof data.ollamaOnline === "boolean") updateOllamaStatusDot(data.ollamaOnline);
+          updateOllamaStatusDot(data);
           const vramUsed = data.memUsed || 0;
           const vramTotal = data.memTotal || 1;
           const vramPct = Math.min(100, Math.round((vramUsed / vramTotal) * 100));
@@ -7095,7 +7614,7 @@
       const progBar = document.getElementById("update-progress-bar");
       if (!st) return;
 
-      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.7.4");
+      if (verPill) verPill.textContent = "v" + (st.currentVersion || "1.8.0");
       if (autoChk) autoChk.checked = !!st.autoUpdate;
       if (startChk) startChk.checked = (st.checkOnStartup !== false);
       if (lastChk) {
@@ -7323,7 +7842,7 @@
       }
     }
 
-    async function pollDurableAgentRun({ runId, chatId, mode, signal, planSlot, toolsSlot, stepStatusEl, onDelta, onToolCard, onSpeed }) {
+    async function pollDurableAgentRun({ runId, chatId, mode, signal, planSlot, toolsSlot, stepStatusEl, onDelta, onToolCard, onContextWarning, onSpeed }) {
       let sinceSeq = 0;
       let activeConfirmCard = null;
       let activeConfirmId = "";
@@ -7442,6 +7961,8 @@
           } else if (ev.type === "delta") {
             lastLiveThink = ed.thinking || ""; lastLiveReply = ed.content || "";
             onDelta(lastLiveThink, lastLiveReply);
+          } else if (ev.type === "context_warning") {
+            if (typeof onContextWarning === "function") onContextWarning(ed);
           } else if (ev.type === "notice") {
             showToast(ed.message || "", "info", 3200);
           } else if (ev.type === "confirm_request") {
@@ -8852,6 +9373,13 @@
         if (pill) pill.textContent = String(d.count || 0);
         if (chk) chk.checked = d.enabled !== false;
         const list = Array.isArray(d.memories) ? d.memories : [];
+        if (d.enabled === false || list.length === 0) {
+          cachedMemoryTokens = 0;
+        } else {
+          const memChars = 110 + list.reduce((s, m) => s + String(m.text || "").length + 4, 0);
+          cachedMemoryTokens = Math.ceil(memChars / 3.4);
+        }
+        updateContextEstimate(getCurrentChat());
         if (list.length === 0) {
           wrap.innerHTML = `<div class="hint-text" style="font-size:11px;">${escapeHtml(t("memory.empty"))}</div>`;
           return;
@@ -9013,11 +9541,177 @@
       }
     }
 
+    /* ===== v1.8.0: Primary Backend Selector & External llama-server / Router ===== */
+    async function loadBackendConfig() {
+      if (currentRole !== "admin") return;
+      try {
+        const r = await fetch("/api/settings/backend", { cache: "no-store" });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return;
+        primaryBackend = d.primaryBackend || "ollama";
+        ["ollama", "llama-server", "external-llama"].forEach(k => {
+          document.getElementById(`backend-btn-${k}`)?.classList.toggle("active", k === primaryBackend);
+        });
+        const badge = document.getElementById("primary-backend-badge");
+        if (badge) badge.textContent = primaryBackend === "llama-server" ? "llama-server" : (primaryBackend === "external-llama" ? (d.externalLlama?.name || "External") : "Ollama");
+        document.getElementById("llama-server-section")?.classList.toggle("backend-card-active", primaryBackend === "llama-server");
+        document.getElementById("ollama-url-section")?.classList.toggle("backend-card-active", primaryBackend === "ollama");
+        document.getElementById("external-llama-section")?.classList.toggle("backend-card-active", primaryBackend === "external-llama");
+        const ext = d.externalLlama || {};
+        const nEl = document.getElementById("ext-llama-name-input"); if (nEl) nEl.value = ext.name || "External llama-server";
+        const uEl = document.getElementById("ext-llama-url-input"); if (uEl) uEl.value = ext.url || "";
+        const kEl = document.getElementById("ext-llama-key-input"); if (kEl) kEl.value = ext.hasApiKey ? "••••••" : "";
+        const cEl = document.getElementById("ext-llama-ctx-input"); if (cEl) cEl.value = ext.ctxSize || 0;
+        const eb = document.getElementById("external-llama-badge");
+        if (eb) {
+          eb.className = ext.url ? "rt-badge live" : "rt-badge";
+          eb.textContent = ext.url ? "Configured" : "Off";
+        }
+      } catch {}
+    }
+    async function setPrimaryBackend(backend) {
+      if (!["ollama", "llama-server", "external-llama"].includes(backend)) return;
+      try {
+        const r = await fetch("/api/settings/backend", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ primaryBackend: backend })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || "Failed to save backend");
+        primaryBackend = d.primaryBackend;
+        await loadBackendConfig();
+        await fetchInstalledModels();
+        await updateGpuTelemetry();
+        showToast(t("backend.savedToast", { name: backend }), "success", 2400);
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function testExternalLlama() {
+      const url = (document.getElementById("ext-llama-url-input")?.value || "").trim();
+      const apiKey = (document.getElementById("ext-llama-key-input")?.value || "").trim();
+      const st = document.getElementById("ext-llama-status");
+      if (st) { st.textContent = t("ollamaUrl.testing"); st.style.color = ""; }
+      try {
+        const r = await fetch("/api/backend/test-external", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, apiKey })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          if (st) { st.textContent = d.error || "Connection failed"; st.style.color = "#fca5a5"; }
+          return;
+        }
+        const ctxNote = d.detectedCtx > 0 ? ` · n_ctx ${d.detectedCtx.toLocaleString()}` : "";
+        if (st) { st.textContent = `Online: ${(d.models || []).length} model(s) (${d.latencyMs} ms)${ctxNote}`; st.style.color = "#86efac"; }
+        const cEl = document.getElementById("ext-llama-ctx-input");
+        if (cEl && (!parseInt(cEl.value, 10)) && d.detectedCtx > 0) cEl.value = String(d.detectedCtx);
+      } catch (e) {
+        if (st) { st.textContent = e.message || "Connection failed"; st.style.color = "#fca5a5"; }
+      }
+    }
+    async function saveExternalLlama() {
+      const name = (document.getElementById("ext-llama-name-input")?.value || "External llama-server").trim();
+      const url = (document.getElementById("ext-llama-url-input")?.value || "").trim();
+      const apiKey = (document.getElementById("ext-llama-key-input")?.value || "").trim();
+      const ctxSize = parseInt(document.getElementById("ext-llama-ctx-input")?.value || "0", 10) || 0;
+      const payload = { externalLlama: { name, url, ctxSize, apiKey, clearApiKey: (apiKey === "") } };
+      try {
+        const r = await fetch("/api/settings/backend", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || "Save failed");
+        await loadBackendConfig();
+        await fetchInstalledModels();
+        await updateGpuTelemetry();
+        showToast(url ? `Saved external server: ${name}` : "Cleared external server.", "success", 2600);
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+
     let llamaPollTimer = null;
+    let llamaCmdPreviewTimer = null;
+    let llamaStatusCache = null;
+
+    function renderLlamaExtraDirs(dirsInfo) {
+      const box = document.getElementById("llama-extra-dirs-list");
+      if (!box) return;
+      const list = Array.isArray(dirsInfo) ? dirsInfo : [];
+      if (list.length === 0) {
+        box.innerHTML = `<div class="hint-text" style="font-size:10.5px;">${escapeHtml(t("llama.noExtraFolders"))}</div>`;
+        return;
+      }
+      box.innerHTML = list.map((it, i) => {
+        const p = typeof it === "string" ? it : (it.path || "");
+        const exists = (typeof it === "object") ? !!it.exists : true;
+        const cnt = (typeof it === "object" && typeof it.ggufCount === "number") ? `${it.ggufCount} gguf` : "";
+        const badge = exists ? `<span class="rt-badge">${escapeHtml(cnt || "ok")}</span>` : `<span class="rt-badge" style="color:#fca5a5;">missing</span>`;
+        return `<div class="llama-folder-row"><span class="llama-folder-path" title="${escapeHtml(p)}">${escapeHtml(p)}</span>${badge}<button type="button" class="btn-secondary" style="padding:2px 7px; font-size:10.5px;" onclick="removeLlamaExtraDir(${i})">✕</button></div>`;
+      }).join("");
+    }
+
+    function scheduleLlamaCommandPreview() {
+      clearTimeout(llamaCmdPreviewTimer);
+      llamaCmdPreviewTimer = setTimeout(updateLlamaCommandPreview, 150);
+    }
+
+    async function updateLlamaCommandPreview() {
+      const box = document.getElementById("llama-cmd-preview");
+      const warnBox = document.getElementById("llama-cmd-warnings");
+      const modeBadge = document.getElementById("llama-cmd-mode-badge");
+      if (!box) return;
+      if (llamaStatusCache && llamaStatusCache.running && llamaStatusCache.activeCommand) {
+        box.textContent = llamaStatusCache.activeCommand;
+        if (warnBox) { warnBox.style.display = "none"; warnBox.textContent = ""; }
+        if (modeBadge) { modeBadge.className = "rt-badge live"; modeBadge.textContent = "Running"; }
+        return;
+      }
+      const sel = document.getElementById("llama-model-select");
+      const mp = sel?.value || "";
+      const opt = sel?.selectedOptions?.[0];
+      const mmprojPath = opt?.dataset?.mmproj || "";
+      const ctxSize = parseInt(document.getElementById("llama-ctx-select")?.value || "8192", 10);
+      const gpuLayers = parseInt(document.getElementById("llama-ngl-input")?.value || "-1", 10);
+      const threads = parseInt(document.getElementById("llama-threads-input")?.value || "0", 10);
+      const kvCacheType = document.getElementById("llama-kv-select")?.value || "q8_0";
+      const flashAttn = !!document.getElementById("llama-fa-chk")?.checked;
+      const extraArgs = document.getElementById("llama-extra-args-input")?.value || "";
+      const customExePath = (document.getElementById("llama-custom-exe-input")?.value || "").trim();
+      try {
+        const r = await fetch("/api/llama/command-preview", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ modelPath: mp, mmprojPath, ctxSize, gpuLayers, threads, kvCacheType, flashAttn, extraArgs, customExePath })
+        });
+        const d = await r.json();
+        if (r.ok && d.ok && d.fullCommand) {
+          box.textContent = d.fullCommand;
+          if (modeBadge) { modeBadge.className = "rt-badge"; modeBadge.textContent = "Preview"; }
+          if (warnBox) {
+            const ws = Array.isArray(d.warnings) ? d.warnings.filter(Boolean) : [];
+            if (ws.length > 0) {
+              warnBox.textContent = ws.map(w => `⚠ ${w}`).join(" ");
+              warnBox.style.display = "block";
+            } else {
+              warnBox.style.display = "none";
+              warnBox.textContent = "";
+            }
+          }
+        }
+      } catch {}
+    }
+
+    async function copyLlamaCommand(btn) {
+      const txt = document.getElementById("llama-cmd-preview")?.textContent || "";
+      if (!txt) return;
+      await copyTextWithFeedback(txt, btn);
+    }
+
     async function loadLlamaStatus() {
       if (currentRole !== "admin") return;
       const badge = document.getElementById("llama-status-badge");
+      const jobBadge = document.getElementById("llama-job-badge");
       const exeHint = document.getElementById("llama-exe-hint");
+      const exeSrcBadge = document.getElementById("llama-exe-source-badge");
+      const customExeInp = document.getElementById("llama-custom-exe-input");
       const ctrl = document.getElementById("llama-controls-wrap");
       const startBtn = document.getElementById("llama-start-btn");
       const stopBtn = document.getElementById("llama-stop-btn");
@@ -9028,6 +9722,9 @@
         const r = await fetch("/api/llama/status", { cache: "no-store" });
         const d = await r.json();
         if (!r.ok || !d.ok) return;
+        llamaStatusCache = d;
+        llamaRunningState = !!d.running;
+        llamaActiveModelName = d.activeModel || "";
         const inst = d.installState || {};
         const dl = d.downloadState || {};
         const cancelDlBtn = document.getElementById("llama-dl-cancel-btn");
@@ -9057,16 +9754,43 @@
           badge.className = d.running ? "rt-badge live" : "rt-badge";
           badge.textContent = d.running ? `Running :${d.port}` : (d.installed ? "Stopped" : "Not installed");
         }
+        if (jobBadge) {
+          if (d.running) {
+            jobBadge.style.display = "inline-flex";
+            if (d.jobObjectAttached) {
+              jobBadge.className = "rt-badge live";
+              jobBadge.textContent = "Job Object ✓";
+              jobBadge.title = "KILL_ON_JOB_CLOSE attached: Windows auto-terminates llama-server on crash or force-close.";
+            } else {
+              jobBadge.className = "rt-badge restart";
+              jobBadge.textContent = "Job Object ⚠";
+              jobBadge.title = d.jobObjectError || "Job Object not attached.";
+            }
+          } else {
+            jobBadge.style.display = "none";
+          }
+        }
+        if (exeSrcBadge) {
+          exeSrcBadge.className = d.installed ? "rt-badge live" : "rt-badge";
+          exeSrcBadge.textContent = d.exeSource || "none";
+          exeSrcBadge.title = d.exePath || "";
+        }
+        if (customExeInp && document.activeElement !== customExeInp) {
+          customExeInp.value = d.customExePath || "";
+        }
         if (exeHint) {
           const errMsg = (inst.phase === "error" && inst.error) ? inst.error : (dl.error || "");
           if (errMsg && !inst.active && !dl.active) {
             exeHint.textContent = errMsg;
             exeHint.style.color = "#fca5a5";
           } else {
-            exeHint.textContent = d.installed ? `Recommended: ${d.recommended} · Found` : `Recommended: ${d.recommended}`;
+            exeHint.textContent = d.installed ? `Recommended: ${d.recommended} · ${d.exeSource || "found"}` : `Recommended: ${d.recommended}`;
             exeHint.style.color = "";
           }
         }
+        renderLlamaExtraDirs(d.extraModelDirs || []);
+        const autoChk = document.getElementById("llama-autostart-chk");
+        if (autoChk) autoChk.checked = !!d.autoStart;
         if (ctrl) ctrl.style.display = d.installed ? "flex" : "none";
         if (startBtn) startBtn.style.display = d.running ? "none" : "inline-flex";
         if (stopBtn) stopBtn.style.display = d.running ? "inline-flex" : "none";
@@ -9075,22 +9799,36 @@
           window._lastLlamaModels = mods;
           const prev = sel.value;
           if (mods.length === 0) {
-            sel.innerHTML = `<option value="">No local .gguf files yet (use HF GGUF button)</option>`;
-            if (metaEl) metaEl.textContent = d.config?.modelsDir ? `Folder: ${d.config.modelsDir}` : "";
+            sel.innerHTML = `<option value="">No local .gguf files yet (add folder or use HF GGUF)</option>`;
+            if (metaEl) metaEl.textContent = d.config?.modelsDir ? `Managed folder: ${d.config.modelsDir}` : "";
           } else {
-            sel.innerHTML = mods.map(m => `<option value="${escapeHtml(m.path)}" data-mmproj="${escapeHtml(m.mmprojPath || '')}">${escapeHtml(m.name)} (${m.sizeGb} GB${m.hasVision ? ' + vision' : ''})</option>`).join("");
+            sel.innerHTML = mods.map(m => `<option value="${escapeHtml(m.path)}" data-mmproj="${escapeHtml(m.mmprojPath || '')}">${escapeHtml(m.name)} (${m.sizeGb} GB${m.hasVision ? ' + vision' : ''}${m.isExternal ? ' · ext' : ''})</option>`).join("");
             if (prev && mods.some(m => m.path === prev)) sel.value = prev;
-            else if (d.activeModelPath) sel.value = d.activeModelPath;
-            updateLlamaModelMeta();
+            else if (d.activeModelPath && mods.some(m => m.path === d.activeModelPath)) sel.value = d.activeModelPath;
+            else if (d.config?.lastModelPath && mods.some(m => m.path === d.config.lastModelPath)) sel.value = d.config.lastModelPath;
+            onLlamaModelSelectionChange();
           }
         }
         if (d.config) {
           const cs = document.getElementById("llama-ctx-select"); if (cs) cs.value = String(d.config.ctxSize || 8192);
           const ng = document.getElementById("llama-ngl-input"); if (ng) ng.value = String(d.config.gpuLayers ?? -1);
+          const th = document.getElementById("llama-threads-input"); if (th) th.value = String(d.config.threads ?? 0);
           const kv = document.getElementById("llama-kv-select"); if (kv) kv.value = d.config.kvCacheType || "q8_0";
           const fa = document.getElementById("llama-fa-chk"); if (fa) fa.checked = d.config.flashAttn !== false;
         }
+        updateLlamaCommandPreview();
       } catch {}
+    }
+    function onLlamaModelSelectionChange() {
+      const sel = document.getElementById("llama-model-select");
+      const extraInp = document.getElementById("llama-extra-args-input");
+      const mods = Array.isArray(window._lastLlamaModels) ? window._lastLlamaModels : [];
+      const curM = sel ? mods.find(m => m.path === sel.value) : null;
+      if (extraInp && curM && document.activeElement !== extraInp) {
+        extraInp.value = curM.extraArgs || "";
+      }
+      updateLlamaModelMeta();
+      scheduleLlamaCommandPreview();
     }
     function updateLlamaModelMeta() {
       const sel = document.getElementById("llama-model-select");
@@ -9100,7 +9838,115 @@
       const curM = mods.find(m => m.path === sel.value) || mods[0];
       if (!curM) return;
       const kvStr = curM.kvKbPerTokQ8 > 0 ? `KV q8: ${curM.kvKbPerTokQ8} KB/tok · f16: ${curM.kvKbPerTokF16} KB/tok` : "";
-      metaEl.textContent = [curM.quant, curM.layout?.architecture, curM.hasVision ? "mmproj paired" : "", kvStr].filter(Boolean).join(" · ");
+      const srcTag = curM.isExternal ? `External: ${curM.sourceDir}` : "";
+      metaEl.textContent = [curM.quant, curM.layout?.architecture, curM.hasVision ? "mmproj paired" : "", kvStr, srcTag].filter(Boolean).join(" · ");
+    }
+    async function probeLlamaCustomExe() {
+      const exePath = (document.getElementById("llama-custom-exe-input")?.value || "").trim();
+      const st = document.getElementById("llama-custom-exe-status");
+      if (st) { st.textContent = "Probing --version..."; st.style.color = ""; }
+      try {
+        const r = await fetch("/api/llama/probe-exe", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ exePath })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) {
+          if (st) { st.textContent = d.error || "Probe failed."; st.style.color = "#fca5a5"; }
+          return;
+        }
+        if (st) { st.textContent = `OK: ${d.version || d.exePath}`; st.style.color = "#86efac"; }
+      } catch (e) {
+        if (st) { st.textContent = e.message || "Error"; st.style.color = "#fca5a5"; }
+      }
+    }
+    async function saveLlamaCustomExe() {
+      const customExePath = (document.getElementById("llama-custom-exe-input")?.value || "").trim();
+      try {
+        const r = await fetch("/api/llama/config", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ customExePath })
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        showToast(customExePath ? "Custom executable path saved." : "Reset to default llama-server binary.", "success", 2400);
+        await loadLlamaStatus();
+        fetchInstalledModels();
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function clearLlamaCustomExe() {
+      const inp = document.getElementById("llama-custom-exe-input");
+      if (inp) inp.value = "";
+      await saveLlamaCustomExe();
+    }
+    async function addLlamaExtraDir() {
+      const inp = document.getElementById("llama-extra-dir-input");
+      const dir = (inp?.value || "").trim();
+      if (!dir) return;
+      const cur = (llamaStatusCache && Array.isArray(llamaStatusCache.config?.extraModelDirs)) ? [...llamaStatusCache.config.extraModelDirs] : [];
+      if (!cur.some(x => x.toLowerCase() === dir.toLowerCase())) cur.push(dir);
+      try {
+        const r = await fetch("/api/llama/config", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ extraModelDirs: cur })
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (inp) inp.value = "";
+        showToast("Added external GGUF folder (read-only scan).", "success", 2500);
+        await loadLlamaStatus();
+        fetchInstalledModels();
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function removeLlamaExtraDir(idx) {
+      const cur = (llamaStatusCache && Array.isArray(llamaStatusCache.config?.extraModelDirs)) ? [...llamaStatusCache.config.extraModelDirs] : [];
+      cur.splice(idx, 1);
+      try {
+        const r = await fetch("/api/llama/config", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ extraModelDirs: cur })
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        await loadLlamaStatus();
+        fetchInstalledModels();
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function saveLlamaModelExtraArgs() {
+      const mp = document.getElementById("llama-model-select")?.value || "";
+      const extraArgs = document.getElementById("llama-extra-args-input")?.value || "";
+      if (!mp) { showToast("Select a local GGUF model first.", "warn"); return; }
+      try {
+        const r = await fetch("/api/llama/config", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ modelPath: mp, extraArgs })
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        showToast("Saved extra CLI args for model.", "success", 2200);
+        await loadLlamaStatus();
+      } catch (e) { showToast(e.message || "Error", "error"); }
+    }
+    async function saveLlamaAutoStart(val) {
+      try {
+        await fetch("/api/llama/config", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ autoStart: !!val })
+        });
+      } catch {}
+    }
+    async function quickLoadGgufModel(modelPath, mmprojPath = "") {
+      if (!modelPath) return;
+      showToast("Loading GGUF with llama-server...", "info", 3200);
+      try {
+        const r = await fetch("/api/llama/start", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ modelPath, mmprojPath })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) throw new Error(d.error || "Failed to start llama-server");
+        await fetchInstalledModels();
+        const newId = `provider:local-llama-server:${d.model}`;
+        if (MODEL_CATALOG[newId]) selectModel(newId, true);
+        await updateGpuTelemetry();
+        showToast(`Loaded ${d.model} on :${d.port}`, "success", 3200);
+      } catch (e) { showToast(e.message || "Error", "error", 4500); }
     }
     async function installLlamaPrebuilt() {
       const variant = document.getElementById("llama-variant-select")?.value || "";
@@ -9134,20 +9980,25 @@
       if (!mp) { showToast("Select a local GGUF model first.", "warn"); return; }
       const ctxSize = parseInt(document.getElementById("llama-ctx-select")?.value || "8192", 10);
       const gpuLayers = parseInt(document.getElementById("llama-ngl-input")?.value || "-1", 10);
+      const threads = parseInt(document.getElementById("llama-threads-input")?.value || "0", 10);
       const kvCacheType = document.getElementById("llama-kv-select")?.value || "q8_0";
       const flashAttn = !!document.getElementById("llama-fa-chk")?.checked;
+      const extraArgs = document.getElementById("llama-extra-args-input")?.value || "";
+      const customExePath = (document.getElementById("llama-custom-exe-input")?.value || "").trim();
       showToast("Starting llama-server...", "info", 3000);
       try {
         const r = await fetch("/api/llama/start", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ modelPath: mp, mmprojPath, ctxSize, gpuLayers, kvCacheType, flashAttn })
+          body: JSON.stringify({ modelPath: mp, mmprojPath, ctxSize, gpuLayers, threads, kvCacheType, flashAttn, extraArgs, customExePath })
         });
         const d = await r.json();
         if (!d.ok) throw new Error(d.error || "Start failed");
-        showToast(`llama-server running on :${d.port} (auto-added to Providers)`, "ok", 3500);
-        loadLlamaStatus();
+        const jobNote = d.jobObjectAttached ? " · Job Object ✓" : (d.jobObjectError ? " · Job Object ⚠" : "");
+        showToast(`llama-server running on :${d.port}${jobNote}`, "success", 3500);
+        await loadLlamaStatus();
         if (typeof loadProviders === "function") loadProviders();
-        if (typeof fetchModels === "function") fetchModels();
+        await fetchInstalledModels();
+        await updateGpuTelemetry();
       } catch (e) { showToast(e.message || "Error", "error"); }
     }
     async function cancelHfGgufDownload() {
@@ -9161,7 +10012,9 @@
       try {
         await fetch("/api/llama/stop", { method: "POST" });
         showToast("llama-server stopped.", "info", 2200);
-        loadLlamaStatus();
+        await loadLlamaStatus();
+        await fetchInstalledModels();
+        await updateGpuTelemetry();
       } catch {}
     }
 
